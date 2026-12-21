@@ -104,6 +104,10 @@ pub struct Options {
     /// Use a desktop PortAudio device instead of CPAL.
     #[arg(long)]
     pub portaudio: bool,
+    /// Trusted native I/Q source plugin. Use with the default demo input.
+    #[arg(long)]
+    #[serde(skip)]
+    pub plugin_source: Option<String>,
     /// Absolute paths to trusted sdr-rs DSP plugins, in processing order.
     #[arg(long = "plugin")]
     #[serde(skip)]
@@ -112,6 +116,9 @@ pub struct Options {
     #[arg(long = "sdrpp-plugin")]
     #[serde(skip)]
     pub sdrpp_plugins: Vec<String>,
+    #[arg(skip)]
+    #[serde(skip)]
+    pub view_port: Option<u16>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -158,8 +165,10 @@ impl Default for Options {
             ntsc: false,
             discord_id: String::new(),
             portaudio: false,
+            plugin_source: None,
             plugins: vec![],
             sdrpp_plugins: vec![],
+            view_port: None,
         }
     }
 }
@@ -167,6 +176,7 @@ impl Options {
     pub fn idle_safe(&self) -> bool {
         self.rig_client.is_empty()
             && self.streams.iter().all(|r| r.output.address.is_empty())
+            && self.plugin_source.is_none()
             && self.plugins.is_empty()
             && self.sdrpp_plugins.is_empty()
             && self.discord_id.is_empty()

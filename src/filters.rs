@@ -120,6 +120,15 @@ impl FmFilter {
     }
 }
 
+/// Reserved value outside the CTCSS table. Zero remains decode-only.
+pub const ANY_TONE: u16 = 65535;
+pub fn tone_passes(required: Option<u16>, detected: Option<u16>) -> bool {
+    match required {
+        None | Some(0) => true,
+        Some(ANY_TONE) => detected.is_some(),
+        Some(t) => detected == Some(t),
+    }
+}
 /// Standard CTCSS frequencies in tenths of a hertz.
 pub const TONES: [u16; 50] = [
     670, 693, 719, 744, 770, 797, 825, 854, 885, 915, 948, 974, 1000, 1035, 1072, 1109, 1148, 1188,
@@ -273,5 +282,18 @@ mod tests {
             }
             assert_eq!(c.tone, None);
         }
+    }
+}
+
+#[test]
+fn tone_gate_modes() {
+    assert!(tone_passes(None, None));
+    assert!(tone_passes(Some(0), None));
+    assert!(!tone_passes(Some(ANY_TONE), None));
+    for tone in TONES {
+        assert!(tone_passes(Some(ANY_TONE), Some(tone)));
+        assert!(tone_passes(Some(tone), Some(tone)));
+        assert!(!tone_passes(Some(tone), Some(tone + 1)));
+        assert!(!tone_passes(Some(tone), None));
     }
 }

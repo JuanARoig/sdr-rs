@@ -91,7 +91,7 @@ struct Args {
     /// FM IF noise reduction strength, 0 to 100.
     #[arg(long, default_value_t = 0)]
     fm_nr: u8,
-    /// NFM tone squelch in Hz, or 0 to monitor all tones.
+    /// NFM tone squelch in Hz, any to accept any detected tone, or 0 to monitor.
     #[arg(long, value_parser=parse_tone)]
     ctcss: Option<u16>,
     /// Scan START_HZ STOP_HZ STEP_HZ on the first VFO.
@@ -214,6 +214,9 @@ struct Args {
     config: Option<PathBuf>,
 }
 fn parse_tone(s: &str) -> Result<u16, String> {
+    if s.eq_ignore_ascii_case("any") {
+        return Ok(sdr_rs::filters::ANY_TONE);
+    }
     let hz: f64 = s.parse().map_err(|_| "Expected a frequency in Hz")?;
     let t = (hz * 10.).round() as u16;
     if hz.is_finite()
@@ -338,6 +341,7 @@ fn main() -> Result<()> {
         swap: a.swap,
         dc_block: a.dc_block,
     };
+    let plugin_source = a.extra.plugin_source.clone();
     let plugin_paths = a.extra.plugins.clone();
     let companion_paths = a.extra.sdrpp_plugins.clone();
     let mut settings = Settings {
@@ -390,6 +394,7 @@ fn main() -> Result<()> {
         a.import_sdrpp.is_none(),
         "SDR++ import requires the GUI feature"
     );
+    settings.extra.plugin_source = plugin_source;
     settings.extra.plugins = plugin_paths;
     settings.extra.sdrpp_plugins = companion_paths;
     settings.source.bias_tee = a.bias_tee;
@@ -453,6 +458,8 @@ fn main() -> Result<()> {
     })?;
     loop {
         match session.events.recv()? {
+            Event::Panels(_) => {}
+            Event::SpeakerRate(_, _) => {}
             Event::Stream(_, _) => {}
             Event::RspModel(_) => {}
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),

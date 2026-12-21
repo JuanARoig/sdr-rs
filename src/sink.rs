@@ -119,8 +119,15 @@ fn capacity(w: &Wav, count: usize) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Meter {
+    pub recording: bool,
+    pub seconds: f64,
+    pub peaks: [f32; 2],
+}
 #[derive(Default)]
 pub struct Recorders {
+    peaks: [f32; 2],
     audio: Option<Wav>,
     iq: Option<Wav>,
     paths: Paths,
@@ -128,6 +135,47 @@ pub struct Recorders {
     gate: SilenceGate,
 }
 impl Recorders {
+    pub fn meter(&mut self) -> Meter {
+        let duration = |w: &Wav| f64::from(w.duration()) / f64::from(w.spec().sample_rate);
+        Meter {
+            recording: self.active(),
+            seconds: self
+                .audio
+                .iter()
+                .chain(self.iq.iter())
+                .map(duration)
+                .fold(0., f64::max),
+            peaks: std::mem::take(&mut self.peaks),
+        }
+    }
+    pub fn switch(
+        &mut self,
+        job: Option<crate::options::RecorderProfile>,
+        rate: u32,
+        count: usize,
+    ) -> Result<()> {
+        let Some(job) = job else {
+            return self.set(Paths::default(), rate);
+        };
+        ensure!(!self.active(), "Recorder is already running");
+        ensure!(
+            job.options.vfo.is_none_or(|i| i < count),
+            "Missing recorder channel"
+        );
+        ensure!(
+            !job.audio.is_empty() || !job.iq.is_empty(),
+            "Choose a new audio or I/Q path"
+        );
+        let mut next = Self::default();
+        let paths = Paths {
+            audio: (!job.audio.is_empty()).then(|| job.audio.into()),
+            iq: (!job.iq.is_empty()).then(|| job.iq.into()),
+        };
+        next.configure(paths, rate, job.options)?;
+        *self = next;
+        Ok(())
+    }
+
     pub fn active(&self) -> bool {
         self.audio.is_some() || self.iq.is_some()
     }
@@ -191,6 +239,8 @@ impl Recorders {
             for &[l, r] in audio {
                 let (l, r) = ((l * gain).clamp(-1., 1.), (r * gain).clamp(-1., 1.));
                 let avg = (l + r) * 0.5;
+                self.peaks[0] = self.peaks[0].max(if self.opts.mono { avg.abs() } else { l.abs() });
+                self.peaks[1] = self.peaks[1].max(if self.opts.mono { avg.abs() } else { r.abs() });
                 let peak = if self.opts.mono {
                     avg.abs()
                 } else {

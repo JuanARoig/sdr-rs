@@ -10,11 +10,53 @@ use std::{
 };
 
 pub use crate::native::host::run_core;
+const PANEL_ITEMS: usize = 64;
+type ReadIq = unsafe extern "C" fn(*mut c_void, *mut f32, usize, u64) -> isize;
+type Sink = unsafe extern "C" fn(*mut c_void, *const f32, usize, u64) -> i32;
+type AudioSink = unsafe extern "C" fn(*mut c_void, *const f32, usize, usize, u64, u32) -> i32;
+type Panel = unsafe extern "C" fn(*mut c_void, u32, *mut Parameter) -> i32;
+type Set = unsafe extern "C" fn(*mut c_void, u32, f32) -> i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Parameter {
+    pub label: [u8; 48],
+    pub min: f32,
+    pub max: f32,
+    pub value: f32,
+    pub toggle: u32,
+}
+impl Parameter {
+    pub fn name(&self) -> &str {
+        std::str::from_utf8(self.label.split(|b| *b == 0).next().unwrap_or_default())
+            .unwrap_or_default()
+    }
+    fn valid(&self) -> bool {
+        !self.name().is_empty()
+            && self.toggle <= 1
+            && self.min.is_finite()
+            && self.max.is_finite()
+            && self.min < self.max
+            && (self.min..=self.max).contains(&self.value)
+            && (self.toggle == 0
+                || (self.min == 0. && self.max == 1. && (self.value == 0. || self.value == 1.)))
+    }
+}
+#[derive(Clone)]
+pub struct PanelInfo {
+    pub index: usize,
+    pub name: String,
+    pub params: Vec<Parameter>,
+}
 type Audio = unsafe extern "C" fn(*mut c_void, *mut f32, usize, usize, u64, u32) -> i32;
 type Create = unsafe extern "C" fn(u32) -> *mut c_void;
 type Process = unsafe extern "C" fn(*mut c_void, *mut f32, usize, u64) -> i32;
 type Destroy = unsafe extern "C" fn(*mut c_void);
 struct Instance {
+    sink: Option<Sink>,
+    audio_sink: Option<AudioSink>,
+    read: Option<ReadIq>,
+    set: Option<Set>,
+    panel: PanelInfo,
     state: NonNull<c_void>,
     process: Option<Process>,
     audio: Option<Audio>,
@@ -55,6 +97,9 @@ pub fn install(path: &Path, dir: &Path) -> Result<PathBuf> {
 pub struct Chain(Vec<Instance>);
 impl Chain {
     pub fn open(paths: &[String], rate: u32) -> Result<Self> {
+        Self::load(paths, rate, false)
+    }
+    fn load(paths: &[String], rate: u32, source: bool) -> Result<Self> {
         ensure!(paths.len() <= 16, "At most 16 DSP instances");
         let mut list = vec![];
         for path in paths {
@@ -66,22 +111,100 @@ impl Chain {
                 let create = *lib.get::<Create>(b"sdr_rs_create_v1\0")?;
                 let process = lib.get::<Process>(b"sdr_rs_process_v1\0").ok().map(|f| *f);
                 let audio = lib.get::<Audio>(b"sdr_rs_audio_v2\0").ok().map(|f| *f);
+                let read = lib.get::<ReadIq>(b"sdr_rs_source_v1").ok().map(|f| *f);
+                let sink = lib.get::<Sink>(b"sdr_rs_sink_v1").ok().map(|f| *f);
+                let audio_sink = lib
+                    .get::<AudioSink>(b"sdr_rs_audio_sink_v1")
+                    .ok()
+                    .map(|f| *f);
+                let panel = lib.get::<Panel>(b"sdr_rs_panel_v1").ok().map(|f| *f);
+                let set = lib.get::<Set>(b"sdr_rs_set_v1").ok().map(|f| *f);
                 ensure!(
-                    process.is_some() || audio.is_some(),
-                    "Missing DSP or audio entry point"
+                    if source {
+                        read.is_some()
+                    } else {
+                        process.is_some()
+                            || audio.is_some()
+                            || sink.is_some()
+                            || audio_sink.is_some()
+                    },
+                    "Plugin does not implement the selected role"
+                );
+                ensure!(
+                    panel.is_none() || set.is_some(),
+                    "Panel lacks parameter setter"
                 );
                 let destroy = *lib.get::<Destroy>(b"sdr_rs_destroy_v1\0")?;
                 let state = NonNull::new(create(rate)).context("Plugin rejected input rate")?;
-                list.push(Instance {
+                let mut instance = Instance {
+                    sink,
+                    audio_sink,
+                    read,
+                    set,
+                    panel: PanelInfo {
+                        index: if source { 0 } else { list.len() + 1 },
+                        name: Path::new(path)
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        params: vec![],
+                    },
                     state,
                     process,
                     audio,
                     destroy,
                     _library: lib,
-                });
+                };
+                if let Some(panel) = panel {
+                    for n in 0..=PANEL_ITEMS {
+                        let mut param = Parameter {
+                            label: [0; 48],
+                            min: 0.,
+                            max: 0.,
+                            value: 0.,
+                            toggle: 0,
+                        };
+                        let rc = panel(state.as_ptr(), n as u32, &mut param);
+                        if rc == 0 {
+                            break;
+                        }
+                        ensure!(rc == 1 && n < PANEL_ITEMS, "Invalid plugin panel length");
+                        ensure!(param.valid(), "Invalid plugin panel parameter");
+                        instance.panel.params.push(param);
+                    }
+                }
+                list.push(instance);
             }
         }
         Ok(Self(list))
+    }
+    pub fn panels(&self) -> Vec<PanelInfo> {
+        self.0
+            .iter()
+            .filter(|i| !i.panel.params.is_empty())
+            .map(|i| i.panel.clone())
+            .collect()
+    }
+    pub fn set(&mut self, index: usize, param: usize, value: f32) -> Result<()> {
+        let i = self
+            .0
+            .iter_mut()
+            .find(|i| i.panel.index == index)
+            .context("Unknown plugin")?;
+        let p = i.panel.params.get_mut(param).context("Unknown parameter")?;
+        ensure!(
+            (p.min..=p.max).contains(&value) && (p.toggle == 0 || value == 0. || value == 1.),
+            "Invalid parameter"
+        );
+        let set = i.set.context("Missing setter")?;
+        // SAFETY: parameter index and range were checked above. Only the DSP thread calls plugins.
+        ensure!(
+            unsafe { set(i.state.as_ptr(), param as u32, value) } == 0,
+            "Plugin rejected parameter"
+        );
+        p.value = value;
+        Ok(())
     }
     pub(crate) fn audio(
         &mut self,
@@ -90,6 +213,23 @@ impl Chain {
         hz: u64,
     ) -> Result<()> {
         for (idx, inst) in self.0.iter_mut().enumerate() {
+            if let Some(write) = inst.audio_sink {
+                // SAFETY: frame pairs are valid for this synchronous, read-only call.
+                ensure!(
+                    unsafe {
+                        write(
+                            inst.state.as_ptr(),
+                            frames.as_ptr().cast(),
+                            frames.len(),
+                            channel,
+                            hz,
+                            crate::dsp::AUDIO_RATE,
+                        )
+                    } == 0,
+                    "Audio sink {} failed",
+                    idx + 1
+                );
+            }
             let Some(process) = inst.audio else { continue };
             // SAFETY: a Frame is two consecutive f32 values. Calls are synchronous and exclusive.
             let rc = unsafe {
@@ -115,6 +255,21 @@ impl Chain {
     }
     pub fn process(&mut self, samples: &mut [C], hz: u64) -> Result<()> {
         for (idx, inst) in self.0.iter_mut().enumerate() {
+            if let Some(write) = inst.sink {
+                // SAFETY: I/Q pairs remain valid until this synchronous sink returns.
+                ensure!(
+                    unsafe {
+                        write(
+                            inst.state.as_ptr(),
+                            samples.as_ptr().cast(),
+                            samples.len(),
+                            hz,
+                        )
+                    } == 0,
+                    "I/Q sink {} failed",
+                    idx + 1
+                );
+            }
             let Some(process) = inst.process else {
                 continue;
             };
@@ -142,4 +297,97 @@ fn reject_relative_plugin() {
     let cfg: crate::options::Options =
         serde_json::from_str(r#"{"plugins":["/tmp/x.so"]}"#).unwrap();
     assert!(cfg.plugins.is_empty());
+}
+
+struct Input {
+    chain: Chain,
+    rate: u32,
+    hz: u64,
+}
+pub(crate) fn input(path: &str, rate: u32, hz: u64) -> Result<Box<dyn crate::source::Source>> {
+    crate::source::validate_rate(rate)?;
+    Ok(Box::new(Input {
+        chain: Chain::load(&[path.into()], rate, true)?,
+        rate,
+        hz,
+    }))
+}
+impl crate::source::Source for Input {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn tune(&mut self, hz: u64) -> Result<()> {
+        self.hz = hz;
+        Ok(())
+    }
+    fn plugin_chain(&mut self) -> Option<&mut Chain> {
+        Some(&mut self.chain)
+    }
+    fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+        let i = &self.chain.0[0];
+        let read = i.read.context("Missing source")?;
+        // SAFETY: the source is trusted and given space for dst.len() complex pairs.
+        let n = unsafe {
+            read(
+                i.state.as_ptr(),
+                dst.as_mut_ptr().cast(),
+                dst.len(),
+                self.hz,
+            )
+        };
+        ensure!(n >= 0, "Plugin source failed ({n})");
+        ensure!(n as usize <= dst.len(), "Invalid plugin source count {n}");
+        ensure!(
+            dst[..n as usize].iter().all(|v| v.norm_sqr() <= 1e12),
+            "Invalid plugin samples"
+        );
+        Ok(n as usize)
+    }
+}
+
+#[test]
+fn plugin_controls_validate_and_dispatch() {
+    let mut p = Parameter {
+        label: [0; 48],
+        min: 0.,
+        max: 1.,
+        value: 0.5,
+        toggle: 1,
+    };
+    p.label[0] = b'A';
+    assert!(!p.valid());
+    p.value = 1.;
+    assert!(p.valid());
+    p.max = f32::NAN;
+    assert!(!p.valid());
+    // Run the ABI round trip when the example was built for this profile.
+    let Ok(path) = std::env::var("SDR_RS_TEST_RECEIVER") else {
+        return;
+    };
+    let mut src = input(&path, 1024000, 99900000).unwrap();
+    let mut samples = [C::ZERO; 128];
+    assert_eq!(src.read(&mut samples).unwrap(), 128);
+    assert!((samples[0].norm() - 0.5).abs() < 1e-6);
+    let c = src.plugin_chain().unwrap();
+    assert_eq!(c.panels()[0].params[0].name(), "Amplitude");
+    for (id, n, v) in [
+        (1, 0, 1.),
+        (0, 2, 0.),
+        (0, 0, f32::NAN),
+        (0, 1, 0.5),
+        (0, 0, 1.1),
+    ] {
+        assert!(c.set(id, n, v).is_err());
+    }
+    c.set(0, 0, 0.25).unwrap();
+    src.read(&mut samples).unwrap();
+    assert!(samples.iter().all(|v| (v.norm() - 0.25).abs() < 1e-6));
+    src.plugin_chain().unwrap().set(0, 1, 0.).unwrap();
+    src.read(&mut samples).unwrap();
+    assert!(samples.iter().all(|v| *v == C::ZERO));
+    let mut out = Chain::open(&[path], 1024000).unwrap();
+    out.process(&mut samples, 99900000).unwrap();
+    out.audio(&mut [[0., 0.]], 1, 99900000).unwrap();
+    samples[0].re = f32::NAN;
+    assert!(out.process(&mut samples, 99900000).is_err());
 }

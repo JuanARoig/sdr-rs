@@ -187,7 +187,14 @@ impl Source for Radio {
                 }
             }
 
-            if name == "airspyhf" && self.started && h.lna.is_none() {
+            if name == "airspyhf" && h.lna.is_none() {
+                status(
+                    api!(lib,"airspyhf_set_hf_agc_threshold",(Handle,u8)->i32)(
+                        dev,
+                        h.hf_agc_high.into(),
+                    ),
+                    "HF AGC threshold",
+                )?;
                 status(
                     api!(lib,"airspyhf_set_hf_agc",(Handle,u8)->i32)(dev, 1),
                     "HF AGC",

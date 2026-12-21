@@ -1,0 +1,211 @@
+// Optional SDR++ companion module. Build with the headers matching the running
+// core. Only the companion's own ImGui draw lists are rendered into the view.
+#ifdef _WIN32
+#define NOMINMAX
+#include <winsock2.h>
+#endif
+#include <module.h>
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <imgui_impl_opengl3.h>
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <algorithm>
+#include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#include <GL/gl.h>
+using Socket = SOCKET;
+static constexpr Socket invalid = INVALID_SOCKET;
+static void release(Socket fd) { closesocket(fd); }
+#else
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <poll.h>
+#ifdef __APPLE__
+#define GL_SILENCE_DEPRECATION
+#include <OpenGL/gl3.h>
+#else
+#include <GL/gl.h>
+#endif
+using Socket = int;
+static constexpr Socket invalid = -1;
+static void release(Socket fd) { close(fd); }
+#endif
+
+struct GLFWwindow;
+extern "C" GLFWwindow *glfwGetCurrentContext();
+extern "C" void glfwHideWindow(GLFWwindow *);
+extern "C" void glfwShowWindow(GLFWwindow *);
+SDRPP_MOD_INFO = {"sdr_rs_view", "Embedded sdr-rs panel", "sdr-rs contributors", 0, 9, 0, 1};
+
+namespace {
+class View final : public ModuleManager::Instance {
+    Socket conn = invalid;
+    GLFWwindow *window = nullptr;
+    ImGuiID pre = 0, post = 0;
+    bool hidden = false, draw = false;
+    std::array<int32_t, 8> req{};
+    std::vector<unsigned char> frame;
+    void disconnect() {
+        if (conn != invalid)
+            release(conn);
+        conn = invalid;
+        if (hidden)
+            glfwShowWindow(window);
+        hidden = false;
+    }
+    void input() {
+        if (conn == invalid || draw)
+            return;
+#ifdef _WIN32
+        WSAPOLLFD f{conn, POLLRDNORM, 0};
+        if (WSAPoll(&f, 1, 0) <= 0)
+            return;
+#else
+        pollfd f{conn, POLLIN, 0};
+        if (poll(&f, 1, 0) <= 0)
+            return;
+#endif
+        auto *p = reinterpret_cast<char *>(req.data());
+        auto n = recv(conn, p, sizeof(req), MSG_PEEK);
+        if (n <= 0) {
+            disconnect();
+            return;
+        }
+        if (n != sizeof(req))
+            return;
+        if (recv(conn, p, sizeof(req), 0) != sizeof(req)) {
+            disconnect();
+            return;
+        }
+        if (!hidden) {
+            glfwHideWindow(window);
+            hidden = true;
+        }
+        auto &io = ImGui::GetIO();
+        io.AddFocusEvent(true);
+        io.AddMousePosEvent(float(req[0]), float(req[1]));
+        for (int i = 0; i < 3; i++)
+            io.AddMouseButtonEvent(i, (req[2] & (1 << i)) != 0);
+        if (req[3])
+            io.AddMouseWheelEvent(0, req[3] / 100.f);
+        if (req[4] > 0 && req[4] <= 0x10ffff)
+            io.AddInputCharacter(req[4]);
+        constexpr ImGuiKey keys[] = {ImGuiKey_Backspace, ImGuiKey_Enter,      ImGuiKey_Escape,
+                                     ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_Delete,
+                                     ImGuiKey_Tab};
+        for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+            io.AddKeyEvent(keys[i], (req[5] & (1 << i)) != 0);
+        draw = true;
+    }
+    void render() {
+        if (!draw || conn == invalid)
+            return;
+        draw = false;
+        auto *data = ImGui::GetDrawData();
+        if (!data || data->DisplaySize.x <= 0 || data->DisplaySize.y <= 0) {
+            disconnect();
+            return;
+        }
+        int w = int(data->DisplaySize.x), h = int(data->DisplaySize.y);
+        if (w < 1 || h < 1 || w > 2048 || h > 1536) {
+            disconnect();
+            return;
+        }
+        auto scale = data->FramebufferScale;
+        data->FramebufferScale = ImVec2(1, 1);
+        glViewport(0, 0, w, h);
+        glClearColor(.04f, .06f, .08f, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ImGui_ImplOpenGL3_RenderDrawData(data);
+        data->FramebufferScale = scale;
+        frame.resize(8 + 4 * w * h);
+        std::memcpy(frame.data(), &w, 4);
+        std::memcpy(frame.data() + 4, &h, 4);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, frame.data() + 8);
+        size_t sent = 0;
+        while (sent < frame.size()) {
+            auto n = send(conn, reinterpret_cast<const char *>(frame.data() + sent),
+                          int(frame.size() - sent),
+#ifdef MSG_NOSIGNAL
+                          MSG_NOSIGNAL
+#else
+                          0
+#endif
+            );
+            if (n <= 0) {
+                disconnect();
+                return;
+            }
+            sent += size_t(n);
+        }
+    }
+    static void callback(ImGuiContext *, ImGuiContextHook *hook) {
+        auto *self = static_cast<View *>(hook->UserData);
+        if (hook->Type == ImGuiContextHookType_NewFramePre)
+            self->input();
+        else
+            self->render();
+    }
+
+public:
+    ~View() override { disable(); }
+    void postInit() override { enable(); }
+    void enable() override {
+        if (pre || !ImGui::GetCurrentContext() ||
+            std::strcmp(ImGui::GetVersion(), IMGUI_VERSION) != 0)
+            return;
+        auto *value = std::getenv("SDR_RS_VIEW_PORT");
+        if (!value || !(window = glfwGetCurrentContext()))
+            return;
+        auto port = std::atoi(value);
+        if (port < 1 || port > 65535)
+            return;
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(uint16_t(port));
+        conn = socket(AF_INET, SOCK_STREAM, 0);
+        if (conn == invalid)
+            return;
+        if (connect(conn, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
+            disconnect();
+            return;
+        }
+#ifdef _WIN32
+        DWORD timeout = 500;
+#else
+        timeval timeout{0, 500000};
+#endif
+        setsockopt(conn, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&timeout),
+                   sizeof(timeout));
+#ifdef SO_NOSIGPIPE
+        int yes = 1;
+        setsockopt(conn, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+        ImGuiContextHook hook{};
+        hook.UserData = this;
+        hook.Callback = callback;
+        hook.Type = ImGuiContextHookType_NewFramePre;
+        pre = ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
+        hook.Type = ImGuiContextHookType_RenderPost;
+        post = ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
+    }
+    void disable() override {
+        if (pre && ImGui::GetCurrentContext()) {
+            ImGui::RemoveContextHook(ImGui::GetCurrentContext(), pre);
+            ImGui::RemoveContextHook(ImGui::GetCurrentContext(), post);
+        }
+        pre = post = 0;
+        disconnect();
+    }
+    bool isEnabled() override { return conn != invalid; }
+};
+} // namespace
+MOD_EXPORT void _INIT_() {}
+MOD_EXPORT ModuleManager::Instance *_CREATE_INSTANCE_(std::string) { return new View(); }
+MOD_EXPORT void _DELETE_INSTANCE_(ModuleManager::Instance *i) { delete i; }
+MOD_EXPORT void _END_() {}

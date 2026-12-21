@@ -6,6 +6,7 @@ mod bookmarks;
 mod controls;
 mod devices;
 mod instances;
+mod module_view;
 mod picker;
 mod remote;
 mod scope;
@@ -61,6 +62,9 @@ pub fn desktop() -> anyhow::Result<()> {
         .join("sdr-rs");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
+                "../../assets/receiver-256.png"
+            ))?)
             .with_inner_size([1240., 780.])
             .with_min_inner_size([360., 420.]),
         ..Default::default()
@@ -175,6 +179,7 @@ impl Default for Preferences {
     }
 }
 struct Radio {
+    view: Option<module_view::View>,
     live_streams: std::collections::BTreeSet<usize>,
     stream_drafts: Vec<crate::stream::Route>,
     #[cfg(feature = "soapy")]
@@ -187,6 +192,7 @@ struct Radio {
     decoded: std::collections::BTreeMap<usize, String>,
     preview: std::collections::BTreeMap<usize, egui::TextureHandle>,
     profile_path: String,
+    panels: Vec<crate::plugins::PanelInfo>,
     plugin_path: String,
     converter_name: String,
     prefs: Preferences,
@@ -200,6 +206,9 @@ struct Radio {
     device_refresh: Option<Instant>,
     discover: crate::native::discover::Picker,
     details: Vec<Option<crate::rds::Details>>,
+    monitors: Vec<crate::decoder::Live>,
+    meters: Vec<crate::sink::Meter>,
+    throughput: f64,
     levels: Vec<f32>,
     stations: Vec<Option<String>>,
     tones: Vec<Option<u16>>,
@@ -314,6 +323,8 @@ impl Radio {
             decoded: Default::default(),
             preview: Default::default(),
             profile_path: String::new(),
+            view: None,
+            panels: vec![],
             plugin_path: String::new(),
             converter_name: String::new(),
             rate: (prefs.settings.source.rate / prefs.settings.extra.decimate)
@@ -332,6 +343,9 @@ impl Radio {
             device_refresh: None,
             discover: Default::default(),
             details: vec![],
+            monitors: vec![],
+            meters: vec![],
+            throughput: 0.,
             levels: vec![],
             stations: vec![],
             tones: vec![],
@@ -456,6 +470,17 @@ impl Radio {
             && self.prefs.settings.source.remote_setup;
         let mut settings = self.prefs.settings.clone();
         self.prefs.instances.apply(&mut settings.extra);
+        if !settings.extra.sdrpp_plugins.is_empty()
+            && std::env::var_os("SDR_RS_PANEL_MODULE").is_some()
+        {
+            match module_view::View::listen() {
+                Ok((view, port)) => {
+                    self.view = Some(view);
+                    settings.extra.view_port = Some(port);
+                }
+                Err(e) => self.note = format!("Cannot embed modules ({e})"),
+            }
+        }
         self.session = Some(Session::start(
             settings,
             RunOptions {
@@ -516,6 +541,15 @@ impl Radio {
                     self.menu = Some(menu);
                 }
                 Event::RspModel(model) => self.rsp_model = Some(model),
+                Event::Panels(p) => self.panels = p,
+                Event::SpeakerRate(name, hz) => {
+                    let map = &mut self.prefs.settings.extra.speaker_rates;
+                    if let Some(rate) = hz {
+                        map.insert(name, rate);
+                    } else {
+                        map.remove(&name);
+                    }
+                }
                 Event::Stream(id, applied) => {
                     // A rejected change reports the still-active configuration.
                     if let Some(saved) = self.prefs.settings.extra.streams.get_mut(id) {
@@ -574,12 +608,10 @@ impl Radio {
             self.levels = frame.levels;
             self.stations = frame.stations;
             self.samples = frame.samples;
-            self.scope.push(
-                ctx,
-                &frame.bins,
-                &self.prefs,
-                &self.palettes[self.prefs.palette],
-            );
+            self.scope.push(&frame.bins, &self.prefs);
+            self.monitors = frame.monitors;
+            self.meters = frame.meters;
+            self.throughput = frame.throughput;
         }
         if ended {
             self.prefs.settings.source.bias_tee = false;
@@ -590,8 +622,13 @@ impl Radio {
             self.menu = None;
             self.preparing = false;
             self.session = None;
+            self.view = None;
             self.stopping = false;
             self.scan = None;
+            self.panels.clear();
+            self.monitors.clear();
+            self.meters.clear();
+            self.throughput = 0.;
             self.recording = Paths::default();
         }
         ctx.request_repaint_after(Duration::from_millis(
@@ -645,6 +682,12 @@ impl Radio {
 impl eframe::App for Radio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        if let Some(view) = &mut self.view
+            && view.show(ctx).is_err()
+        {
+            self.view = None;
+            self.note = "Module view disconnected. Use the companion window.".into();
+        }
         let old = self.prefs.settings.tuning.clone();
         self.scanner();
         let compact = ctx.screen_rect().width() < 760.;

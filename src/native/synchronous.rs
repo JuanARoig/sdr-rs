@@ -3,6 +3,7 @@
 use super::*;
 type Cleanup = Box<dyn FnOnce()>;
 struct Device {
+    channel: usize,
     cleanup: Vec<Cleanup>,
     dev: Handle,
     rate: u32,
@@ -15,6 +16,7 @@ enum Rx {
     Lime(Box<LimeStream>),
     Pluto {
         lo: Handle,
+        adc: Handle,
         buffer: Handle,
         channels: [Handle; 2],
         pending: Vec<C>,
@@ -91,27 +93,41 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         _ => load(&["libuhd.so", "libuhd.dylib", "uhd.dll"])?,
     };
     let mut d = Device {
+        channel: usize::from(c.hardware.channel),
         lib,
         dev: null_mut(),
         rate: c.rate,
         cleanup: vec![],
         rx: Rx::Starting,
     };
+    ensure!(
+        c.hardware.rf_filter != Some(0),
+        "Invalid hardware bandwidth"
+    );
+    ensure!(
+        d.channel
+            <= match c.address.as_str() {
+                "usrp" => 31,
+                "plutosdr" => 0,
+                _ => 1,
+            },
+        "Unsupported RX channel"
+    );
     match c.address.as_str() {
-        "bladerf" => d.blade(c.center, c.hardware.clock_source)?,
-        "limesdr" => d.lime(c.center)?,
-        "plutosdr" => d.pluto(c.center)?,
-        _ => d.usrp(c.center, &c.hardware.rx_antenna)?,
+        "bladerf" => d.blade(c.center, &c.hardware)?,
+        "limesdr" => d.lime(c.center, &c.hardware)?,
+        "plutosdr" => d.pluto(c.center, &c.hardware)?,
+        _ => d.usrp(c.center, &c.hardware)?,
     }
     crate::source::validate_rate(d.rate)?;
-    if c.address != "plutosdr" {
+    if c.gain.is_some() || c.hardware.gain_mode.is_some() {
         d.configure_hardware(c)?;
     }
     Ok(Box::new(d))
 }
 impl Device {
-    fn blade(&mut self, hz: u64, clock: Option<crate::source::ClockSource>) -> Result<()> {
-        // SAFETY: libbladeRF 2.x, RX X1, SC16_Q11. RX channel 0.
+    fn blade(&mut self, hz: u64, h: &crate::source::Hardware) -> Result<()> {
+        // SAFETY: libbladeRF 2.x, RX X1, SC16_Q11. RX channel addresses are twice the channel index.
         unsafe {
             let lib = &self.lib;
             let close = api!(lib,"bladerf_close",(Handle)->());
@@ -121,7 +137,7 @@ impl Device {
             )?;
             let dev = self.dev;
             self.cleanup.push(Box::new(move || close(dev)));
-            if let Some(clock) = clock {
+            if let Some(clock) = h.clock_source {
                 let name = api!(lib,"bladerf_get_board_name",(Handle)->Str)(dev);
                 ensure!(!name.is_null(), "Missing bladeRF board name");
                 let external = i32::from(clock == crate::source::ClockSource::External);
@@ -136,15 +152,31 @@ impl Device {
                 };
                 status(code, "bladeRF clock")?;
             }
+            let channel = self.channel as i32 * 2;
+            if channel != 0 {
+                let count = api!(lib,"bladerf_get_channel_count",(Handle,i32)->usize)(dev, 0);
+                ensure!(self.channel < count, "bladeRF RX channel unavailable");
+            }
             status(
                 api!(lib,"bladerf_set_sample_rate",(Handle,i32,u32,*mut u32)->i32)(
                     dev,
-                    0,
+                    channel,
                     self.rate,
                     &mut self.rate,
                 ),
                 "bladeRF rate",
             )?;
+            if let Some(bw) = h.rf_filter {
+                status(
+                    api!(lib,"bladerf_set_bandwidth",(Handle,i32,u32,*mut u32)->i32)(
+                        dev,
+                        channel,
+                        bw,
+                        null_mut(),
+                    ),
+                    "bladeRF bandwidth",
+                )?;
+            }
             status(
                 api!(lib,"bladerf_sync_config",(Handle,i32,i32,u32,u32,u32,u32)->i32)(
                     dev, 0, 0, 16, 8192, 8, 1500,
@@ -154,14 +186,14 @@ impl Device {
             self.rx = Rx::Blade(vec![]);
             self.tune(hz)?;
             let enable = api!(self.lib,"bladerf_enable_module",(Handle,i32,bool)->i32);
-            status(enable(dev, 0, true), "Enable RX")?;
+            status(enable(dev, channel, true), "Enable RX")?;
             self.cleanup.push(Box::new(move || {
-                enable(dev, 0, false);
+                enable(dev, channel, false);
             }));
         }
         Ok(())
     }
-    fn lime(&mut self, hz: u64) -> Result<()> {
+    fn lime(&mut self, hz: u64, h: &crate::source::Hardware) -> Result<()> {
         // SAFETY: LimeSuite legacy C API. Stream stays boxed through destroy.
         unsafe {
             let lib = &self.lib;
@@ -179,12 +211,21 @@ impl Device {
                 close(dev);
             }));
             status(api!(lib,"LMS_Init",(Handle)->i32)(dev), "Lime init")?;
+            let ch = self.channel;
+            if ch != 0 {
+                let count = api!(lib,"LMS_GetNumChannels",(Handle,bool)->i32)(dev, false);
+                ensure!(count > ch as i32, "Lime RX channel unavailable");
+            }
             status(
-                api!(lib,"LMS_EnableChannel",(Handle,bool,usize,bool)->i32)(dev, false, 0, true),
+                api!(lib,"LMS_EnableChannel",(Handle,bool,usize,bool)->i32)(dev, false, ch, true),
                 "Enable channel",
             )?;
             status(
-                api!(lib,"LMS_SetSampleRate",(Handle,f64,usize)->i32)(dev, self.rate as f64, 0),
+                api!(lib,"LMS_SetSampleRate",(Handle,f64,usize)->i32)(
+                    dev,
+                    self.rate as f64,
+                    self.channel,
+                ),
                 "Lime rate",
             )?;
             let mut actual = 0.;
@@ -192,7 +233,7 @@ impl Device {
                 api!(lib,"LMS_GetSampleRate",(Handle,bool,usize,*mut f64,*mut f64)->i32)(
                     dev,
                     false,
-                    0,
+                    ch,
                     &mut actual,
                     null_mut(),
                 ),
@@ -200,13 +241,35 @@ impl Device {
             )?;
             self.rate = actual.round() as u32;
             status(
-                api!(lib,"LMS_SetNormalizedGain",(Handle,bool,usize,f64)->i32)(dev, false, 0, 0.5),
+                api!(lib,"LMS_SetNormalizedGain",(Handle,bool,usize,f64)->i32)(dev, false, ch, 0.5),
                 "Lime gain",
             )?;
+            if let Some(a) = h.antenna {
+                status(
+                    api!(lib,"LMS_SetAntenna",(Handle,bool,usize,usize)->i32)(
+                        dev,
+                        false,
+                        ch,
+                        usize::from(a),
+                    ),
+                    "Lime antenna",
+                )?;
+            }
+            if let Some(bw) = h.rf_filter {
+                status(
+                    api!(lib,"LMS_SetLPFBW",(Handle,bool,usize,f64)->i32)(
+                        dev,
+                        false,
+                        ch,
+                        f64::from(bw),
+                    ),
+                    "Lime bandwidth",
+                )?;
+            }
             self.rx = Rx::Lime(Box::new(LimeStream {
                 handle: 0,
                 tx: false,
-                channel: 0,
+                channel: ch as u32,
                 fifo: 262144,
                 latency: 0.5,
                 format: 0,
@@ -236,7 +299,7 @@ impl Device {
         }
         Ok(())
     }
-    fn pluto(&mut self, hz: u64) -> Result<()> {
+    fn pluto(&mut self, hz: u64, h: &crate::source::Hardware) -> Result<()> {
         // SAFETY: libiio 0.x context owns all device/channel pointers.
         unsafe {
             let lib = &self.lib;
@@ -268,7 +331,11 @@ impl Device {
                 "Pluto rate",
             )?;
             status(
-                set(adc, c"rf_bandwidth".as_ptr(), self.rate as i64),
+                set(
+                    adc,
+                    c"rf_bandwidth".as_ptr(),
+                    i64::from(h.rf_filter.unwrap_or(self.rate)),
+                ),
                 "Pluto bandwidth",
             )?;
             status(set(lo, c"frequency".as_ptr(), hz.try_into()?), "Pluto LO")?;
@@ -282,6 +349,7 @@ impl Device {
             self.cleanup.push(Box::new(move || free(buffer)));
             self.rx = Rx::Pluto {
                 lo,
+                adc,
                 buffer,
                 channels,
                 pending: vec![],
@@ -290,7 +358,8 @@ impl Device {
         }
         Ok(())
     }
-    fn usrp(&mut self, hz: u64, antenna: &str) -> Result<()> {
+    fn usrp(&mut self, hz: u64, h: &crate::source::Hardware) -> Result<()> {
+        let antenna = h.rx_antenna.as_str();
         // SAFETY: UHD C API, one fc32 host channel over sc16 transport.
         unsafe {
             let lib = &self.lib;
@@ -304,24 +373,53 @@ impl Device {
                 let mut h = dev;
                 free(&mut h);
             }));
+            if self.channel != 0 {
+                let mut count = 0;
+                status(
+                    api!(lib,"uhd_usrp_get_rx_num_channels",(Handle,*mut usize)->i32)(
+                        dev, &mut count,
+                    ),
+                    "USRP channels",
+                )?;
+                ensure!(self.channel < count, "USRP RX channel unavailable");
+            }
+            if !h.uhd_clock.is_empty() {
+                let clock = std::ffi::CString::new(h.uhd_clock.as_str())?;
+                status(
+                    api!(lib,"uhd_usrp_set_clock_source",(Handle,Str,usize)->i32)(
+                        dev,
+                        clock.as_ptr(),
+                        0,
+                    ),
+                    "USRP clock",
+                )?;
+            }
             if !antenna.is_empty() {
                 let name = std::ffi::CString::new(antenna)?;
                 status(
                     api!(lib,"uhd_usrp_set_rx_antenna",(Handle,Str,usize)->i32)(
                         dev,
                         name.as_ptr(),
-                        0,
+                        self.channel,
                     ),
                     "USRP antenna",
                 )?;
             }
             status(
-                api!(lib,"uhd_usrp_set_rx_rate",(Handle,f64,usize)->i32)(dev, self.rate as f64, 0),
+                api!(lib,"uhd_usrp_set_rx_rate",(Handle,f64,usize)->i32)(
+                    dev,
+                    self.rate as f64,
+                    self.channel,
+                ),
                 "USRP rate",
             )?;
             let mut rate = 0.;
             status(
-                api!(lib,"uhd_usrp_get_rx_rate",(Handle,usize,*mut f64)->i32)(dev, 0, &mut rate),
+                api!(lib,"uhd_usrp_get_rx_rate",(Handle,usize,*mut f64)->i32)(
+                    dev,
+                    self.channel,
+                    &mut rate,
+                ),
                 "USRP actual rate",
             )?;
             self.rate = rate.round() as u32;
@@ -339,7 +437,17 @@ impl Device {
             };
             let stream = make("rx_streamer")?;
             let meta = make("rx_metadata")?;
-            let mut channel = 0;
+            if let Some(bw) = h.rf_filter {
+                status(
+                    api!(lib,"uhd_usrp_set_rx_bandwidth",(Handle,f64,usize)->i32)(
+                        dev,
+                        f64::from(bw),
+                        self.channel,
+                    ),
+                    "USRP bandwidth",
+                )?;
+            }
+            let mut channel = self.channel;
             let mut args = Args {
                 cpu: c"fc32".as_ptr(),
                 wire: c"sc16".as_ptr(),
@@ -375,11 +483,16 @@ impl Source for Device {
             status(
                 match &mut self.rx {
                     Rx::Starting => bail!("Device not ready"),
-                    Rx::Blade(_) => {
-                        api!(lib,"bladerf_set_frequency",(Handle,i32,u64)->i32)(self.dev, 0, hz)
-                    }
+                    Rx::Blade(_) => api!(lib,"bladerf_set_frequency",(Handle,i32,u64)->i32)(
+                        self.dev,
+                        self.channel as i32 * 2,
+                        hz,
+                    ),
                     Rx::Lime(_) => api!(lib,"LMS_SetLOFrequency",(Handle,bool,usize,f64)->i32)(
-                        self.dev, false, 0, hz as f64,
+                        self.dev,
+                        false,
+                        self.channel,
+                        hz as f64,
                     ),
                     Rx::Pluto {
                         lo, pending, pos, ..
@@ -405,7 +518,7 @@ impl Source for Device {
                         api!(lib,"uhd_usrp_set_rx_freq",(Handle,*mut Tune,usize,*mut f64)->i32)(
                             self.dev,
                             &mut req,
-                            0,
+                            self.channel,
                             result.as_mut_ptr(),
                         )
                     }
@@ -415,31 +528,64 @@ impl Source for Device {
         }
     }
     fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
-        let Some(g) = c.gain else { return Ok(()) };
+        use crate::source::GainMode;
+        let mode = c.hardware.mode(c.gain);
+        let g = c.gain.unwrap_or(20.);
         ensure!(g.is_finite(), "Invalid gain");
         let lib = &self.lib;
-        // SAFETY: RX channel zero of the active vendor handle.
+        // SAFETY: Only use the active channel selected at open, with the matching vendor API.
         unsafe {
             status(
                 match self.rx {
                     Rx::Blade(_) => {
-                        api!(lib,"bladerf_set_gain",(Handle,i32,i32)->i32)(self.dev, 0, g as i32)
+                        let ch = self.channel as i32 * 2;
+                        if c.hardware.gain_mode.is_some() {
+                            status(
+                                api!(lib,"bladerf_set_gain_mode",(Handle,i32,i32)->i32)(
+                                    self.dev,
+                                    ch,
+                                    mode.blade(),
+                                ),
+                                "bladeRF gain mode",
+                            )?;
+                            if mode != GainMode::Manual {
+                                return Ok(());
+                            }
+                        }
+                        api!(lib,"bladerf_set_gain",(Handle,i32,i32)->i32)(self.dev, ch, g as i32)
                     }
                     Rx::Lime(_) => api!(lib,"LMS_SetNormalizedGain",(Handle,bool,usize,f64)->i32)(
                         self.dev,
                         false,
-                        0,
+                        self.channel,
                         (g as f64 / 100.).clamp(0., 1.),
                     ),
                     Rx::Usrp { .. } => {
                         api!(lib,"uhd_usrp_set_rx_gain",(Handle,f64,usize,Str)->i32)(
                             self.dev,
                             g as f64,
-                            0,
+                            self.channel,
                             c"".as_ptr(),
                         )
                     }
-                    _ => bail!("Use Pluto over IP for live gain"),
+                    Rx::Pluto { adc, .. } => {
+                        let name = std::ffi::CString::new(mode.pluto())?;
+                        let rc = api!(lib,"iio_channel_attr_write",(Handle,Str,Str)->isize)(
+                            adc,
+                            c"gain_control_mode".as_ptr(),
+                            name.as_ptr(),
+                        );
+                        ensure!(rc >= 0, "Pluto gain mode rejected ({rc})");
+                        if mode != GainMode::Manual {
+                            return Ok(());
+                        }
+                        api!(lib,"iio_channel_attr_write_longlong",(Handle,Str,i64)->i32)(
+                            adc,
+                            c"hardwaregain".as_ptr(),
+                            g.round() as i64,
+                        )
+                    }
+                    _ => bail!("Device not ready"),
                 },
                 "Set RX gain",
             )

@@ -147,7 +147,8 @@ impl Settings {
                 );
                 ensure!(
                     v.ctcss
-                        .is_none_or(|t| t == 0 || crate::filters::TONES.contains(&t)),
+                        .is_none_or(|t| matches!(t, 0 | crate::filters::ANY_TONE)
+                            || crate::filters::TONES.contains(&t)),
                     "Unsupported CTCSS tone"
                 );
                 ensure!(
@@ -184,6 +185,14 @@ pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tu
     true
 }
 pub enum Control {
+    Parameter(usize, usize, f32),
+    Recorder(usize, Option<crate::options::RecorderProfile>),
+    Decoder(usize, crate::decoder::LiveControl),
+    Spectrum(usize, crate::dsp::Window, u32),
+    Transport(crate::protocol::Pcm, bool),
+    #[cfg(feature = "audio")]
+    SpeakerRate(String, Option<u32>),
+
     Stream(usize, Option<crate::stream::Route>),
     Stop,
     Action(crate::remote::Action),
@@ -199,6 +208,8 @@ pub enum Control {
     Playback(bool),
 }
 pub enum Event {
+    Panels(Vec<crate::plugins::PanelInfo>),
+    SpeakerRate(String, Option<u32>),
     Stream(usize, Option<crate::stream::Route>),
     Decoded(crate::decoder::Update),
     RspModel(u8),
@@ -210,6 +221,9 @@ pub enum Event {
     Ended(Result<Report>),
 }
 pub struct Display {
+    pub meters: Vec<crate::sink::Meter>,
+    pub monitors: Vec<crate::decoder::Live>,
+    pub throughput: f64,
     pub bins: Vec<f32>,
     pub stations: Vec<Option<String>>,
     pub details: Vec<Option<crate::rds::Details>>,
@@ -291,26 +305,35 @@ fn run(
         }
     };
     settings.source.center = physical(tuning.center)?;
-    #[cfg(all(target_os = "android", feature = "rtl"))]
-    let mut src = if settings.source.kind == Input::Rtl {
-        let fd = opts
-            .usb
-            .context("RTL-SDR requires Android USB permission")?;
-        crate::source::validate_rate(settings.source.rate)?;
-        crate::source::rtl::open(&settings.source, fd)?
-    } else if settings.source.kind == Input::Native
-        && crate::native::family(&settings.source.address).is_some()
-    {
-        crate::source::validate_rate(settings.source.rate)?;
-        crate::native::usb(
-            &settings.source,
-            opts.usb.context("USB permission required")?,
-        )?
+    let mut src = if let Some(path) = &x.plugin_source {
+        ensure!(
+            settings.source.kind == Input::Demo,
+            "Select Demo before using a plugin as input"
+        );
+        crate::plugins::input(path, settings.source.rate, settings.source.center)?
     } else {
-        settings.source.open()?
+        #[cfg(all(target_os = "android", feature = "rtl"))]
+        let selected = if settings.source.kind == Input::Rtl {
+            let fd = opts
+                .usb
+                .context("RTL-SDR requires Android USB permission")?;
+            crate::source::validate_rate(settings.source.rate)?;
+            crate::source::rtl::open(&settings.source, fd)?
+        } else if settings.source.kind == Input::Native
+            && crate::native::family(&settings.source.address).is_some()
+        {
+            crate::source::validate_rate(settings.source.rate)?;
+            crate::native::usb(
+                &settings.source,
+                opts.usb.context("USB permission required")?,
+            )?
+        } else {
+            settings.source.open()?
+        };
+        #[cfg(not(all(target_os = "android", feature = "rtl")))]
+        let selected = settings.source.open()?;
+        selected
     };
-    #[cfg(not(all(target_os = "android", feature = "rtl")))]
-    let mut src = settings.source.open()?;
     if (settings.source.kind == Input::Sdrpp
         || (settings.source.kind == Input::Native
             && crate::native::hosted(&settings.source.address)))
@@ -338,6 +361,16 @@ fn run(
     let mut src = crate::frontend::Front::new(src, x.decimate, x.converter)?;
     let rate = src.rate();
     let mut filters = crate::plugins::Chain::open(&x.plugins, rate)?;
+    let panels = |src: &mut crate::frontend::Front, filters: &crate::plugins::Chain| {
+        let mut panels = src.plugin_chain().map(|c| c.panels()).unwrap_or_default();
+        panels.extend(filters.panels());
+        panels
+    };
+    let initial = panels(&mut src, &filters);
+    if !initial.is_empty() {
+        events.send(Event::Panels(initial))?;
+    }
+
     let mut decoders = Vec::new();
     for (id, options) in std::iter::once((0, x.clone())).chain(
         x.decoders
@@ -380,7 +413,7 @@ fn run(
     let mut iq_tap: Option<crate::dsp::Tap> = None;
     let mut exported = Vec::new();
     let mut companion =
-        crate::native::host::Companion::open(&x.sdrpp_plugins, rate, tuning.center)?;
+        crate::native::host::Companion::open(&x.sdrpp_plugins, rate, tuning.center, x.view_port)?;
     let mut presence = crate::presence::Presence::new(&x.discord_id)?;
     let mut client = crate::rig::Follower::new(&x.rig_client)?;
     let mut paused = false;
@@ -417,13 +450,15 @@ fn run(
     #[cfg(feature = "audio")]
     let mut port: Option<crate::native::playback::Port> = None;
     #[cfg(feature = "audio")]
+    let mut speaker_rates = x.speaker_rates.clone();
+    #[cfg(feature = "audio")]
     let mut outputs = std::collections::HashMap::<String, OutputBus>::new();
     #[cfg(not(feature = "audio"))]
     ensure!(
         !settings.audio,
         "Rebuild with the audio feature for playback"
     );
-    let can_tune = tunable(settings.source.kind) || x.rig_if != 0;
+    let can_tune = x.plugin_source.is_some() || tunable(settings.source.kind) || x.rig_if != 0;
     let mut scanner = opts
         .scan
         .map(|r| Scanner::new(r, 0, rate, &tuning, can_tune))
@@ -460,6 +495,94 @@ fn run(
         }
         for cmd in commands.try_iter() {
             match cmd {
+                Control::Parameter(index, n, val) => {
+                    let result = if index == 0 {
+                        src.plugin_chain()
+                            .context("No source plugin")
+                            .and_then(|c| c.set(index, n, val))
+                    } else {
+                        filters.set(index, n, val)
+                    };
+                    if let Err(e) = result {
+                        events.send(Event::Warning(e.to_string()))?;
+                        events.send(Event::Panels(panels(&mut src, &filters)))?;
+                    }
+                }
+                Control::Recorder(id, job) => {
+                    let result = (|| -> Result<()> {
+                        ensure!(
+                            id > 0
+                                && !(x.rig_recorder == id
+                                    && !settings.rigctl.is_empty()
+                                    && !x.rig_record_dir.is_empty()),
+                            "Recorder unavailable or controlled by rigctl"
+                        );
+                        recorders
+                            .get_mut(id - 1)
+                            .context("Missing recorder")?
+                            .switch(job, rate, tuning.vfos.len())
+                    })();
+                    if let Err(e) = result {
+                        events.send(Event::Warning(format!("{e:#}")))?;
+                    }
+                }
+                Control::Decoder(id, cmd) => {
+                    let result = decoders
+                        .iter_mut()
+                        .find(|(i, _)| *i == id)
+                        .context("Missing decoder")
+                        .and_then(|(_, d)| d.control(cmd));
+                    if let Err(e) = result {
+                        events.send(Event::Warning(format!("{e:#}")))?;
+                    }
+                }
+                Control::Spectrum(size, window, fps) => {
+                    if !size.is_power_of_two()
+                        || !(256..=MAX_FFT).contains(&size)
+                        || !(1..=60).contains(&fps)
+                    {
+                        events.send(Event::Warning("Invalid FFT settings".into()))?;
+                        continue;
+                    }
+                    let resize = settings.fft != size;
+                    if resize {
+                        fft = Spectrum::new(size);
+                        settings.fft = size;
+                    }
+                    if settings.window != window || resize {
+                        fft.set_window(window);
+                    }
+                    settings.window = window;
+                    settings.fft_fps = fps;
+                    screen = Instant::now();
+                }
+                Control::Transport(fmt, z) => src.transport(fmt, z)?,
+                #[cfg(feature = "audio")]
+                Control::SpeakerRate(name, hz) => {
+                    if let Some(bus) = outputs.get_mut(&name) {
+                        match crate::audio::Speaker::open_for_source(
+                            !settings.source.paced(),
+                            &name,
+                            hz,
+                        ) {
+                            Ok(s) => bus.speaker = Some(s),
+                            Err(e) => {
+                                events
+                                    .send(Event::Warning(format!("Output rate unchanged: {e}")))?;
+                                events.send(Event::SpeakerRate(
+                                    name.clone(),
+                                    speaker_rates.get(&name).copied(),
+                                ))?;
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(rate) = hz {
+                        speaker_rates.insert(name, rate);
+                    } else {
+                        speaker_rates.remove(&name);
+                    }
+                }
                 Control::Stream(id, None) => {
                     streams.stop(id);
                     notify_stream(id, None, None)?;
@@ -649,7 +772,7 @@ fn run(
                         let speaker = match crate::audio::Speaker::open_for_source(
                             !settings.source.paced(),
                             &v.output,
-                            x.speaker_rates.get(&v.output).copied(),
+                            speaker_rates.get(&v.output).copied(),
                         ) {
                             Ok(s) => Some(s),
                             Err(e) => {
@@ -814,8 +937,8 @@ fn run(
         if let Some(scan) = &mut scanner {
             let ch = &channels[scan.index];
             let v = &tuning.vfos[scan.index];
-            let open = v.mode != crate::dsp::Mode::NFM
-                || v.ctcss.is_none_or(|t| t == 0 || ch.tone() == Some(t));
+            let open =
+                v.mode != crate::dsp::Mode::NFM || crate::filters::tone_passes(v.ctcss, ch.tone());
             scan.observe(n, ch.level(), open);
             if scan.wants_fft() && search_fft.ready() {
                 scan.search(&search_fft.bins(), &tuning, rate);
@@ -895,6 +1018,15 @@ fn run(
         }
         if Instant::now() >= screen {
             let _ = display.try_send(Display {
+                monitors: decoders
+                    .iter()
+                    .filter_map(|(id, d)| d.status(*id))
+                    .collect(),
+                meters: std::iter::once(&mut recorder)
+                    .chain(recorders.iter_mut())
+                    .map(Recorders::meter)
+                    .collect(),
+                throughput: src.throughput(),
                 bins: fft.bins(),
                 details: channels.iter().map(Channel::details).collect(),
                 stations: channels.iter().map(Channel::station).collect(),

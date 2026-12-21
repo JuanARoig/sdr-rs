@@ -254,7 +254,12 @@ pub(crate) struct Companion {
     sink: crate::stream::Sink,
 }
 impl Companion {
-    pub fn open(list: &[String], rate: u32, hz: u64) -> Result<Option<Self>> {
+    pub fn open(
+        list: &[String],
+        rate: u32,
+        hz: u64,
+        view_port: Option<u16>,
+    ) -> Result<Option<Self>> {
         if list.is_empty() {
             return Ok(None);
         }
@@ -286,6 +291,24 @@ impl Companion {
                 serde_json::json!({"module":id,"enabled":true}),
             );
         }
+        if view_port.is_some() {
+            let file = PathBuf::from(
+                std::env::var_os("SDR_RS_PANEL_MODULE").context("Missing panel adapter")?,
+            );
+            ensure!(
+                file.is_absolute() && file.is_file(),
+                "Select an absolute path to the panel adapter"
+            );
+            ensure!(
+                !instances.contains_key("sdr-rs view"),
+                "Reserved instance name"
+            );
+            modules.push(file);
+            instances.insert(
+                "sdr-rs view".into(),
+                serde_json::json!({"module":"sdr_rs_view","enabled":true}),
+            );
+        }
         let sink = crate::stream::Sink::open(&crate::stream::Config {
             address: "127.0.0.1:0".into(),
             sample: crate::stream::Sample::F32,
@@ -306,6 +329,11 @@ impl Companion {
         let mut main = serde_json::json!({"modulesDirectory":host.dir,"modules":modules,"moduleInstances":instances,"source":"Network","frequency":hz});
         let network = serde_json::json!({"Network Source":{"host":"127.0.0.1","protocol":"TCP (Client)","port":port,"samplerate":rate,"sampleType":"Float32"}});
         let mut child = launch(&bin, &mut main)?;
+        if let Some(port) = view_port {
+            main["windowSize"] = serde_json::json!({"w":960,"h":600});
+            main["maximized"] = false.into();
+            child.env("SDR_RS_VIEW_PORT", port.to_string());
+        }
         fs::write(host.dir.join("config.json"), serde_json::to_vec(&main)?)?;
         fs::write(
             host.dir.join("network_source_config.json"),

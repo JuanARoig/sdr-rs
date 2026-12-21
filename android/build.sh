@@ -44,8 +44,11 @@ for abi in "${targets[@]}"; do
     libs+=("lib/$abi/lib$driver.so")
   done
 done
+mkdir -p "$work/res/drawable-xxxhdpi"
+cp assets/receiver-256.png "$work/res/drawable-xxxhdpi/receiver.png"
+"$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
 "$tools/aapt2" link -I "$sdk/platforms/android-35/android.jar" \
-    --manifest android/app/src/main/AndroidManifest.xml -o "$out/raw.apk"
+    "$work/res.zip" --manifest android/app/src/main/AndroidManifest.xml -o "$out/raw.apk"
 mkdir -p "$out/assets"
 cp android/USB-NOTICES.txt "$out/assets/"
 cd "$out"

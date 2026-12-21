@@ -125,6 +125,9 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
                 toggle: true,
                 apply: |c, n| c.hardware.lna = (n == 0).then_some(0),
             });
+            if h.lna.is_none() {
+                switch!(hf_agc_high, "High HF AGC threshold");
+            }
             if h.lna.is_some() {
                 field!(lna, "Attenuation (6 dB steps)", 0, 0, 8, 1);
             }
@@ -159,7 +162,7 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
             } else if rsp.is_none_or(|m| matches!(m, 4 | 7)) {
                 field!(antenna, "Antenna A/B/C (0/1/2)", 0, 0, 2, 1);
             }
-            if !c.bias_tee && rsp.is_none_or(|m| matches!(m, 2 | 3)) {
+            if h.channel == 0 && !c.bias_tee && rsp.is_none_or(|m| matches!(m, 2 | 3)) {
                 switch!(high_z, "High impedance input");
             }
             if rsp.is_none_or(|m| matches!(m, 2 | 3 | 4 | 6 | 7 | 255)) {
@@ -188,7 +191,35 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
             gain!("Gain (dB)", 0, -60, 60);
             switch!(notch, "FM notch");
         }
-        "rtlsdr" | "pluto-ip" => {
+        "pluto-ip" | "plutosdr" | "bladerf" => {
+            use crate::source::GainMode;
+            let mode = h.mode(c.gain);
+            k.push(Knob {
+                name: "Gain (1 manual, 2 fast, 3 slow, 4 hybrid)",
+                value: mode.blade(),
+                min: 1,
+                max: 4,
+                step: 1,
+                toggle: false,
+                apply: |c, n| {
+                    c.hardware.gain_mode = Some(match n {
+                        1 => GainMode::Manual,
+                        2 => GainMode::Fast,
+                        3 => GainMode::Slow,
+                        _ => GainMode::Hybrid,
+                    });
+                    c.gain = (n == 1).then_some(20.);
+                },
+            });
+            if mode == GainMode::Manual {
+                if c.address == "bladerf" {
+                    gain!("RX gain (dB)", 30, -15, 60);
+                } else {
+                    gain!("Gain (dB)", 20, 0, 73);
+                }
+            }
+        }
+        "rtlsdr" => {
             k.push(Knob {
                 name: "Auto gain",
                 value: c.gain.is_none() as i32,
@@ -207,7 +238,7 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
                 );
             }
         }
-        "bladerf" => gain!("RX gain (dB)", 30, -15, 60),
+
         "limesdr" => gain!("Normalized gain (%)", 50, 0, 100),
         "usrp" => gain!("RX gain (dB)", 0, 0, 100),
         "harogic" => gain!("Reference level (dBm)", -20, -100, 20),

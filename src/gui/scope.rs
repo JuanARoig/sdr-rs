@@ -4,13 +4,25 @@ use egui::{
     pos2, vec2,
 };
 
-const W: usize = 1536;
-const H: usize = 384;
+// Keep raw FFT lines for zoom and pan. Limit history on memory-constrained devices.
+const W: usize = 4096;
+const H: usize = 768;
+const MOBILE_MIB: usize = 16;
+const DESKTOP_MIB: usize = 64;
+const HISTORY_BYTES: usize = if cfg!(target_os = "android") {
+    MOBILE_MIB << 20
+} else {
+    DESKTOP_MIB << 20
+};
+fn history_height(bins: usize) -> usize {
+    (HISTORY_BYTES / (4 * bins)).clamp(1, H)
+}
 #[derive(Default)]
 pub struct Scope {
     bins: Vec<f32>,
     peak: Vec<f32>,
-    pixels: Vec<Color32>,
+    view: Option<(usize, f32, f32)>,
+    dirty: usize,
     history: Vec<f32>,
     pub(super) scale: Option<(usize, f32, f32)>,
     edge: bool,
@@ -33,25 +45,18 @@ fn peak(bins: &[f32], lo: f32, hi: f32) -> f32 {
         .fold(-160., f32::max)
 }
 impl Scope {
-    pub fn push(
-        &mut self,
-        ctx: &egui::Context,
-        bins: &[f32],
-        p: &Preferences,
-        palette: &assets::Palette,
-    ) {
+    pub fn push(&mut self, bins: &[f32], p: &Preferences) {
+        if bins.is_empty() {
+            return;
+        }
         if self.bins.len() != bins.len() {
             self.bins = bins.to_vec();
             self.peak = bins.to_vec();
-            self.pixels = vec![BG; W];
-            self.history = vec![f32::NAN; W * H];
-            self.scale = Some((p.palette, p.floor, p.range));
-            self.texture = Some(ctx.load_texture(
-                "Waterfall",
-                ColorImage::new([W, H], vec![BG; W * H]),
-                TextureOptions::LINEAR,
-            ));
+            self.history = vec![f32::NAN; history_height(bins.len()) * bins.len()];
             self.row = 0;
+            self.skip = 0;
+            self.view = None;
+            self.dirty = 0;
         }
         for ((avg, peak), &v) in self.bins.iter_mut().zip(&mut self.peak).zip(bins) {
             *avg += (v - *avg) * p.smoothing;
@@ -88,18 +93,70 @@ impl Scope {
             return;
         }
         self.skip = p.waterfall_stride.clamp(1, 10) - 1;
-        self.row = (self.row + H - 1) % H;
-        let row = &mut self.pixels[..W];
-        for (i, color) in row.iter_mut().enumerate() {
-            let db = peak(bins, i as f32 / W as f32, (i + 1) as f32 / W as f32);
-            self.history[self.row * W + i] = db;
-            *color = palette.colors[((db - p.floor) * 255. / p.range).clamp(0., 255.) as usize];
+        let height = history_height(bins.len());
+        self.row = (self.row + height - 1) % height;
+        let start = self.row * bins.len();
+        self.history[start..start + bins.len()].copy_from_slice(bins);
+        self.dirty = (self.dirty + 1).min(height);
+    }
+    fn render(
+        &mut self,
+        ctx: &egui::Context,
+        view: (usize, f32, f32),
+        scale: (usize, f32, f32),
+        palette: &assets::Palette,
+    ) {
+        if self.bins.is_empty() {
+            return;
         }
-        self.texture.as_mut().unwrap().set_partial(
-            [0, self.row],
-            ColorImage::new([W, 1], row.to_vec()),
-            TextureOptions::LINEAR,
-        );
+        let (w, left, right) = view;
+        let (_, floor, range) = scale;
+        let n = self.bins.len();
+        let height = history_height(n);
+        let rebuild =
+            self.view != Some(view) || self.scale != Some(scale) || self.texture.is_none();
+        if !rebuild && self.dirty == 0 {
+            return;
+        }
+        let step = (right - left) / w as f32;
+        let render_line = |i: usize, out: &mut Vec<Color32>| {
+            let line = &self.history[i * n..(i + 1) * n];
+            if line[0].is_nan() {
+                out.resize(out.len() + w, BG);
+                return;
+            }
+            out.extend((0..w).map(|px| {
+                let a = left + step * px as f32;
+                let db = peak(line, a, a + step);
+                palette.colors[((db - floor) * 255. / range).clamp(0., 255.) as usize]
+            }));
+        };
+        if rebuild {
+            let mut pixels = Vec::with_capacity(w * height);
+            for row in 0..height {
+                render_line(row, &mut pixels);
+            }
+            let img = ColorImage::new([w, height], pixels);
+            if let Some(tex) = &mut self.texture {
+                tex.set(img, TextureOptions::LINEAR);
+            } else {
+                self.texture = Some(ctx.load_texture("Waterfall", img, TextureOptions::LINEAR));
+            }
+            self.view = Some(view);
+            self.scale = Some(scale);
+        } else if let Some(tex) = &mut self.texture {
+            for i in 0..self.dirty {
+                let row = (self.row + i) % height;
+                let mut pixels = Vec::with_capacity(w);
+                render_line(row, &mut pixels);
+                tex.set_partial(
+                    [0, row],
+                    ColorImage::new([w, 1], pixels),
+                    TextureOptions::LINEAR,
+                );
+            }
+        }
+        self.dirty = 0;
     }
 }
 impl Radio {
@@ -109,25 +166,6 @@ impl Radio {
         let paint = ui.painter_at(rect);
         let p = &mut self.prefs;
         let scale = (p.palette, p.floor, p.range);
-        if self.scope.scale != Some(scale)
-            && let Some(tex) = &mut self.scope.texture
-        {
-            let palette = &self.palettes[p.palette];
-            let pixels = self
-                .scope
-                .history
-                .iter()
-                .map(|&db| {
-                    if db.is_nan() {
-                        BG
-                    } else {
-                        palette.colors[((db - p.floor) * 255. / p.range).clamp(0., 255.) as usize]
-                    }
-                })
-                .collect();
-            tex.set(ColorImage::new([W, H], pixels), TextureOptions::LINEAR);
-            self.scope.scale = Some(scale);
-        }
         let rate = self.rate.max(1) as f32;
         let tuning = &mut p.settings.tuning;
         let selected = tuning.vfos[self.active].offset as f32;
@@ -157,15 +195,24 @@ impl Radio {
         let wf = Rect::from_min_max(pos2(rect.left(), axis + below), rect.max);
         let y = |db: f32| axis - chart.height() * ((db - p.floor) / p.range).clamp(0., 1.);
         paint.rect_filled(rect, 0, BG);
-        if let Some(tex) = &self.scope.texture {
-            let cut = self.scope.row as f32 / H as f32;
+        if p.waterfall {
+            let w = (rect.width() * ui.ctx().pixels_per_point())
+                .round()
+                .clamp(1., W as f32) as usize;
+            self.scope
+                .render(ui.ctx(), (w, left, right), scale, &self.palettes[p.palette]);
+        }
+        if p.waterfall
+            && let Some(tex) = &self.scope.texture
+        {
+            let cut = self.scope.row as f32 / history_height(self.scope.bins.len()) as f32;
             let seam = wf.bottom() - wf.height() * cut;
             for (y0, y1, v0, v1) in [(wf.top(), seam, cut, 1.), (seam, wf.bottom(), 0., cut)] {
                 if y1 > y0 {
                     paint.image(
                         tex.id(),
                         Rect::from_min_max(pos2(wf.left(), y0), pos2(wf.right(), y1)),
-                        Rect::from_min_max(pos2(left, v0), pos2(right, v1)),
+                        Rect::from_min_max(pos2(0., v0), pos2(1., v1)),
                         Color32::WHITE,
                     );
                 }
@@ -335,7 +382,7 @@ impl Radio {
                 }
             }
         }
-        let px = (rect.width().ceil() as usize).min(4096);
+        let px = (rect.width().ceil() as usize).min(W);
         let trace = |bins: &[f32]| -> Vec<_> {
             (0..px)
                 .map(|i| {
@@ -465,5 +512,21 @@ impl Radio {
                 Color32::WHITE,
             );
         }
+    }
+}
+
+#[test]
+fn preserves_narrow_peak_on_zoom() {
+    let mut s = Scope::default();
+    let mut bins = vec![-121.; 65536];
+    bins[32201] = -17.;
+    s.push(&bins, &Preferences::default());
+    assert_eq!(
+        &s.history[s.row * 65536..(s.row + 1) * 65536],
+        bins.as_slice()
+    );
+    for bits in 8..=19 {
+        let n = 1 << bits;
+        assert!(history_height(n) * 4 * n <= HISTORY_BYTES);
     }
 }

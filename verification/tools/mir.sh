@@ -23,6 +23,7 @@ extract_mir dsp --test dsp
 extract_mir io --test io
 extract_mir plugin --example attenuate
 extract_mir audio_plugin --example channel_gain
+extract_mir receiver_plugin --example receiver
 extract_mir core --lib --crate-type rlib --no-default-features
 extract_mir android --lib --crate-type rlib --target aarch64-linux-android
 extract_mir desktop_driver -p rtlsdr-nusb-android --lib

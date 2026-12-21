@@ -123,6 +123,7 @@ profiles = [
     "io",
     "plugin",
     "audio_plugin",
+    "receiver_plugin",
     "unit",
     "desktop_driver",
     "usb_driver",
@@ -195,7 +196,7 @@ checks += [
      r"Path::is_file\(", r"Command::spawn\("),
     ("installPath", "desktop", r"^fn install\(",
      r" = validate_path\(", r"File::create_new::"),
-    ("pluginPath", "desktop", r"^fn plugins::.*::open\(",
+    ("pluginPath", "desktop", r"^fn plugins::.*::load\(",
      r" = validate_path\(", r"libloading::Library::new::"),
     ("filterBeforeDemod", "desktop", r"^fn (?:engine::)?run\(",
      r"Chain::process\(", r"(Spectrum::feed|Channel::process)\("),
@@ -479,7 +480,7 @@ checks += [
     ("portableHost", "desktop", r"^fn run_core\(",
      r" = runtime\(", r"Library::open::"),
     ("channelPlugin", "desktop", r"^fn plugins::.*::audio\(_1: &mut plugins::Chain,",
-     r"::as_mut_ptr\(", r" = copy _\d+\(.*const dsp::AUDIO_RATE"),
+     r"core::slice::<impl \[\[f32; 2\]\]>::as_(?:mut_)?ptr\(", r" = copy _\d+\(.*const dsp::AUDIO_RATE"),
     ("audioBeforeUdp", "desktop", r"^fn stream::.*::send\(_1: &mut ChannelOutput,",
      r"AudioRate::convert\(", r"UdpSink::send::<Copied"),
     ("iqBeforeUdp", "desktop", r"^fn stream::.*::send\(_1: &mut ChannelOutput,",
@@ -494,7 +495,7 @@ for profile in ("desktop", "android"):
         (profile + "RspIf", profile, r"^fn (?:native::)?sdrplay::open\(",
          r" = Le\(.*const 6_u8", r"Hardware::low_if\("),
         (profile + "RspAgc", profile, r"^fn (?:native::)?sdrplay::.*::configure_hardware\(",
-         r"Agc::valid\(", r" = move _\d+\(move _\d+, const 1_i32, move _\d+, move _\d+\)"),
+         r"Agc::valid\(", r" = move _\d+\(move _\d+, move _\d+, move _\d+, move _\d+\)"),
         (profile + "ProfileRate", profile, r"^fn (?:gui::)?devices::.*::select\(_1: &mut Profiles,",
          r"validate_rate\(", r"\(\(\*_4\)\.3: u32\) ="),
         (profile + "AuxIndex", profile, r"^fn engine::.*::auxiliary\(",
@@ -505,10 +506,38 @@ for profile in ("desktop", "android"):
          r"ChannelOutput::tune\(", r"ChannelOutput>::insert\("),
         (profile + "RigRecorder", profile, r"^fn rig::.*::permissions\(",
          r"::checked_sub\(", r"::and_then::<&RecorderProfile"),
+        (profile + "TcpGainIndex", profile, r"^fn (?:source::)?rtl_controls\(",
+         r" = Le\(.*const 28_u8", r"rtl_cmd::.*const 13_u8"),
+        (profile + "RecorderBusy", profile, r"^fn sink::.*::switch\(_1: &mut Recorders,",
+         r"Recorders::active\(", r"Recorders::configure\("),
+        (profile + "RecorderChannel", profile, r"^fn sink::.*::switch\(_1: &mut Recorders,",
+         r"Option::<usize>::is_none_or", r"Recorders::configure\("),
+        (profile + "MeteorFile", profile, r"^fn decoder::.*::control\(_1: &mut (?:decoder::)?Decoder,",
+         r"Option::<File>::is_none\(", r"File::create_new::"),
+        (profile + "LiveFormat", profile, r"^fn protocol::.*::transport\(_1: &mut (?:protocol::)?Client,",
+         r"const (?:protocol::)?COMPRESSION,", r"const (?:protocol::)?TYPE,"),
         (profile + "BulkCopy", profile, r"^fn (?:gui::)?bookmarks::.*::bulk\(",
          r"HashSet.*::insert\(", r"Bookmark>::push\("),
     ]
 checks += [
+    ("bladeRateBeforeEnable", "desktop", r"^fn (?:native::)?synchronous::.*::blade\(",
+     r' = const "bladerf_set_sample_rate"', r' = const "bladerf_enable_module"'),
+    ("limeRateBeforeStream", "desktop", r"^fn (?:native::)?synchronous::.*::lime\(",
+     r' = const "LMS_GetSampleRate"', r' = const "LMS_SetupStream"'),
+    ("uhdRateBeforeStream", "desktop", r"^fn (?:native::)?synchronous::.*::usrp\(",
+     r' = const "uhd_usrp_get_rx_rate"', r' = const "uhd_usrp_get_rx_stream"'),
+    ("viewDimensions", "desktop", r"^fn (?:gui::module_view::)?read_frame\(",
+     r"RangeInclusive::<usize>::contains", r"::from_elem::<u8>|ColorImage::filled"),
+    ("sourceCount", "desktop", r"^fn plugins::.*::read\(_1: &mut plugins::Input,",
+     r" = Le\(", r"Index<RangeTo<usize>>>::index"),
+    ("sourceNonnegative", "desktop", r"^fn plugins::.*::read\(_1: &mut plugins::Input,",
+     r" = Ge\(.*const 0_isize", r"Index<RangeTo<usize>>>::index"),
+    ("panelIndex", "desktop", r"^fn plugins::.*::set\(_1: &mut plugins::Chain,",
+     r"::get_mut::<usize>", r" = copy _\d+\(move _\d+, move _\d+, copy _4\)"),
+    ("panelRange", "desktop", r"^fn plugins::.*::set\(_1: &mut plugins::Chain,",
+     r"RangeInclusive::<f32>::contains", r" = copy _\d+\(move _\d+, move _\d+, copy _4\)"),
+    ("panelDescriptor", "desktop", r"^fn plugins::.*::load\(",
+     r"Parameter::valid\(", r"Parameter>::push\("),
     ("soapyReceiver", "desktop", r"^fn source::soapy::open\(",
      r" = receiver\(", r"Device::set_sample_rate\("),
     ("soapyGain", "desktop", r"^fn source::soapy::open\(",
@@ -628,6 +657,12 @@ for var, path in [
     ("ATV_WIDTH", "decoder.rs"),
     ("PLUTO_SAMPLES", "native/pluto.rs"),
     ("MAX_FFT", "engine.rs"),
+    ("PANEL_ITEMS", "plugins.rs"),
+    ("ANY_TONE", "filters.rs"),
+    ("DESKTOP_MIB", "gui/scope.rs"),
+    ("MOBILE_MIB", "gui/scope.rs"),
+    ("VIEW_WIDTH", "gui/module_view.rs"),
+    ("VIEW_HEIGHT", "gui/module_view.rs"),
     ("RDS_TIMEOUT", "rds.rs"),
     ("GROUP_GUARD", "rds.rs"),
     ("MAX_PACKET", "protocol.rs"),
@@ -643,7 +678,7 @@ for var, path in [
     ("LO_SHIFT", "../vendor/rtlsdr-nusb-android/src/rtl2832u.rs"),
 ]:
     raw = (repo / "src" / path).read_text()
-    val = re.search("const " + var + r": (?:usize|u32|u64|u8) = ([0-9_]+);", raw)[1]
+    val = re.search("const " + var + r": (?:usize|u32|u64|u16|u8) = ([0-9_]+);", raw)[1]
     out += f"def {var} : Nat := {int(val)}\n"
 tones = re.search(r"pub const TONES: \[u16; (\d+)\] = \[([0-9,\s]+)\];",
                   (repo / "src/filters.rs").read_text())
@@ -677,6 +712,15 @@ modes = [int(v) for v in mode_table.split(",")]
 for name in ["SENSITIVE", "LINEAR", "MANUAL"]:
     [slot] = re.findall(r"pub const " + name + r": u8 = AIR_MODES\[(\d+)\];", receiver)
     out += f"def {name} : Nat := {modes[int(slot)]}\n"
+for func, table, kind, pattern in [
+    ("pluto", "plutoModes", "String", r'"([a-z_]+)"'),
+    ("blade", "bladeModes", "Nat", r'(\d+)'),
+]:
+    body = receiver.split("fn " + func + "(self)", 1)[1].split("}", 1)[0]
+    pairs = re.findall(r"Self::(\w+) => " + pattern, body)
+    assert [k for k, _ in pairs] == ["Manual", "Fast", "Slow", "Hybrid"]
+    values = [int(v) if kind == "Nat" else v for _, v in pairs]
+    out += f"def {table} : List {kind} := {json.dumps(values)}\n"
 [if_table] = re.findall(r"pub const LOW_IF: [^\n]+ = \[\n(.*?)\n\];", receiver, re.S)
 presets = re.findall(r"\((\d+), (\d+), (\d+), (\d+)\)", if_table)
 assert len(presets) == 6

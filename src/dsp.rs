@@ -464,9 +464,7 @@ impl Detector {
             }
         }
         let tone_closed = config.mode == Mode::NFM
-            && config
-                .ctcss
-                .is_some_and(|t| t != 0 && self.ctcss.as_ref().and_then(|c| c.tone) != Some(t));
+            && !crate::filters::tone_passes(config.ctcss, self.ctcss.as_ref().and_then(|c| c.tone));
         let g = if config.muted
             || tone_closed
             || (config.squelch > -120. && self.level < 10_f32.powf(config.squelch / 10.))

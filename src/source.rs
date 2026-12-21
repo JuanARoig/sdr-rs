@@ -63,6 +63,31 @@ pub enum Direct {
     Q = 2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum GainMode {
+    Manual,
+    Fast,
+    Slow,
+    Hybrid,
+}
+impl GainMode {
+    pub(crate) fn pluto(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Fast => "fast_attack",
+            Self::Slow => "slow_attack",
+            Self::Hybrid => "hybrid",
+        }
+    }
+    pub(crate) fn blade(self) -> i32 {
+        match self {
+            Self::Manual => 1,
+            Self::Fast => 2,
+            Self::Slow => 3,
+            Self::Hybrid => 4,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum ClockSource {
     Onboard,
@@ -130,9 +155,18 @@ fn stage_gain(s: &str) -> Result<(String, f64), String> {
 pub struct Hardware {
     #[command(flatten)]
     pub agc: Agc,
+    /// RTL-TCP gain table index from SDR++ (command 13).
+    #[arg(long, value_parser=clap::value_parser!(u8).range(0..=28))]
+    pub rtl_gain_index: Option<u8>,
     /// SDRplay IF preset (0 zero IF, 1-6 low IF).
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=6))]
     pub if_mode: u8,
+    #[arg(long)]
+    pub gain_mode: Option<GainMode>,
+    #[arg(long)]
+    pub hf_agc_high: bool,
+    #[arg(long, default_value = "")]
+    pub uhd_clock: String,
     #[arg(long)]
     pub clock_source: Option<ClockSource>,
     /// USRP or SoapySDR receive antenna name.
@@ -234,6 +268,14 @@ impl Default for SourceConfig {
     }
 }
 impl Hardware {
+    pub(crate) fn mode(&self, gain: Option<f32>) -> GainMode {
+        self.gain_mode.unwrap_or(if gain.is_some() {
+            GainMode::Manual
+        } else {
+            GainMode::Slow
+        })
+    }
+
     pub fn low_if(&self) -> Option<(i32, i32, u32, u32)> {
         LOW_IF
             .get(usize::from(self.if_mode.checked_sub(1)?))
@@ -409,6 +451,16 @@ pub(crate) fn connect(address: &str) -> Result<TcpStream> {
 }
 pub use crate::native::discover::enumerate;
 pub trait Source {
+    fn plugin_chain(&mut self) -> Option<&mut crate::plugins::Chain> {
+        None
+    }
+    fn transport(&mut self, _fmt: crate::protocol::Pcm, _compress: bool) -> Result<()> {
+        bail!("Not an SDR++ client")
+    }
+    fn throughput(&self) -> f64 {
+        0.
+    }
+
     fn menu(&mut self) -> Option<Vec<crate::remote::Widget>> {
         None
     }
@@ -562,8 +614,12 @@ fn rtl_cmd(w: &mut impl Write, op: u8, v: u32) -> Result<()> {
 fn rtl_controls(w: &mut impl Write, cfg: &SourceConfig) -> Result<()> {
     ensure!(!cfg.bias_tee, "Remote bias power is disabled");
     rtl_cmd(w, 5, cfg.ppm as u32)?;
-    rtl_cmd(w, 3, cfg.gain.is_some() as u32)?;
-    if let Some(g) = cfg.gain {
+    let index = cfg.hardware.rtl_gain_index;
+    rtl_cmd(w, 3, (cfg.gain.is_some() || index.is_some()) as u32)?;
+    if let Some(i) = index {
+        ensure!(i <= 28, "Invalid RTL-TCP gain index");
+        rtl_cmd(w, 13, u32::from(i))?;
+    } else if let Some(g) = cfg.gain {
         rtl_cmd(w, 4, (g * 10.).round() as i32 as u32)?;
     }
     rtl_cmd(w, 8, cfg.digital_agc as u32)?;

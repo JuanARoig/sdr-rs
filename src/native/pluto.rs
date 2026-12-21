@@ -109,13 +109,14 @@ impl Source for Pluto {
         Ok(())
     }
     fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
-        if let Some(g) = c.gain {
+        let mode = c.hardware.mode(c.gain);
+        self.write("INPUT voltage0 gain_control_mode", mode.pluto())?;
+        if mode == crate::source::GainMode::Manual {
+            let g = c.gain.unwrap_or(20.);
             ensure!(g.is_finite(), "Invalid Pluto gain");
-            self.write("INPUT voltage0 gain_control_mode", "manual")?;
-            self.write("INPUT voltage0 hardwaregain", &g.to_string())
-        } else {
-            self.write("INPUT voltage0 gain_control_mode", "slow_attack")
+            self.write("INPUT voltage0 hardwaregain", &g.to_string())?;
         }
+        Ok(())
     }
     fn read(&mut self, dst: &mut [C]) -> Result<usize> {
         if self.pos == self.data.len() {
@@ -160,7 +161,7 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         &c.hardware.rf_filter.unwrap_or(c.rate).to_string(),
     )?;
     p.tune(c.center)?;
-    if c.gain.is_some() {
+    if c.gain.is_some() || c.hardware.gain_mode.is_some() {
         p.configure_hardware(c)?;
     }
     write!(

@@ -771,3 +771,138 @@ fn rig_controls_the_second_recorder_with_first_disabled() -> Result<()> {
     fs::remove_dir(dir)?;
     Ok(())
 }
+
+#[test]
+fn live_fft_recorder_and_symbol_controls() -> Result<()> {
+    use sdr_rs::{
+        decoder::{Kind, LiveControl, Monitor},
+        dsp::Window,
+        engine::Control,
+        options::RecorderProfile,
+    };
+    let base = std::env::temp_dir().join(format!("sdr-rs-live-{}", std::process::id()));
+    fs::create_dir(&base)?;
+    let wav = base.join("audio.wav");
+    let symbols = base.join("meteor.s");
+    let mut s = Settings::default();
+    s.extra.decoder = Kind::Meteor;
+    s.extra.recorders.push(RecorderProfile::default());
+    let job = RecorderProfile {
+        audio: wav.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let session = Session::start(
+        s,
+        RunOptions {
+            seconds: Some(5.),
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    let send = |cmd| session.commands.send(cmd).unwrap();
+    send(Control::Spectrum(8192, Window::Blackman, 50));
+    send(Control::Recorder(1, Some(job)));
+    send(Control::Decoder(
+        0,
+        LiveControl::Meteor(Some(symbols.clone())),
+    ));
+    let next = || {
+        session
+            .display
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+    };
+    let frame = (0..50)
+        .map(|_| next())
+        .find(|f| f.meters[1].seconds > 0.08)
+        .unwrap();
+    assert_eq!(frame.bins.len(), 8192);
+    assert!(!frame.meters[0].recording && frame.meters[1].recording);
+    assert!(frame.meters[1].peaks.iter().any(|v| *v > 0.));
+    assert!(matches!(
+        frame.monitors[0].state,
+        Monitor::Meteor {
+            active: true,
+            bytes: 1..
+        }
+    ));
+    send(Control::Spectrum(17, Window::Hann, 50));
+    send(Control::Recorder(1, None));
+    send(Control::Decoder(0, LiveControl::Meteor(None)));
+    let stopped = (0..30)
+        .map(|_| next())
+        .find(|f| !f.meters[1].recording)
+        .unwrap();
+    assert_eq!(stopped.bins.len(), 8192);
+    let Monitor::Meteor {
+        active: false,
+        bytes,
+    } = stopped.monitors[0].state
+    else {
+        panic!("symbol recorder did not stop")
+    };
+    assert_eq!(fs::metadata(symbols)?.len(), bytes);
+    assert!(hound::WavReader::open(wav)?.duration() > 0);
+    assert!(
+        session
+            .events
+            .try_iter()
+            .any(|e| matches!(e,Event::Warning(message) if message.contains("Invalid FFT")))
+    );
+    drop(session);
+    fs::remove_dir_all(base)?;
+    Ok(())
+}
+
+#[test]
+fn live_atv_lock_mode() -> Result<()> {
+    use sdr_rs::{
+        decoder::{Kind, LiveControl, Monitor},
+        engine::Control,
+    };
+    let mut s = Settings::default();
+    s.tuning.vfos[0].offset = 0;
+    s.extra.decoder = Kind::Atv;
+    let session = Session::start(
+        s,
+        RunOptions {
+            seconds: Some(5.),
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    for enabled in [true, false] {
+        session
+            .commands
+            .send(Control::Decoder(0, LiveControl::Fast(enabled)))
+            .unwrap();
+        assert!((0..10).any(|_| {
+            let f = session
+                .display
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+            matches!(f.monitors[0].state,Monitor::Atv{fast,..} if fast==enabled)
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn any_tone_starts_and_rejects_unlisted_tones() -> Result<()> {
+    let mut settings = Settings::default();
+    let v = &mut settings.tuning.vfos[0];
+    v.mode = Mode::NFM;
+    v.bandwidth = 12500;
+    v.ctcss = Some(65534);
+    assert!(settings.validate().is_err());
+    settings.tuning.vfos[0].ctcss = Some(sdr_rs::filters::ANY_TONE);
+    let report = run(
+        settings,
+        RunOptions {
+            seconds: Some(0.05),
+            ..Default::default()
+        },
+    )?;
+    assert!(report.frames > 0);
+    Ok(())
+}

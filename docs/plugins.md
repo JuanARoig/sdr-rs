@@ -2,7 +2,7 @@
 
 ## Rust DSP plugins
 
-Build both examples with `cargo build --release --locked --examples`. The [I/Q example](../examples/attenuate.rs) halves both components before demodulation. The [audio example](../examples/channel_gain.rs) halves the stereo samples on VFO 1.
+Build the examples with `cargo build --release --locked --examples`. The [I/Q example](../examples/attenuate.rs) halves both components before demodulation. The [audio example](../examples/channel_gain.rs) halves the stereo samples on VFO 1.
 
 On macOS, try
 
@@ -14,18 +14,32 @@ Linux and FreeBSD use `libchannel_gain.so`. Windows uses `channel_gain.dll`. Rep
 
 In **Setup and plugins**, select a trusted library by absolute path and press **Add instance**. **Install copy** copies it to the application's plugins folder without overwriting an existing file. You can name, enable, disable, reorder and remove instances before starting reception. The app saves up to 16 DSP instances and 16 SDR++ instances. Review the saved list and check **Trust enabled plugins for this session** after each launch. Libraries run with your account's privileges.
 
+The [receiver example](../examples/receiver.rs) generates a carrier 1 kHz above center. In the GUI select **Demo**, add the library and check **Use as I/Q input**. Start reception to see the amplitude slider and carrier switch. Only one input plugin can be active. The same example also implements read-only sinks. This command loads two separate instances on macOS.
+
+```sh
+lib="$PWD/target/release/examples/libreceiver.dylib"
+sdr-rs --plugin-source "$lib" --plugin "$lib" --seconds 1 --iq-out carrier.wav
+```
+
 ### Calling convention
 
-Use the exported C symbols and types in the examples. Export both lifecycle functions and at least one processing function.
+Use the exported C symbols and types in the examples. Export both lifecycle functions and at least one source, processing or sink function.
 
 | Symbol | Arguments and behavior |
 | --- | --- |
-| `sdr_rs_create_v1` | Receives the post-decimation I/Q sample rate. Returns a state pointer or null to reject the rate. |
+| `sdr_rs_create_v1` | Receives the I/Q sample rate for this instance. Returns a state pointer or null to reject the rate. |
+| `sdr_rs_source_v1` | Receives state, writable interleaved I/Q floats, capacity in pairs and hardware center in Hz. Returns a signed pointer-sized count in pairs, zero at EOF or a negative error. The source uses the input rate before decimation. |
+| `sdr_rs_sink_v1` | Same arguments as the I/Q processor with a read-only sample pointer. |
+| `sdr_rs_audio_sink_v1` | Same arguments as the audio processor with a read-only stereo pointer. |
+| `sdr_rs_panel_v1` | Receives state, a zero-based 32-bit unsigned index and a writable pointer to the example's C-layout `Parameter`. Return 1 for a control, 0 to finish or a negative error. |
+| `sdr_rs_set_v1` | Receives state, control index and a float value. Required for panels. Return 0 on success. |
 | `sdr_rs_process_v1` | Receives state, a writable buffer of interleaved I/Q floats, the number of complex pairs and center frequency in Hz. Runs before spectrum analysis and channel processing. |
 | `sdr_rs_audio_v2` | Receives state, a writable buffer of interleaved left/right floats, stereo frame count, one-based VFO number, tuned frequency in Hz and audio rate (48 kHz). Runs after decoding and before channel streaming and mixing. |
 | `sdr_rs_destroy_v1` | Releases the state once for every successful creation. |
 
-Both processing functions return zero on success. A nonzero result or invalid samples stop reception. Keep the same length and sample clock. Return promptly, release borrowed buffers on return and never unwind across the C boundary. A single plugin instance sees all channels. Keep separate filter history per VFO.
+Processing and sink functions return zero on success. A nonzero result or invalid samples stop reception. Keep the same length and sample clock. Return promptly, release borrowed buffers on return and never unwind across the C boundary. A single plugin instance sees all channels. Keep separate filter history per VFO.
+
+A panel can have up to 64 controls. Use a UTF-8 label of up to 48 bytes, zero-padded if shorter. Supply finite minimum, maximum and initial values. Set `toggle` to 0 for a slider or 1 for a switch with limits 0 and 1. Sinks run before the matching processor in each instance. Source instances only provide input and controls.
 
 ## SDR++ C++ modules
 
@@ -41,6 +55,21 @@ The host requires a compatible SDR++ core, resources, modules and their dependen
 
 With this layout, sdr-rs starts a child process that loads the core library directly. No separate SDR++ executable is needed. Without the runtime setting, sdr-rs launches the installed SDR++ executable. Set `SDR_RS_SDRPP` and `SDR_RS_MODULES` to override the executable and module directory.
 
-Processing modules run in a separate window. The Network source receives post-decimation float I/Q over loopback TCP. It starts at the receiver's initial center and rate. The stream carries no subsequent tuning metadata and sends no processed output back to the Rust chain. Choose recording paths outside the temporary profile, which is deleted when the session ends.
+Processing modules use a separate window by default. The Network source receives post-decimation float I/Q over loopback TCP. It starts at the receiver's initial center and rate. The stream carries no subsequent tuning metadata and sends no processed output back to the Rust chain. Choose recording paths outside the temporary profile, which is deleted when the session ends.
 
 For a source module, choose a named `-module` driver or set `SDR_RS_SOURCE_MODULE` to the module ID and `SDR_RS_SOURCE_NAME` to its registered source name, then select `custom-module`. The source runs in a separate SDR++ server process.
+
+### Optional embedded view
+
+The [view adapter](../drivers/panel.cpp) draws the companion's ImGui window inside sdr-rs. Use matching SDR++ and ImGui headers, the same GLFW library as the core and an OpenGL desktop backend. On macOS, set `SDRPP_SRC` to the matching SDR++ checkout and `SDR_RS_CPP_RUNTIME` to the runtime directory above.
+
+```sh
+headers="$SDRPP_SRC/core/src"
+c++ -std=c++17 -O2 -dynamiclib -undefined dynamic_lookup \
+  -I"$headers" -I"$headers/imgui" drivers/panel.cpp -framework OpenGL \
+  "$SDR_RS_CPP_RUNTIME/Frameworks/libglfw.3.dylib" -o target/sdr_rs_view.dylib
+export SDR_RS_PANEL_MODULE="$PWD/target/sdr_rs_view.dylib"
+cargo run --release --locked
+```
+
+Add an SDR++ processing module in the GUI and start reception. The adapter sends frames over loopback TCP and receives pointer events, scrolling and basic keyboard input from the panel. It requires a compatible core that exports the ImGui hooks. Unset `SDR_RS_PANEL_MODULE` to use the separate window. The adapter was tested on Apple silicon.

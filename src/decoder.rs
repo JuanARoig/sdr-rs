@@ -34,6 +34,25 @@ fn decoded_message(s: String) -> Update {
     }
 }
 
+pub enum LiveControl {
+    Meteor(Option<std::path::PathBuf>),
+    Fast(bool),
+}
+pub struct Live {
+    pub id: usize,
+    pub state: Monitor,
+}
+pub enum Monitor {
+    Meteor {
+        active: bool,
+        bytes: u64,
+    },
+    Atv {
+        horizontal: bool,
+        vertical: bool,
+        fast: bool,
+    },
+}
 enum Receiver {
     Tv(Video),
     Satellite(Meteor),
@@ -41,6 +60,8 @@ enum Receiver {
     Speech(Box<Speech>),
 }
 pub(crate) struct Decoder {
+    written: u64,
+    fast_lock: bool,
     pub index: usize,
     tap: Tap,
     buffer: Vec<C>,
@@ -71,6 +92,8 @@ impl Decoder {
             .transpose()
             .context("Create a new decoder file")?;
         Ok(Some(Self {
+            written: 0,
+            fast_lock: false,
             index,
             tap,
             receiver,
@@ -144,6 +167,40 @@ impl Decoder {
         };
         Ok((Tap::new(input, rate, off)?, rx))
     }
+    pub fn status(&self, id: usize) -> Option<Live> {
+        let state = match &self.receiver {
+            Receiver::Satellite(_) => Monitor::Meteor {
+                active: self.file.is_some(),
+                bytes: self.written,
+            },
+            Receiver::Tv(v) => Monitor::Atv {
+                horizontal: v.h_streak >= if v.fast { 2 } else { 6 } && v.since_h < 2. * v.line,
+                vertical: v.since_v < 330. * v.line,
+                fast: self.fast_lock,
+            },
+            _ => return None,
+        };
+        Some(Live { id, state })
+    }
+    pub fn control(&mut self, cmd: LiveControl) -> Result<()> {
+        match (&mut self.receiver, cmd) {
+            (Receiver::Satellite(_), LiveControl::Meteor(path)) => {
+                if let Some(p) = path {
+                    ensure!(self.file.is_none(), "Meteor recording is already active");
+                    self.file = Some(File::create_new(p).context("Choose a new Meteor file")?);
+                    self.written = 0;
+                } else if let Some(mut f) = self.file.take() {
+                    f.flush()?;
+                }
+            }
+            (Receiver::Tv(v), LiveControl::Fast(enabled)) => {
+                self.fast_lock = enabled;
+                v.fast = enabled;
+            }
+            _ => anyhow::bail!("Wrong decoder control"),
+        }
+        Ok(())
+    }
     pub fn process(
         &mut self,
         iq: &[C],
@@ -153,6 +210,9 @@ impl Decoder {
     ) -> Result<Option<Update>> {
         if self.tap.offset != v.offset || center != self.center {
             (self.tap, self.receiver) = Self::setup(&self.opt, self.input, v.offset)?;
+            if let Receiver::Tv(tv) = &mut self.receiver {
+                tv.fast = self.fast_lock;
+            }
             self.center = center;
             self.prev = C::ZERO;
         }
@@ -163,6 +223,7 @@ impl Decoder {
                 let symbols = m.push(&self.buffer);
                 if let Some(f) = &mut self.file {
                     f.write_all(&symbols)?;
+                    self.written = self.written.saturating_add(symbols.len() as u64);
                 }
                 if m.count >= 18000 {
                     m.count = 0;
@@ -378,6 +439,10 @@ impl Speech {
 const ATV_WIDTH: usize = 768;
 
 struct Video {
+    fast: bool,
+    since_h: f32,
+    since_v: f32,
+    h_streak: u16,
     previous: Option<Vec<u8>>,
     threshold: f32,
     left: f32,
@@ -399,6 +464,10 @@ impl Video {
     fn new(rate: u32, ntsc: bool) -> Self {
         Self {
             previous: None,
+            fast: false,
+            since_h: f32::INFINITY,
+            since_v: f32::INFINITY,
+            h_streak: 0,
             threshold: 0.15,
             left: 0.09,
             extra: 0,
@@ -427,8 +496,15 @@ impl Video {
         plot
     }
     fn push(&mut self, a: f32) -> Option<Vec<u8>> {
-        self.peak = (self.peak * 0.99999).max(a);
-        self.floor = (self.floor + self.peak * 0.00001).min(a);
+        self.since_h += 1.;
+        self.since_v += 1.;
+        let decay = if self.fast && (self.h_streak < 6 || self.since_v > 330. * self.line) {
+            0.00015
+        } else {
+            0.00001
+        };
+        self.peak = (self.peak * (1. - decay)).max(a);
+        self.floor = (self.floor + self.peak * decay).min(a);
         let span = (self.peak - self.floor).max(1e-6);
         let y = if self.invert {
             (a - self.floor) / span
@@ -443,7 +519,27 @@ impl Video {
             return None;
         }
         let pulse = std::mem::take(&mut self.sync) as f32 / self.line;
-        if pulse > 0.24 {
+        let line_pulse = (0.04..0.12).contains(&pulse);
+        if line_pulse {
+            let relative = self.since_h / self.line;
+            if relative > 0.85 {
+                self.h_streak = if relative < 1.15 {
+                    self.h_streak.saturating_add(1)
+                } else {
+                    1
+                };
+                self.since_h = 0.;
+            }
+        }
+        if pulse
+            > (if self.fast && !self.locked {
+                0.19
+            } else {
+                0.24
+            })
+            && pulse < 1.2
+        {
+            self.since_v = 0.;
             if self.locked && !self.pixels.is_empty() {
                 self.previous = None;
             }
@@ -456,7 +552,7 @@ impl Video {
                 };
             self.pixels.clear();
             self.row.clear();
-        } else if self.locked && (0.04..0.12).contains(&pulse) {
+        } else if self.locked && line_pulse {
             if self.skip != 0 {
                 self.skip -= 1;
             } else if self.row.len() as f32 > self.line * 0.9 {

@@ -77,6 +77,15 @@ impl Source for Front {
             }
         }
     }
+    fn plugin_chain(&mut self) -> Option<&mut crate::plugins::Chain> {
+        self.inner.plugin_chain()
+    }
+    fn transport(&mut self, fmt: crate::protocol::Pcm, compress: bool) -> Result<()> {
+        self.inner.transport(fmt, compress)
+    }
+    fn throughput(&self) -> f64 {
+        self.inner.throughput()
+    }
     fn menu(&mut self) -> Option<Vec<crate::remote::Widget>> {
         self.inner.menu()
     }

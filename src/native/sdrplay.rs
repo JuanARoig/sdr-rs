@@ -1,4 +1,4 @@
-//! SDRplay Hardware API 3.15, zero IF, single tuner A.
+//! SDRplay Hardware API 3.15, single tuner A or B.
 //! ABI reference sections 2.1–2.4 and 2.10 in the vendor specification.
 //! Check the runtime version *before* passing any versioned structure.
 use super::*;
@@ -262,13 +262,22 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
             .filter(|d| d.valid != 0)
             .nth(cfg.device)
             .context("SDRplay receiver unavailable")?;
+        let ch = cfg.hardware.channel;
+        ensure!(
+            ch == 0 || (ch == 1 && rsp.device.model == 3 && !cfg.hardware.high_z),
+            "Channel 1 requires RSPduo tuner B with high impedance off"
+        );
+        let tuner = 1 + i32::from(ch);
         if rsp.device.model == 3 {
             ensure!(
-                rsp.device.duo_mode & 1 != 0 && rsp.device.tuner & 1 != 0,
-                "RSPduo single tuner A is unavailable"
+                rsp.device.duo_mode & 1 != 0 && rsp.device.tuner & tuner != 0,
+                "Selected RSPduo tuner is unavailable"
             );
             rsp.device.duo_mode = 1;
-            rsp.device.tuner = 1;
+            rsp.device.tuner = tuner;
+            if ch == 1 {
+                rsp.callbacks.b = Some(samples);
+            }
         }
         status(
             api!(lib,"sdrplay_api_SelectDevice",(*mut Descriptor)->i32)(&mut *rsp.device),
@@ -288,11 +297,12 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
             "SDRplay parameters",
         )?;
         ensure!(
-            !params.is_null() && !(*params).device.is_null() && !(*params).a.is_null(),
+            !params.is_null() && !(*params).device.is_null(),
             "Missing SDRplay tuner parameters"
         );
         (*(*params).device).rate = f64::from(adc);
-        rsp.channel = (*params).a;
+        rsp.channel = if ch == 1 { (*params).b } else { (*params).a };
+        ensure!(!rsp.channel.is_null(), "Missing selected tuner parameters");
         rsp.params = (*params).device;
         (*rsp.channel).if_khz = if_khz;
         (*rsp.channel).agc = 0;
@@ -338,7 +348,7 @@ impl Source for Rsp {
             "No bias tee on this RSP"
         );
         ensure!(
-            !h.high_z || (matches!(model, 2 | 3) && !c.bias_tee),
+            !h.high_z || (matches!(model, 2 | 3) && self.device.tuner != 2 && !c.bias_tee),
             "High-Z needs an RSP2 or RSPduo with bias off"
         );
         ensure!(
@@ -469,7 +479,16 @@ impl Source for Rsp {
                     self.applied.bias_tee = true;
                 }
                 status(
-                    (self.update)(self.device.dev, 1, mask, ext),
+                    (self.update)(
+                        self.device.dev,
+                        if self.device.model == 3 {
+                            self.device.tuner
+                        } else {
+                            1
+                        },
+                        mask,
+                        ext,
+                    ),
                     "SDRplay controls",
                 )?;
             }
@@ -485,7 +504,16 @@ impl Source for Rsp {
         unsafe {
             (*self.channel).frequency = hz as f64;
             status(
-                (self.update)(self.device.dev, 1, 0x00020000, 0),
+                (self.update)(
+                    self.device.dev,
+                    if self.device.model == 3 {
+                        self.device.tuner
+                    } else {
+                        1
+                    },
+                    0x00020000,
+                    0,
+                ),
                 "SDRplay tune",
             )?;
         }
@@ -501,7 +529,18 @@ impl Source for Rsp {
         );
         if self.ctx.overload.swap(false, Ordering::AcqRel) {
             status(
-                unsafe { (self.update)(self.device.dev, 1, 0x04000000, 0) },
+                unsafe {
+                    (self.update)(
+                        self.device.dev,
+                        if self.device.model == 3 {
+                            self.device.tuner
+                        } else {
+                            1
+                        },
+                        0x04000000,
+                        0,
+                    )
+                },
                 "SDRplay overload acknowledgement",
             )?;
         }

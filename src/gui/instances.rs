@@ -6,6 +6,8 @@ struct Instance {
     module: String,
     name: String,
     enabled: bool,
+    #[serde(default)]
+    source: bool,
     companion: bool,
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -33,6 +35,7 @@ impl Manager {
             module: path,
             name,
             enabled: true,
+            source: false,
             companion: false,
         });
         self.approved = false;
@@ -42,6 +45,8 @@ impl Manager {
             for i in self.items.iter().filter(|i| i.enabled) {
                 if i.companion {
                     x.sdrpp_plugins.push(format!("{}={}", i.module, i.name));
+                } else if i.source {
+                    x.plugin_source = Some(i.module.clone());
                 } else {
                     x.plugins.push(i.module.clone());
                 }
@@ -49,7 +54,9 @@ impl Manager {
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, note: &mut String) {
-        ui.small("SDR++ modules run together in a separate window.");
+        if std::env::var_os("SDR_RS_PANEL_MODULE").is_none() {
+            ui.small("SDR++ modules run together in a separate window.");
+        }
         if ui.button("Find SDR++ modules").clicked() {
             match crate::native::host::installed() {
                 Ok(ids) => self.available = ids,
@@ -71,6 +78,7 @@ impl Manager {
                             module: id.clone(),
                             name: format!("{id} {n}"),
                             enabled: true,
+                            source: false,
                             companion: true,
                         });
                         self.approved = false;
@@ -106,6 +114,12 @@ impl Manager {
                         self.approved = false;
                     }
                 } else {
+                    if ui
+                        .checkbox(&mut i.source, "Use as I/Q input (select Demo)")
+                        .changed()
+                    {
+                        self.approved = false;
+                    }
                     ui.label(&i.module);
                 }
                 ui.add(egui::TextEdit::singleline(&mut i.name).hint_text("Instance name"));
@@ -115,6 +129,11 @@ impl Manager {
             self.items.remove(n);
         } else if let Some(n) = up {
             self.items.swap(n - 1, n);
+        }
+        if self.items.iter().filter(|i| i.enabled && i.source).count() > 1 {
+            self.approved = false;
+            ui.label("Enable only one source plugin.");
+            return;
         }
         if !self.empty() {
             ui.checkbox(&mut self.approved, "Trust enabled plugins for this session");
@@ -129,6 +148,7 @@ fn persistence_does_not_authorize_code() {
         module: "radio".into(),
         name: "Voice".into(),
         enabled: true,
+        source: false,
         companion: true,
     });
     m.approved = true;

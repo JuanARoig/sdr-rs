@@ -740,13 +740,6 @@ impl Radio {
                 });
             }
             if src.kind == Input::Sdrpp {
-                use crate::protocol::Pcm;
-                ui.checkbox(&mut src.compression, "Zstandard compression");
-                ui.horizontal(|ui| {
-                    for f in [Pcm::I8, Pcm::I16, Pcm::F32] {
-                        ui.selectable_value(&mut src.remote_format, f, format!("{f:?}"));
-                    }
-                });
                 ui.checkbox(&mut src.remote_setup, "Configure server before streaming");
             }
             if src.kind == Input::Spyserver {
@@ -787,6 +780,26 @@ impl Radio {
                 });
             }
         });
+        if src.kind == Input::Sdrpp {
+            use crate::protocol::Pcm;
+            let old = (src.remote_format, src.compression);
+            ui.add_enabled_ui(!self.preparing, |ui| {
+                ui.checkbox(&mut src.compression, "Zstandard compression");
+                ui.horizontal(|ui| {
+                    for f in [Pcm::I8, Pcm::I16, Pcm::F32] {
+                        ui.selectable_value(&mut src.remote_format, f, format!("{f:?}"));
+                    }
+                });
+            });
+            if let Some(session) = &self.session {
+                ui.label(format!("{:.2} Mbit/s", self.throughput));
+                if old != (src.remote_format, src.compression) {
+                    let _ = session
+                        .commands
+                        .send(Control::Transport(src.remote_format, src.compression));
+                }
+            }
+        }
         if let Some(menu) = &mut self.menu
             && let Some(session) = &self.session
         {
@@ -834,7 +847,7 @@ impl Radio {
                 Input::Rtl | Input::RtlTcp | Input::Soapy | Input::Spyserver
             ) {
                 let stages=src.kind==Input::Soapy && !src.hardware.stages.is_empty();
-                let mut auto = src.gain.is_none();
+                let mut auto = src.gain.is_none() && !(src.kind==Input::RtlTcp && src.hardware.rtl_gain_index.is_some());
                 if ui
                     .checkbox(
                         &mut auto,
@@ -848,7 +861,11 @@ impl Radio {
                     )
                     .changed()
                 {
+                    src.hardware.rtl_gain_index=None;
                     src.gain = if auto { None } else { Some(20.) };
+                }
+                if src.kind==Input::RtlTcp && let Some(index)=&mut src.hardware.rtl_gain_index {
+                    ui.add(Slider::new(index,0..=28).text("Tuner gain index"));
                 }
                 if let Some(g) = &mut src.gain {
                     if src.kind == Input::Spyserver {
@@ -1072,12 +1089,13 @@ impl Radio {
             let label = |t: Option<u16>| match t {
                 None => "Off".to_owned(),
                 Some(0) => "Monitor".to_owned(),
+                Some(crate::filters::ANY_TONE) => "Any tone".to_owned(),
                 Some(t) => format!("{:.1} Hz", t as f32 / 10.),
             };
             ComboBox::from_label("CTCSS")
                 .selected_text(label(v.ctcss))
                 .show_ui(ui, |ui| {
-                    for t in [None, Some(0)]
+                    for t in [None, Some(0), Some(crate::filters::ANY_TONE)]
                         .into_iter()
                         .chain(crate::filters::TONES.into_iter().map(Some))
                     {
@@ -1115,7 +1133,7 @@ impl Radio {
                             ui.selectable_value(&mut v.output, name.clone(), name);
                         }
                     });
-                ui.add_enabled_ui(self.session.is_none(), |ui| {
+                ui.add_enabled_ui(!self.prefs.settings.extra.portaudio, |ui| {
                     if self
                         .rates
                         .as_ref()
@@ -1139,6 +1157,13 @@ impl Radio {
                                 }
                             }
                         });
+                    if choice != saved.get(&v.output).copied()
+                        && let Some(session) = &self.session
+                    {
+                        let _ = session
+                            .commands
+                            .send(Control::SpeakerRate(v.output.clone(), choice));
+                    }
                     if let Some(hz) = choice {
                         saved.insert(v.output.clone(), hz);
                     } else {
@@ -1152,6 +1177,63 @@ impl Radio {
         }
     }
     fn record_controls(&mut self, ui: &mut Ui) {
+        if let Some(session) = &self.session {
+            let s = &mut self.prefs.settings;
+            for (i, m) in self.meters.iter().enumerate() {
+                ui.push_id(("meter", i), |ui| {
+                    let name = if i == 0 {
+                        "Main recorder".into()
+                    } else {
+                        format!("Recorder {i}")
+                    };
+                    if m.recording {
+                        let t = m.seconds as u64;
+                        ui.label(format!(
+                            "{name}  {:02}:{:02}:{:02}",
+                            t / 3600,
+                            t / 60 % 60,
+                            t % 60
+                        ));
+                        for (side, peak) in ["L", "R"].into_iter().zip(m.peaks) {
+                            let db = 20. * peak.max(0.0001).log10();
+                            ui.add(
+                                egui::ProgressBar::new((db + 80.) / 80.)
+                                    .text(format!("{side}  {db:.1} dBFS")),
+                            );
+                        }
+                    }
+                    if i == 0 {
+                        return;
+                    }
+                    if s.extra.rig_recorder == i
+                        && !s.rigctl.is_empty()
+                        && !s.extra.rig_record_dir.is_empty()
+                    {
+                        return;
+                    }
+                    let Some(job) = s.extra.recorders.get_mut(i - 1) else {
+                        return;
+                    };
+                    if !m.recording {
+                        field(ui, "New audio WAV", &mut job.audio);
+                        field(ui, "New I/Q WAV", &mut job.iq);
+                    }
+                    if ui
+                        .button(if m.recording {
+                            format!("Stop {name}")
+                        } else {
+                            format!("Start {name}")
+                        })
+                        .clicked()
+                    {
+                        let _ = session
+                            .commands
+                            .send(Control::Recorder(i, (!m.recording).then(|| job.clone())));
+                    }
+                });
+            }
+        }
+
         ui.add_enabled_ui(self.session.is_none() && !self.waiting_usb(), |ui| {
             let s = &mut self.prefs.settings;
             if s.extra.recorders.len() < 16 && ui.button("Add recorder").clicked() {
@@ -1437,7 +1519,8 @@ impl Radio {
             "Drag a filter edge to resize. Left and right tune one step. Shift moves ten steps.",
         );
         let p = &mut self.prefs;
-        ui.add_enabled_ui(self.session.is_none(), |ui| {
+        let previous = (p.settings.fft, p.settings.window, p.settings.fft_fps);
+        ui.add_enabled_ui(!self.preparing, |ui| {
             ComboBox::from_label("FFT size")
                 .selected_text(p.settings.fft.to_string())
                 .show_ui(ui, |ui| {
@@ -1463,6 +1546,12 @@ impl Radio {
                 });
             ui.add(Slider::new(&mut p.settings.fft_fps, 1..=60).text("FFT FPS"));
         });
+        let (size, window, fps) = (p.settings.fft, p.settings.window, p.settings.fft_fps);
+        if (size, window, fps) != previous
+            && let Some(session) = &self.session
+        {
+            let _ = session.commands.send(Control::Spectrum(size, window, fps));
+        }
         ComboBox::from_label("Bands")
             .selected_text(&self.plans[p.plan].name)
             .show_ui(ui, |ui| {
@@ -1542,6 +1631,57 @@ impl Radio {
                 x.decoders.remove(i);
             }
         });
+        if let Some(session) = &self.session {
+            use crate::decoder::{LiveControl, Monitor};
+            let x = &mut self.prefs.settings.extra;
+            for live in &self.monitors {
+                let i = live.id;
+                ui.push_id(("decoder-live", i), |ui| {
+                    ui.label(format!("Decoder {i}"));
+                    let send = |cmd| {
+                        let _ = session.commands.send(Control::Decoder(i, cmd));
+                    };
+                    match live.state {
+                        Monitor::Atv {
+                            horizontal,
+                            vertical,
+                            mut fast,
+                        } => {
+                            let status = |locked| if locked { "locked" } else { "searching" };
+                            ui.label(format!(
+                                "Horizontal sync {}   Vertical sync {}",
+                                status(horizontal),
+                                status(vertical)
+                            ));
+                            if ui.checkbox(&mut fast, "Fast lock").changed() {
+                                send(LiveControl::Fast(fast));
+                            }
+                        }
+                        Monitor::Meteor { active, bytes } => {
+                            ui.label(format!("Meteor  {:.2} MB", bytes as f64 / 1e6));
+                            let path = if i == 0 {
+                                &mut x.decoder_out
+                            } else {
+                                &mut x.decoders[i - 1].decoder_out
+                            };
+                            if active {
+                                if ui.button("Stop recording").clicked() {
+                                    send(LiveControl::Meteor(None));
+                                }
+                            } else {
+                                field(ui, "New symbol file", path);
+                                if ui
+                                    .add_enabled(!path.is_empty(), Button::new("Record symbols"))
+                                    .clicked()
+                                {
+                                    send(LiveControl::Meteor(Some(PathBuf::from(&*path))));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
         for (id, text) in &self.decoded {
             ui.label(text);
             if let Some(tex) = self.preview.get(id) {
@@ -1628,6 +1768,33 @@ impl Radio {
         field(ui, "New output file (optional)", &mut x.decoder_out);
     }
     fn setup_controls(&mut self, ui: &mut Ui) {
+        if let Some(session) = &self.session {
+            for panel in &mut self.panels {
+                ui.collapsing(format!("{}  {}", panel.index, panel.name), |ui| {
+                    for (n, p) in panel.params.iter_mut().enumerate() {
+                        let label = p.name().to_owned();
+                        let prev = p.value;
+                        ui.push_id(n, |ui| {
+                            if p.toggle == 1 {
+                                let mut on = p.value != 0.;
+                                if ui.checkbox(&mut on, label).changed() {
+                                    p.value = if on { 1. } else { 0. };
+                                }
+                            } else {
+                                ui.add(Slider::new(&mut p.value, p.min..=p.max).text(label));
+                            }
+                        });
+                        if p.value != prev {
+                            let _ =
+                                session
+                                    .commands
+                                    .send(Control::Parameter(panel.index, n, p.value));
+                        }
+                    }
+                });
+            }
+        }
+
         ui.collapsing("Menu order", |ui| {
             let n = self.prefs.order.len();
             for (i, id) in self.prefs.order.clone().into_iter().enumerate() {
@@ -1803,7 +1970,37 @@ fn digit_control(ui: &mut Ui, hz: &mut u64) -> bool {
 fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
     let h = &mut src.hardware;
     let key = src.address.as_str();
+    if matches!(key, "limesdr" | "bladerf" | "usrp") {
+        ui.add(
+            DragValue::new(&mut h.channel)
+                .range(0..=if key == "usrp" { 31 } else { 1 })
+                .prefix("RX channel "),
+        );
+    }
+    if key == "limesdr" {
+        let mut manual = h.antenna.is_some();
+        if ui.checkbox(&mut manual, "Select Lime antenna").changed() {
+            h.antenna = manual.then_some(1);
+        }
+        if let Some(id) = &mut h.antenna {
+            ui.add(DragValue::new(id).range(0..=15).prefix("Antenna port "));
+        }
+    }
+    if key == "sdrplay" {
+        ui.horizontal(|ui| {
+            ui.label("RSPduo tuner");
+            ui.selectable_value(&mut h.channel, 0, "A");
+            if ui.selectable_value(&mut h.channel, 1, "B").clicked() {
+                h.high_z = false;
+            }
+        });
+    }
     if key == "usrp" {
+        field(
+            ui,
+            "UHD clock (internal, external, gpsdo or blank)",
+            &mut h.uhd_clock,
+        );
         field(ui, "RX antenna", &mut h.rx_antenna);
     }
     if key == "bladerf" {
@@ -1866,13 +2063,16 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
     if matches!(key, "sdrplay" | "harogic") {
         ui.add(DragValue::new(&mut src.device).prefix("Device "));
     }
-    if matches!(key, "hackrf" | "pluto-ip") {
+    if matches!(
+        key,
+        "hackrf" | "pluto-ip" | "plutosdr" | "usrp" | "bladerf" | "limesdr"
+    ) {
         let mut manual = h.rf_filter.is_some();
         if ui.checkbox(&mut manual, "Baseband filter").changed() {
             h.rf_filter = manual.then_some(1750000);
         }
         if let Some(bw) = &mut h.rf_filter {
-            ui.add(DragValue::new(bw).suffix(" Hz"));
+            ui.add(DragValue::new(bw).range(1..=u32::MAX).suffix(" Hz"));
         }
     }
 }

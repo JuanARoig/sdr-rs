@@ -82,6 +82,9 @@ pub struct Client {
     scale: f32,
     menu: Option<Vec<remote::Widget>>,
     setup: bool,
+    received: u64,
+    since: Instant,
+    mbps: f64,
     decompressor: zstd::bulk::Decompressor<'static>,
 }
 impl Client {
@@ -106,6 +109,9 @@ impl Client {
             scale: 1.,
             menu: None,
             setup: cfg.remote_setup,
+            received: 0,
+            since: Instant::now(),
+            mbps: 0.,
             decompressor,
         };
         if cfg.remote_setup {
@@ -135,6 +141,13 @@ impl Client {
     fn next_block(&mut self) -> Result<()> {
         loop {
             let kind = receive(&mut self.socket, &mut self.buf, MAX_PACKET)?;
+            self.received += (self.buf.len() + 8) as u64;
+            let elapsed = self.since.elapsed().as_secs_f64();
+            if elapsed >= 0.25 {
+                self.mbps = 8e-6 * self.received as f64 / elapsed;
+                self.received = 0;
+                self.since = Instant::now();
+            }
             match kind {
                 CMD if self.buf.len() >= 4 => match number(&self.buf) {
                     RATE => ensure!(
@@ -179,7 +192,17 @@ impl Client {
     }
 }
 impl Source for Client {
+    fn transport(&mut self, fmt: Pcm, compress: bool) -> Result<()> {
+        command(&mut self.socket, CMD, COMPRESSION, &[compress as u8])?;
+        command(&mut self.socket, CMD, TYPE, &[fmt as u8])
+    }
+    fn throughput(&self) -> f64 {
+        self.mbps
+    }
+
     fn begin(&mut self, hz: u64) -> Result<()> {
+        self.since = Instant::now();
+        self.received = 0;
         self.setup = false;
         self.tune(hz)?;
         command(&mut self.socket, CMD, START, &[])?;
@@ -536,6 +559,22 @@ mod tests {
                 }
             }
             assert_eq!(c.menu().unwrap()[2].args[1], remote::Value::Bool(true));
+            for (format, compression, width) in [(Pcm::F32, false, 8), (Pcm::I8, true, 2)] {
+                c.transport(format, compression)?;
+                for _ in 0..100 {
+                    assert!(c.read(&mut got)? > 0);
+                    if c.fmt.width() == width {
+                        break;
+                    }
+                }
+                assert_eq!(c.fmt.width(), width);
+            }
+            c.since = Instant::now() - Duration::from_secs(1);
+            for _ in 0..5 {
+                c.read(&mut got)?;
+            }
+            assert!(c.throughput() > 0.);
+
             drop(c);
             worker.join().unwrap();
         }

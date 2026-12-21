@@ -189,7 +189,14 @@ fn import_source(
             src.kind = Input::RtlTcp;
             src.rate = num(&v["sampleRate"], 1024000.) as u32;
             src.ppm = num(&v["ppm"], 0.) as i32;
-            src.digital_agc = flag(&v["rtlAgc"], false);
+            src.digital_agc = flag(&v["rtlAGC"], flag(&v["rtlAgc"], false));
+            src.offset_tuning = flag(&v["offsetTuning"], false);
+            if !flag(&v["tunerAGC"], flag(&v["tunerAgc"], false)) {
+                src.hardware.rtl_gain_index = v["gainIndex"]
+                    .as_u64()
+                    .filter(|i| *i <= 28)
+                    .map(|i| i as u8);
+            }
             src.direct = match v["directSamplingMode"].as_u64() {
                 Some(1) => crate::source::Direct::I,
                 Some(2) => crate::source::Direct::Q,
@@ -262,7 +269,12 @@ fn import_source(
                 }
                 "airspyhf" => {
                     h.amp = flag(&dev["lna"], false);
-                    h.lna = val("attenuation", 8);
+                    h.hf_agc_high = val("agcMode", 2) == Some(2);
+                    h.lna = if val("agcMode", 2).unwrap_or(0) == 0 {
+                        val("attenuation", 8)
+                    } else {
+                        None
+                    };
                 }
                 "sdrplay" => {
                     h.lna = val("lnaGain", 27);
@@ -288,7 +300,17 @@ fn import_source(
                         .unwrap_or(-30) as i32;
                     h.notch = flag(&dev["fmmwNotch"], flag(&dev["fmmwnotch"], false));
                     h.dab_notch = flag(&dev["dabNotch"], false);
-                    h.antenna = val("antenna", 2);
+                    if root["device"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .contains("rspduo")
+                    {
+                        h.channel = u8::from(val("antenna", 2) == Some(2));
+                        h.high_z = val("antenna", 2) == Some(1);
+                    } else {
+                        h.antenna = val("antenna", 2);
+                    }
                 }
                 "fobossdr" => {
                     h.lna = val("lnaGain", 2);
@@ -517,7 +539,11 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
             .get(r["selectedDemodId"].as_u64().unwrap_or(1) as usize)
             .context("Unsupported SDR++ mode")?;
         let parse_mode = |mode: Mode| {
-            let m = &r[format!("{mode:?}")];
+            let m = if mode == Mode::NFM && r["FM"].is_object() {
+                &r["FM"]
+            } else {
+                &r[format!("{mode:?}")]
+            };
             let mut v = Vfo {
                 mode,
                 ..Default::default()
@@ -527,7 +553,30 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
             v.muted = flag(&stream["muted"], false);
             v.bandwidth = num(&m["bandwidth"], mode.bandwidth() as f64).clamp(100., 350000.) as u32;
             v.snap_hz = num(&m["snapInterval"], 0.).clamp(0., 1e6) as u32;
-            if flag(&m["squelchEnabled"], false) || m["squelchMode"] == "level" {
+            let squelch = m["squelchMode"].as_str();
+            if mode == Mode::NFM {
+                v.ctcss = match squelch {
+                    Some("ctcss_decode") => Some(0),
+                    Some("ctcss_mute") => match m["ctcssTone"].as_i64() {
+                        Some(-1) | None => Some(crate::filters::ANY_TONE),
+                        // SDR++ stores the nearest whole Hz multiplied by ten.
+                        Some(t) => crate::filters::TONES
+                            .iter()
+                            .copied()
+                            .find(|&f| i64::from(f) == t)
+                            .or_else(|| {
+                                crate::filters::TONES
+                                    .iter()
+                                    .copied()
+                                    .find(|&f| i64::from((f + 5) / 10) * 10 == t)
+                            }),
+                    },
+                    _ => None,
+                };
+            }
+            if matches!(squelch, Some("power" | "level"))
+                || (squelch.is_none() && flag(&m["squelchEnabled"], false))
+            {
                 v.squelch = num(&m["squelchLevel"], -120.).clamp(-120., 0.) as f32;
             }
             v.stereo = flag(&m["stereo"], true);
@@ -726,4 +775,32 @@ fn imports_only_active_air_gain_controls() {
             assert!(!h.mixer_agc);
         }
     }
+}
+
+#[test]
+fn upstream_fm_and_tcp_settings() -> Result<()> {
+    use serde_json::json;
+    let config = json!({"frequency":99900000,"source":"RTL-TCP","moduleInstances":{"Voice":{"module":"radio"}}});
+    for (key, code, expect) in [
+        ("ctcss_decode", 0, Some(0)),
+        ("ctcss_mute", -1, Some(crate::filters::ANY_TONE)),
+        ("ctcss_mute", 890, Some(885)),
+        ("power", 0, None),
+    ] {
+        let radio = json!({"Voice":{"selectedDemodId":0,"FM":{"bandwidth":13500,"snapInterval":5000,"squelchMode":key,"ctcssTone":code,"squelchLevel":-65}}});
+        let mut p = convert(&config, &radio, &Value::Null, &Value::Null)?;
+        let v = &p.settings.tuning.vfos[0];
+        assert_eq!((v.bandwidth, v.snap_hz, v.ctcss), (13500, 5000, expect));
+        if key == "power" {
+            assert_eq!(v.squelch, -65.);
+        }
+        import_source(&config, &mut p.settings, |_| {
+            Ok(json!({"rtlAGC":true,"offsetTuning":true,"gainIndex":12,"tunerAGC":false}))
+        })?;
+        p.settings.validate()?;
+        let s = p.settings.source;
+        assert!(s.digital_agc && s.offset_tuning);
+        assert_eq!(s.hardware.rtl_gain_index, Some(12));
+    }
+    Ok(())
 }
