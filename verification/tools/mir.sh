@@ -3,6 +3,12 @@ set -euo pipefail
 D=$(cd "$(dirname "$0")"/.. && pwd)
 cd "${1:?pass receiver root}"
 export CARGO_NET_OFFLINE=true
+if [[ -n ${ANDROID_NDK_HOME:-} ]]; then
+    host=linux-x86_64
+    if [[ $(uname) == Darwin ]]; then host=darwin-x86_64; fi
+    llvm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$host/bin"
+    export CC_aarch64_linux_android="$llvm/aarch64-linux-android28-clang" AR_aarch64_linux_android="$llvm/llvm-ar"
+fi
 mkdir -p "$D/logs"
 function extract_mir {
     local name=$1

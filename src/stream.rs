@@ -1,0 +1,219 @@
+//! Raw TCP outputs. The DSP thread never waits on a slow socket.
+use crate::dsp::Frame;
+use anyhow::{Context, Result};
+use rustfft::num_complex::Complex32 as C;
+use serde::{Deserialize, Serialize};
+use std::{
+    io::Write,
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Sample {
+    I8,
+    #[default]
+    I16,
+    I32,
+    F32,
+}
+impl Sample {
+    fn encode(self, x: f32, out: &mut Vec<u8>) {
+        match self {
+            Self::I8 => out.push((x.clamp(-1., 1.) as f64 * 127.).round() as i8 as u8),
+            Self::I16 => out.extend_from_slice(
+                &((x.clamp(-1., 1.) as f64 * 32767.).round() as i16).to_le_bytes(),
+            ),
+            Self::I32 => out.extend_from_slice(
+                &((x.clamp(-1., 1.) as f64 * i32::MAX as f64).round() as i32).to_le_bytes(),
+            ),
+            Self::F32 => out.extend_from_slice(&x.to_le_bytes()),
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub address: String,
+    pub connect: bool,
+    pub mono: bool,
+    pub sample: Sample,
+}
+const TCP_QUEUE: usize = 8;
+pub struct Sink {
+    sample: Sample,
+    mono: bool,
+    tx: Option<mpsc::SyncSender<Vec<u8>>>,
+    worker: Option<thread::JoinHandle<()>>,
+    losing: bool,
+}
+fn prepare(socket: TcpStream) -> std::io::Result<TcpStream> {
+    socket.set_nonblocking(false)?;
+    socket.set_write_timeout(Some(Duration::from_millis(250)))?;
+    socket.set_nodelay(true)?;
+    Ok(socket)
+}
+impl Sink {
+    pub fn open(cfg: &Config) -> Result<Option<Self>> {
+        if cfg.address.is_empty() {
+            return Ok(None);
+        }
+        let (listener, mut client) = if cfg.connect {
+            (None, Some(prepare(crate::source::connect(&cfg.address)?)?))
+        } else {
+            let listener = TcpListener::bind(&cfg.address).context("Binding TCP output")?;
+            listener.set_nonblocking(true)?;
+            (Some(listener), None)
+        };
+        let addr = cfg.address.clone();
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(TCP_QUEUE);
+        let worker = thread::spawn(move || {
+            let mut retry = std::time::Instant::now();
+            for mut data in &rx {
+                if client.is_none() {
+                    if let Some(listener) = &listener {
+                        // A local connect can return before accept reports a peer.
+                        // Hold the newest block briefly while the handshake finishes.
+                        // This waits only in the output worker, never in the DSP thread.
+                        let mut since = std::time::Instant::now();
+                        loop {
+                            match listener.accept() {
+                                Ok((socket, _)) => {
+                                    client = prepare(socket).ok();
+                                    break;
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::Interrupted
+                                            | std::io::ErrorKind::ConnectionAborted
+                                    ) =>
+                                {
+                                    continue;
+                                }
+                                Err(_) => return,
+                            }
+                            match rx.recv_timeout(Duration::from_millis(2)) {
+                                Ok(latest) => {
+                                    data = latest;
+                                    since = std::time::Instant::now();
+                                }
+                                Err(mpsc::RecvTimeoutError::Timeout)
+                                    if since.elapsed() < Duration::from_millis(50) => {}
+                                Err(_) => break,
+                            }
+                        }
+                    } else if std::time::Instant::now() >= retry {
+                        client = crate::source::connect(&addr)
+                            .ok()
+                            .and_then(|s| prepare(s).ok());
+                        retry = std::time::Instant::now() + Duration::from_secs(2);
+                    }
+                }
+                if let Some(socket) = &mut client
+                    && socket.write_all(&data).is_err()
+                {
+                    // Never resume a partial frame on a different connection.
+                    client = None;
+                }
+            }
+        });
+        Ok(Some(Self {
+            sample: cfg.sample,
+            mono: cfg.mono,
+            tx: Some(tx),
+            worker: Some(worker),
+            losing: false,
+        }))
+    }
+    /// A true return marks the beginning of a new overrun.
+    fn send(&mut self, frames: impl Iterator<Item = Frame>, mono: bool) -> bool {
+        let mut bytes = Vec::with_capacity(frames.size_hint().0 * 8);
+        for [l, r] in frames {
+            if mono {
+                self.sample.encode((l + r) * 0.5, &mut bytes);
+            } else {
+                self.sample.encode(l, &mut bytes);
+                self.sample.encode(r, &mut bytes);
+            }
+        }
+        if bytes.is_empty() {
+            return false;
+        }
+        let full = self.tx.as_ref().unwrap().try_send(bytes).is_err();
+        let start = full && !self.losing;
+        self.losing = full;
+        start
+    }
+    pub fn audio(&mut self, a: &[Frame]) -> bool {
+        self.send(a.iter().copied(), self.mono)
+    }
+    pub fn iq(&mut self, iq: &[C]) -> bool {
+        self.send(iq.iter().map(|x| [x.re, x.im]), false)
+    }
+}
+impl Drop for Sink {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    #[test]
+    fn client_mono_and_complex_formats() -> Result<()> {
+        for (sample, width) in [
+            (Sample::I8, 1),
+            (Sample::I16, 2),
+            (Sample::I32, 4),
+            (Sample::F32, 4),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let mut sink = Sink::open(&Config {
+                address: listener.local_addr()?.to_string(),
+                connect: true,
+                mono: true,
+                sample,
+            })?
+            .unwrap();
+            let mut socket = listener.accept()?.0;
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            assert!(!sink.audio(&[[1., -1.]]));
+            assert!(!sink.iq(&[C::new(1., -1.)]));
+            drop(sink);
+            let mut data = vec![];
+            socket.read_to_end(&mut data)?;
+            assert_eq!(data.len(), width * 3);
+            assert_eq!(data[..width], vec![0; width]);
+            if sample == Sample::I16 {
+                assert_eq!(data, [0, 0, 255, 127, 1, 128]);
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn listen_and_stream() -> Result<()> {
+        let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let mut sink = Sink::open(&Config {
+            address: addr.to_string(),
+            ..Default::default()
+        })?
+        .unwrap();
+        let mut peer = TcpStream::connect(addr)?;
+        peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+        // Scaling in f32 would round this exact f32 sample up to
+        // 7415.5, yielding 7416 instead of the WAV encoder's 7415.
+        sink.audio(&[[0.22631, 1.]]);
+        let mut bytes = [0; 4];
+        peer.read_exact(&mut bytes)?;
+        assert_eq!(bytes, [0xf7, 0x1c, 255, 127]);
+        Ok(())
+    }
+}

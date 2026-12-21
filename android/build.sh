@@ -35,6 +35,7 @@ for abi in "${targets[@]}"; do
   triple=${target/armv7-/armv7a-}
   key=$(echo "$target" | tr '[:lower:]-' '[:upper:]_')
   export "CARGO_TARGET_${key}_LINKER=$llvm/${triple}28-clang"
+  export "CC_${target//-/_}=$llvm/${triple}28-clang" "AR_${target//-/_}=$llvm/llvm-ar"
   cargo build --locked --lib --release --target "$target"
   mkdir -p "$out/lib/$abi"
   cp "target/$target/release/libsdr_rs.so" "$out/lib/$abi/"

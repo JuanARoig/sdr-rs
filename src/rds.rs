@@ -4,6 +4,109 @@
 use rustfft::num_complex::Complex32 as C;
 use std::f32::consts::TAU;
 
+const GROUP_GUARD: u32 = 1600;
+const RDS_TIMEOUT: u32 = 95_000;
+// PI assignments from the SDR++ rds.cpp tables (GPL-3.0).
+// https://github.com/AlexandreRouma/SDRPlusPlus/blob/cd06c7d19214b6c5250d9d46c21d5294f8d89fa0/decoder_modules/radio/src/rds.cpp
+fn special_call(pi: u16) -> Option<&'static str> {
+    let key = if (0xb000..=0xefff).contains(&pi) {
+        ((pi >> 12) << 8) | (pi & 255)
+    } else if (0x9950..=0x9eff).contains(&pi) {
+        pi
+    } else {
+        return None;
+    };
+    Some(match key {
+        0x9950 => "KEX",
+        0x9951 => "KFH",
+        0x9952 => "KFI",
+        0x9953 => "KGA",
+        0x9954 => "KGO",
+        0x9955 => "KGU",
+        0x9956 => "KGW",
+        0x9957 => "KGY",
+        0x9958 => "KID",
+        0x9959 => "KIT",
+        0x995A => "KJR",
+        0x995B => "KLO",
+        0x995C => "KLZ",
+        0x995D => "KMA",
+        0x995E => "KMJ",
+        0x995F => "KNX",
+        0x9960 => "KOA",
+        0x9964 => "KQV",
+        0x9965 => "KSL",
+        0x9966 => "KUJ",
+        0x9967 => "KVI",
+        0x9968 => "KWG",
+        0x996B => "KYW",
+        0x996D => "WBZ",
+        0x996E => "WDZ",
+        0x996F => "WEW",
+        0x9971 => "WGL",
+        0x9972 => "WGN",
+        0x9973 => "WGR",
+        0x9975 => "WHA",
+        0x9976 => "WHB",
+        0x9977 => "WHK",
+        0x9978 => "WHO",
+        0x997A => "WIP",
+        0x997B => "WJR",
+        0x997C => "WKY",
+        0x997D => "WLS",
+        0x997E => "WLW",
+        0x9981 => "WOC",
+        0x9983 => "WOL",
+        0x9984 => "WOR",
+        0x9988 => "WWJ",
+        0x9989 => "WWL",
+        0x9990 => "KDB",
+        0x9991 => "KGB",
+        0x9992 => "KOY",
+        0x9993 => "KPQ",
+        0x9994 => "KSD",
+        0x9995 => "KUT",
+        0x9996 => "KXL",
+        0x9997 => "KXO",
+        0x9999 => "WBT",
+        0x999A => "WGH",
+        0x999B => "WGY",
+        0x999C => "WHP",
+        0x999D => "WIL",
+        0x999E => "WMC",
+        0x999F => "WMT",
+        0x99A0 => "WOI",
+        0x99A1 => "WOW",
+        0x99A2 => "WRR",
+        0x99A3 => "WSB",
+        0x99A4 => "WSM",
+        0x99A5 => "KBW",
+        0x99A6 => "KCY",
+        0x99A7 => "KDF",
+        0x99AA => "KHQ",
+        0x99AB => "KOB",
+        0x99B3 => "WIS",
+        0x99B4 => "WJW",
+        0x99B5 => "WJZ",
+        0x99B9 => "WRC",
+        0xB01 => "NPR-1",
+        0xB02 => "CBC - Radio One",
+        0xB03 => "CBC - Radio Two",
+        0xB04 => "Radio-Canada - Première Chaîne",
+        0xB05 => "Radio-Canada - Espace Musique",
+        0xB06 => "CBC",
+        0xB07 => "CBC",
+        0xB08 => "CBC",
+        0xB09 => "CBC",
+        0xB0A => "NPR-2",
+        0xB0B => "NPR-3",
+        0xB0C => "NPR-4",
+        0xB0D => "NPR-5",
+        0xB0E => "NPR-6",
+        _ => return None,
+    })
+}
+
 #[derive(Default)]
 struct Phase {
     previous: C,
@@ -36,7 +139,181 @@ fn remainder(mut block: u32) -> u32 {
     block & 0x3ff
 }
 
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    clap::ValueEnum,
+)]
+pub enum Region {
+    #[default]
+    NorthAmerica,
+    Europe,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Details {
+    pub pi: u16,
+    pub pty: u8,
+    pub traffic_program: bool,
+    pub traffic: Option<bool>,
+    pub music: Option<bool>,
+    pub groups: u64,
+    pub last_group: u8,
+    pub version_b: bool,
+    pub age_ms: u32,
+    pub pty_name: String,
+}
+impl Details {
+    pub fn program(&self, region: Region) -> &'static str {
+        const US: [&str; 32] = [
+            "None",
+            "News",
+            "Information",
+            "Sports",
+            "Talk",
+            "Rock",
+            "Classic rock",
+            "Adult hits",
+            "Soft rock",
+            "Top 40",
+            "Country",
+            "Oldies",
+            "Soft",
+            "Nostalgia",
+            "Jazz",
+            "Classical",
+            "Rhythm and blues",
+            "Soft R&B",
+            "Foreign language",
+            "Religious music",
+            "Religious talk",
+            "Personality",
+            "Public",
+            "College",
+            "Spanish talk",
+            "Spanish music",
+            "Hip hop",
+            "Unassigned",
+            "Unassigned",
+            "Weather",
+            "Emergency test",
+            "Emergency",
+        ];
+        const EU: [&str; 32] = [
+            "None",
+            "News",
+            "Current affairs",
+            "Information",
+            "Sport",
+            "Education",
+            "Drama",
+            "Culture",
+            "Science",
+            "Varied",
+            "Pop",
+            "Rock",
+            "Easy listening",
+            "Light classical",
+            "Classical",
+            "Other music",
+            "Weather",
+            "Finance",
+            "Children",
+            "Social affairs",
+            "Religion",
+            "Phone in",
+            "Travel",
+            "Leisure",
+            "Jazz",
+            "Country",
+            "National music",
+            "Oldies",
+            "Folk",
+            "Documentary",
+            "Alarm test",
+            "Alarm",
+        ];
+        (if region == Region::Europe { EU } else { US })[usize::from(self.pty & 31)]
+    }
+    pub fn callsign(&self) -> Option<String> {
+        if let Some(name) = special_call(self.pi) {
+            return Some(name.to_owned());
+        }
+        let pi = match self.pi {
+            0xaf00..=0xafff => self.pi << 8,
+            0xa000..=0xaeff => ((self.pi & 0xf00) << 4) | (self.pi & 255),
+            p if p & 255 == 0 || p & 0x0f00 == 0 => return None,
+            p => p,
+        };
+        if !(0x1000..=0x994f).contains(&pi) {
+            return None;
+        }
+        let n = pi - 0x1000;
+        let letter = |v: u16| (b'A' + (v % 26) as u8) as char;
+        Some(format!(
+            "{}{}{}{}",
+            if n < 17576 { 'K' } else { 'W' },
+            letter(n / 676),
+            letter(n / 26),
+            letter(n)
+        ))
+    }
+    pub fn summary(&self, region: Region) -> String {
+        let call = if region == Region::NorthAmerica {
+            self.callsign().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let yes = |v: Option<bool>| match v {
+            None => "–",
+            Some(true) => "Yes",
+            Some(false) => "No",
+        };
+        let coverage = match (self.pi >> 8) & 15 {
+            0 => "Local".into(),
+            1 => "International".into(),
+            2 => "National".into(),
+            3 => "Supra-regional".into(),
+            n => format!("Regional {}", n - 3),
+        };
+        let id = if region == Region::Europe {
+            format!(
+                "Country code {:X} · {coverage} · Ref {:02X}",
+                self.pi >> 12,
+                self.pi & 255
+            )
+        } else {
+            call
+        };
+        format!(
+            "PI {:04X} {id}\nPTY {} · {}{}\nTraffic program {} · Announcement {} · Music {}\n{} valid groups · Last {}{} · {} ms ago",
+            self.pi,
+            self.pty,
+            self.program(region),
+            if self.pty_name.is_empty() || self.pty_name.eq_ignore_ascii_case(self.program(region))
+            {
+                String::new()
+            } else {
+                format!(" · {}", self.pty_name)
+            },
+            yes(Some(self.traffic_program)),
+            yes(self.traffic),
+            yes(self.music),
+            self.groups,
+            self.last_group,
+            if self.version_b { 'B' } else { 'A' },
+            self.age_ms
+        )
+    }
+}
 pub struct Decoder {
+    details: Details,
     carrier: [C; 80],
     position: usize,
     clock: u32,
@@ -48,6 +325,10 @@ pub struct Decoder {
     service: [u8; 8],
     text: [u8; 64],
     text_flag: bool,
+    text_b: bool,
+    ages: [u32; 3],
+    pty_flag: bool,
+    pty_name: [u8; 8],
     age: u32,
 }
 impl Default for Decoder {
@@ -63,9 +344,14 @@ impl Default for Decoder {
             phase: 0,
             phases: Default::default(),
             pi: None,
+            details: Details::default(),
             service: [b' '; 8],
             text: [b' '; 64],
             text_flag: false,
+            text_b: false,
+            ages: [0; 3],
+            pty_flag: false,
+            pty_name: [b' '; 8],
             age: 0,
         }
     }
@@ -85,29 +371,64 @@ impl Decoder {
         for i in 0..8 {
             symbol += self.history[(self.phase + i) % 16] - self.history[(self.phase + i + 8) % 16];
         }
-        if let Some(group) = self.phases[self.phase].symbol(symbol) {
+        // Several phases can recover one group. Groups are 104 bits
+        // (1664 ticks) apart. Allow for clock and phase drift.
+        if let Some(group) = self.phases[self.phase].symbol(symbol)
+            && (self.pi.is_none() || self.age >= GROUP_GUARD)
+        {
             self.decode(group);
         }
         self.age = self.age.saturating_add(1);
-        if self.age > 19000 * 10 {
+        for age in &mut self.ages {
+            *age = age.saturating_add(1);
+        }
+        if self.ages[0] == RDS_TIMEOUT {
+            self.service.fill(b' ');
+            self.details.music = None;
+            self.details.traffic = None;
+        }
+        if self.ages[1] == RDS_TIMEOUT {
+            self.text.fill(b' ');
+        }
+        if self.ages[2] == RDS_TIMEOUT {
+            self.pty_name.fill(b' ');
+            self.details.pty_name.clear();
+        }
+        if self.age > RDS_TIMEOUT {
             self.pi = None;
         }
     }
     fn decode(&mut self, [a, b, c, d]: [u16; 4]) {
         if self.pi != Some(a) {
             self.pi = Some(a);
+            self.pty_name.fill(b' ');
+            self.ages = [0; 3];
+            self.details = Details {
+                pi: a,
+                ..Default::default()
+            };
             self.service.fill(b' ');
             self.text.fill(b' ');
         }
         self.age = 0;
+        self.details.pty = ((b >> 5) & 31) as u8;
+        self.details.traffic_program = b & 1024 != 0;
+        self.details.groups = self.details.groups.saturating_add(1);
+        self.details.last_group = (b >> 12) as u8;
+        self.details.version_b = b & 2048 != 0;
         match b >> 12 {
             0 => {
+                self.ages[0] = 0;
+                self.details.music = Some(b & 8 != 0);
+                self.details.traffic = Some(b & 16 != 0);
                 let start = 2 * (b & 3) as usize;
                 self.service[start..start + 2].copy_from_slice(&d.to_be_bytes());
             }
             2 => {
                 let flag = b & 16 != 0;
-                if flag != self.text_flag {
+                self.ages[1] = 0;
+                if flag != self.text_flag || self.text_b != self.details.version_b {
+                    self.text_b = self.details.version_b;
                     self.text.fill(b' ');
                     self.text_flag = flag;
                 }
@@ -119,8 +440,39 @@ impl Decoder {
                     self.text[index * 2..index * 2 + 2].copy_from_slice(&d.to_be_bytes());
                 }
             }
+            10 if !self.details.version_b => {
+                self.ages[2] = 0;
+                let flag = b & 16 != 0;
+                if flag != self.pty_flag {
+                    self.pty_name.fill(b' ');
+                    self.pty_flag = flag;
+                }
+                let i = usize::from(b & 1) * 4;
+                self.pty_name[i..i + 2].copy_from_slice(&c.to_be_bytes());
+                self.pty_name[i + 2..i + 4].copy_from_slice(&d.to_be_bytes());
+                self.details.pty_name = self
+                    .pty_name
+                    .iter()
+                    .map(|x| {
+                        if x.is_ascii_graphic() {
+                            *x as char
+                        } else {
+                            ' '
+                        }
+                    })
+                    .collect::<String>()
+                    .trim()
+                    .to_owned();
+            }
             _ => {}
         }
+    }
+    pub fn details(&self) -> Option<Details> {
+        self.pi?;
+        Some(Details {
+            age_ms: self.age / 19,
+            ..self.details.clone()
+        })
     }
     pub fn station(&self) -> Option<String> {
         self.pi.map(|pi| {
@@ -151,6 +503,23 @@ impl Decoder {
 mod tests {
     use super::*;
     use crate::dsp::{Channel, Mode, Vfo};
+    #[test]
+    fn regional_metadata_resets_on_station_change() {
+        let mut d = Decoder::default();
+        d.decode([0x6ff2, (10 << 5) | 24, 0, 0x4142]);
+        let info = d.details().unwrap();
+        assert_eq!(info.callsign().as_deref(), Some("WKIS"));
+        assert_eq!(info.program(Region::NorthAmerica), "Country");
+        assert_eq!(info.program(Region::Europe), "Pop");
+        assert_eq!((info.traffic, info.music), (Some(true), Some(true)));
+        d.decode([0x6ff2, 0xa000, 0x4c49, 0x5645]);
+        assert_eq!(d.details().unwrap().pty_name, "LIVE");
+        assert_eq!(special_call(0x9950), Some("KEX"));
+        d.decode([0x1234, 0x2800, 0, 0x5445]);
+        let next = d.details().unwrap();
+        assert!(next.version_b && next.groups == 1 && next.traffic.is_none());
+        assert!(!d.station().unwrap().contains("AB"));
+    }
     #[test]
     fn fm_station_and_radiotext() {
         let mut signs = vec![1.; 23];
@@ -197,6 +566,7 @@ mod tests {
             rate as u32,
         );
         rx.process(&input, &mut vec![]);
+        assert_eq!(rx.details().unwrap().groups, 5);
         assert_eq!(rx.station().as_deref(), Some("1234  RUST FM  TEST"));
     }
 }

@@ -67,6 +67,25 @@ mod bridge {
             })
         }
 
+        pub(crate) fn devices(&self) -> Result<Vec<String>> {
+            JavaVM::singleton()?.attach_current_thread(|env| -> Result<Vec<String>> {
+                let raw = self.activity.activity_as_ptr() as jni::sys::jobject;
+                // SAFETY: AndroidApp retains the activity during this call.
+                let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+                let reply = env.call_method(
+                    activity,
+                    jni_str!("usbNames"),
+                    jni_sig!(() -> java.lang.String),
+                    &[],
+                );
+                if env.exception_check() {
+                    env.exception_clear();
+                    bail!("USB discovery failed");
+                }
+                let names = jni::objects::JString::cast_local(env, reply?.l()?)?;
+                Ok(serde_json::from_str(&names.try_to_string(env)?)?)
+            })
+        }
         pub(crate) fn cancel(&mut self) {
             if self.pending.take().is_some() {
                 let _ = self.call(-2);

@@ -87,6 +87,12 @@ pub struct Vfo {
     /// Impulse threshold above running mean power, in dB. Zero bypasses it.
     pub blanker_db: u8,
     pub fm_nr: u8,
+    pub nr_preset: crate::filters::NrPreset,
+    pub attack_ms: f32,
+    pub decay_ms: f32,
+    pub carrier_agc: bool,
+    pub decode_rds: bool,
+    pub rds_region: crate::rds::Region,
     /// None disables, zero monitors, positive selects a tone in 0.1 Hz.
     pub ctcss: Option<u16>,
     pub route: Route,
@@ -107,6 +113,12 @@ impl Default for Vfo {
             agc: true,
             blanker_db: 0,
             fm_nr: 0,
+            nr_preset: Default::default(),
+            attack_ms: 25. / 48.,
+            decay_ms: 10000. / 48.,
+            carrier_agc: false,
+            decode_rds: true,
+            rds_region: Default::default(),
             ctcss: None,
             route: Route::Stereo,
             output: String::new(),
@@ -321,9 +333,20 @@ impl Detector {
             }
             x = C::new(x.re + x.im, x.re - x.im);
             if config.agc {
-                let peak = x.re.abs().max(x.im.abs());
-                self.envelope +=
-                    (peak - self.envelope) * if peak > self.envelope { 0.04 } else { 0.0001 };
+                let peak = if config.mode == Mode::AM && config.carrier_agc {
+                    self.dc.re.abs()
+                } else {
+                    x.re.abs().max(x.im.abs())
+                };
+                self.envelope += (peak - self.envelope)
+                    * (1.
+                        / (48.
+                            * if peak > self.envelope {
+                                config.attack_ms
+                            } else {
+                                config.decay_ms
+                            }))
+                    .clamp(0., 1.);
                 x *= 0.65 / self.envelope.max(0.0065);
             }
         }
@@ -411,7 +434,8 @@ impl Channel {
             channel,
             detector: Detector {
                 ctcss: (config.mode == Mode::NFM && config.ctcss.is_some()).then(Box::default),
-                rds: (config.mode == Mode::WFM).then(Box::default),
+                nr: FmFilter::new(config.nr_preset, rate),
+                rds: (config.mode == Mode::WFM && config.decode_rds).then(Box::default),
                 ..Default::default()
             },
             rate,
@@ -433,8 +457,12 @@ impl Channel {
             if config.blanker_db != c.blanker_db {
                 self.blanker = Blanker::default();
             }
-            if config.fm_nr != c.fm_nr {
-                self.detector.nr = FmFilter::default();
+            if config.decode_rds != c.decode_rds {
+                self.detector.rds =
+                    (config.mode == Mode::WFM && config.decode_rds).then(Box::default);
+            }
+            if config.fm_nr != c.fm_nr || config.nr_preset != c.nr_preset {
+                self.detector.nr = FmFilter::new(config.nr_preset, self.rate);
             }
             self.config = config.clone();
             if config.muted && self.pending.is_some() {
@@ -444,6 +472,9 @@ impl Channel {
     }
     pub fn station(&self) -> Option<String> {
         self.detector.rds.as_ref()?.station()
+    }
+    pub fn details(&self) -> Option<crate::rds::Details> {
+        self.detector.rds.as_ref()?.details()
     }
     pub fn tone(&self) -> Option<u16> {
         self.detector.ctcss.as_ref()?.tone
@@ -502,7 +533,16 @@ impl Channel {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Window {
+    Rectangular,
+    #[default]
+    Hann,
+    Blackman,
+    Nuttall,
+}
 pub struct Spectrum {
+    filled: usize,
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
     history: Vec<C>,
@@ -514,19 +554,45 @@ impl Spectrum {
     pub fn new(size: usize) -> Self {
         let fft = FftPlanner::new().plan_fft_forward(size);
         let scratch = vec![C::ZERO; fft.get_inplace_scratch_len()];
-        let window = (0..size)
-            .map(|i| (1. - (TAU * i as f32 / size as f32).cos()) / size as f32)
-            .collect();
-        Self {
+        let window = vec![0.; size];
+        let mut spec = Self {
+            filled: 0,
             fft,
             window,
             history: vec![C::ZERO; size],
             buf: vec![C::ZERO; size],
             scratch,
             cursor: 0,
+        };
+        spec.set_window(Window::Hann);
+        spec
+    }
+    pub fn set_window(&mut self, kind: Window) {
+        let n = self.window.len() as f32;
+        for (i, x) in self.window.iter_mut().enumerate() {
+            let t = TAU * i as f32 / n;
+            *x = match kind {
+                Window::Rectangular => 1.,
+                Window::Hann => 1. - t.cos(),
+                Window::Blackman => (0.42 - 0.5 * t.cos() + 0.08 * (2. * t).cos()) / 0.42,
+                Window::Nuttall => {
+                    (0.355768 - 0.487396 * t.cos() + 0.144232 * (2. * t).cos()
+                        - 0.012604 * (3. * t).cos())
+                        / 0.355768
+                }
+            } / n;
         }
     }
+    pub fn reset(&mut self) {
+        self.history.fill(C::ZERO);
+        self.filled = 0;
+        self.cursor = 0;
+    }
+    pub fn ready(&self) -> bool {
+        self.filled == self.history.len()
+    }
     pub fn feed(&mut self, input: &[C]) {
+        self.filled = (self.filled + input.len()).min(self.history.len());
         let n = self.buf.len();
         for &x in &input[input.len().saturating_sub(n)..] {
             self.history[self.cursor] = x;
@@ -548,6 +614,26 @@ impl Spectrum {
     }
 }
 
+#[test]
+fn windows_preserve_dc_and_reset_history() {
+    for w in [
+        Window::Rectangular,
+        Window::Hann,
+        Window::Blackman,
+        Window::Nuttall,
+    ] {
+        let mut s = Spectrum::new(256);
+        s.set_window(w);
+        s.feed(&[C::ONE; 255]);
+        assert!(!s.ready());
+        s.feed(&[C::ONE]);
+        assert!(s.ready());
+        assert!(s.bins()[128].abs() < 0.001);
+        s.reset();
+        assert!(!s.ready());
+        assert!(s.bins().iter().all(|&v| v <= -150.));
+    }
+}
 #[test]
 fn late_join_and_retune_keep_the_session_phase() {
     for rate in [8000, 48000, 96001, 250003, 1024000, 2400000, 50000000] {

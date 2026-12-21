@@ -1,6 +1,8 @@
 //! Shared desktop and Android front end.
 mod assets;
+mod bookmarks;
 mod controls;
+mod remote;
 mod scope;
 use crate::{
     dsp::{Mode, Vfo},
@@ -89,10 +91,17 @@ struct Preferences {
     split: f32,
     smoothing: f32,
     hold: bool,
+    snr_response: f32,
+    waterfall: bool,
+    waterfall_stride: usize,
+    library: bookmarks::Library,
+    #[serde(skip_serializing)]
     bookmarks: Vec<Bookmark>,
     scan_db: f32,
     scan_range: ScanRange,
     record_dir: String,
+    record_template: String,
+    record_utc: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -107,10 +116,16 @@ impl Default for Preferences {
             split: 0.45,
             smoothing: 0.5,
             hold: false,
+            snr_response: 0.2,
+            waterfall: true,
+            waterfall_stride: 1,
+            library: Default::default(),
             bookmarks: vec![],
             scan_db: -45.,
             scan_range: ScanRange::default(),
             record_dir: ".".into(),
+            record_template: "{kind}_{hz}_{date}_{time}_{ms}.wav".into(),
+            record_utc: false,
         }
     }
 }
@@ -122,6 +137,11 @@ struct Radio {
     session: Option<Session>,
     rate: u32,
     active: usize,
+    menu: Option<Vec<crate::remote::Widget>>,
+    preparing: bool,
+    devices: Vec<String>,
+    device_refresh: Option<Instant>,
+    details: Vec<Option<crate::rds::Details>>,
     levels: Vec<f32>,
     stations: Vec<Option<String>>,
     tones: Vec<Option<u16>>,
@@ -137,6 +157,8 @@ struct Radio {
     recording: Paths,
     scan: Option<(usize, Instant)>,
     name: String,
+    deleting: bool,
+    list_path: String,
     show_controls: bool,
     stopping: bool,
 }
@@ -180,6 +202,7 @@ impl Radio {
         if cfg!(target_os = "android") && prefs.record_dir == "." {
             prefs.record_dir = dir.to_string_lossy().into_owned();
         }
+        prefs.library.migrate(&mut prefs.bookmarks);
         prefs.plan = prefs.plan.min(plans.len() - 1);
         prefs.palette = prefs.palette.min(palettes.len() - 1);
         prefs.zoom = prefs.zoom.clamp(1., 128.);
@@ -194,6 +217,11 @@ impl Radio {
             dir,
             session: None,
             active: 0,
+            menu: None,
+            preparing: false,
+            devices: vec![],
+            device_refresh: None,
+            details: vec![],
             levels: vec![],
             stations: vec![],
             tones: vec![],
@@ -209,6 +237,8 @@ impl Radio {
             recording: Paths::default(),
             scan: None,
             name: String::new(),
+            deleting: false,
+            list_path: "stations.json".into(),
             show_controls: !cfg!(target_os = "android"),
             stopping: false,
         };
@@ -217,6 +247,8 @@ impl Radio {
             let s = &radio.prefs.settings;
             if s.udp_audio.is_empty()
                 && s.udp_iq.is_empty()
+                && s.tcp_audio.address.is_empty()
+                && s.tcp_iq.address.is_empty()
                 && s.rigctl.is_empty()
                 && (!dir_has_config || !s.audio)
             {
@@ -250,6 +282,7 @@ impl Radio {
             self.scope = Default::default();
             self.samples = 0;
             self.levels.clear();
+            self.details.clear();
             self.stations.clear();
             self.tones.clear();
         }
@@ -273,6 +306,9 @@ impl Radio {
         self.store();
         self.stopping = false;
         self.note = "Opening source…".into();
+        self.menu = None;
+        self.preparing = self.prefs.settings.source.kind == Input::Sdrpp
+            && self.prefs.settings.source.remote_setup;
         self.session = Some(Session::start(
             self.prefs.settings.clone(),
             RunOptions {
@@ -314,7 +350,11 @@ impl Radio {
         let mut ended = false;
         for e in s.events.try_iter() {
             match e {
+                Event::Menu(menu) => {
+                    self.menu = Some(menu);
+                }
                 Event::Started(rate) => {
+                    self.preparing = false;
                     self.rate = rate;
                     self.prefs.settings.source.rate = rate;
                     if self.note.starts_with("Opening") {
@@ -338,6 +378,7 @@ impl Radio {
         }
         for frame in s.display.try_iter() {
             self.tones = frame.tones;
+            self.details = frame.details;
             self.levels = frame.levels;
             self.stations = frame.stations;
             self.samples = frame.samples;
@@ -352,16 +393,22 @@ impl Radio {
             self.prefs.settings.source.bias_tee = false;
             self.confirm_bias = false;
             self.scanning_range = false;
+            self.details.clear();
+            self.device_refresh = None;
+            self.menu = None;
+            self.preparing = false;
             self.session = None;
             self.stopping = false;
             self.scan = None;
             self.recording = Paths::default();
         }
-        ctx.request_repaint_after(Duration::from_millis(25));
+        ctx.request_repaint_after(Duration::from_millis(
+            1000 / self.prefs.settings.fft_fps.max(25) as u64,
+        ));
     }
     fn recall(&mut self, i: usize) {
         let p = &mut self.prefs;
-        let b = &p.bookmarks[i];
+        let b = &p.library.current().items[i];
         if select_frequency(
             &mut p.settings.tuning,
             self.active,
@@ -378,7 +425,7 @@ impl Radio {
     }
     fn scanner(&mut self) {
         if let Some((i, deadline)) = self.scan {
-            if self.prefs.bookmarks.is_empty() {
+            if self.prefs.library.current().items.is_empty() {
                 self.scan = None;
             } else if self
                 .levels
@@ -387,7 +434,7 @@ impl Radio {
             {
                 self.scan = Some((i, Instant::now() + Duration::from_secs(1)));
             } else if Instant::now() > deadline {
-                let next = (i + 1) % self.prefs.bookmarks.len();
+                let next = (i + 1) % self.prefs.library.current().items.len();
                 self.recall(next);
                 self.scan = Some((next, Instant::now() + Duration::from_millis(450)));
             }
@@ -416,6 +463,9 @@ impl eframe::App for Radio {
                     self.rate as f32 / 1e6,
                     self.samples as f64 / self.rate.max(1) as f64
                 ));
+                if live && let Some(snr) = self.scope.snr.get(self.active) {
+                    ui.monospace(format!("Est. SNR {snr:.1} dB"));
+                }
                 if let Some(Some(station)) = self.stations.get(self.active) {
                     ui.colored_label(MINT, format!("RDS  {station}"));
                 }

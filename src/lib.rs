@@ -6,12 +6,14 @@ pub mod dsp;
 pub mod engine;
 pub mod filters;
 pub mod protocol;
-mod rds;
+pub mod rds;
+pub mod remote;
 mod rig;
 pub mod scan;
 pub mod sink;
 pub mod source;
 mod spyserver;
+pub mod stream;
 
 #[cfg(feature = "gui")]
 pub mod gui;

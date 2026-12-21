@@ -54,6 +54,28 @@ public final class UsbActivity extends NativeActivity {
                 && (device.getProductId() == 0x2832 || device.getProductId() == 0x2838);
     }
 
+    private ArrayList<UsbDevice> radios(UsbManager manager) {
+        ArrayList<UsbDevice> devices = new ArrayList<>();
+        for (UsbDevice dev : manager.getDeviceList().values()) {
+            if (supported(dev)) devices.add(dev);
+        }
+        Collections.sort(devices, Comparator.comparingInt(UsbDevice::getDeviceId));
+        return devices;
+    }
+
+    // Enumeration uses the same ordering as usbStep. Never request permission here.
+    public synchronized String usbNames() {
+        UsbManager manager = getSystemService(UsbManager.class);
+        org.json.JSONArray names = new org.json.JSONArray();
+        if (manager != null && !destroyed) {
+            for (UsbDevice dev : radios(manager)) {
+                String label = dev.getProductName();
+                names.put(names.length() + " · " + (label == null ? "RTL-SDR" : label));
+            }
+        }
+        return names.toString();
+    }
+
     private void request(UsbManager manager) {
         // A fresh action prevents a delayed result from completing a later request.
         final String action = getPackageName() + ".USB." + UUID.randomUUID();
@@ -101,11 +123,7 @@ public final class UsbActivity extends NativeActivity {
                 return finishRequest(NO_HOST);
             if (index >= 0) {
                 clearRequest();
-                ArrayList<UsbDevice> devices = new ArrayList<>();
-                for (UsbDevice dev : manager.getDeviceList().values()) {
-                    if (supported(dev)) devices.add(dev);
-                }
-                Collections.sort(devices, Comparator.comparingInt(UsbDevice::getDeviceId));
+                ArrayList<UsbDevice> devices = radios(manager);
                 if (index >= devices.size()) return NO_DEVICE;
                 target = devices.get(index);
                 if (!manager.hasPermission(target)) {

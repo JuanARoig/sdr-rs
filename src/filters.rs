@@ -29,15 +29,89 @@ impl Blanker {
     }
 }
 
+#[derive(
+    Default,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    clap::ValueEnum,
+)]
+pub enum NrPreset {
+    #[default]
+    Custom,
+    Voice,
+    Narrow,
+    NoaaApt,
+    Broadcast,
+}
+impl NrPreset {
+    pub fn strength(self) -> u8 {
+        match self {
+            Self::Custom => 0,
+            Self::Voice => 65,
+            Self::Narrow => 90,
+            Self::NoaaApt => 50,
+            Self::Broadcast => 40,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FmFilter {
+    fir: Vec<f32>,
+    history: Vec<C>,
+    cursor: usize,
     previous: C,
     older: C,
 }
 impl FmFilter {
+    pub fn new(preset: NrPreset, rate: u32) -> Self {
+        let (cutoff, n) = match preset {
+            NrPreset::Custom => return Self::default(),
+            NrPreset::Voice => (6000., 15),
+            NrPreset::Narrow => (3500., 31),
+            NrPreset::NoaaApt => (17000., 9),
+            NrPreset::Broadcast => (95000., 31),
+        };
+        let f = (cutoff / rate as f32).min(0.46);
+        let mut fir: Vec<f32> = (0..n)
+            .map(|i| {
+                let x = i as f32 - (n / 2) as f32;
+                let sinc = if x == 0. {
+                    2. * f
+                } else {
+                    (TAU * f * x).sin() / (std::f32::consts::PI * x)
+                };
+                sinc * (0.54 - 0.46 * (TAU * i as f32 / (n - 1) as f32).cos())
+            })
+            .collect();
+        let sum: f32 = fir.iter().sum();
+        for tap in &mut fir {
+            *tap /= sum;
+        }
+        Self {
+            fir,
+            history: vec![C::ZERO; 2 * n],
+            ..Default::default()
+        }
+    }
     /// Symmetric three-tap complex IF low-pass. The center tap outweighs
     /// both neighbors together even at full strength, avoiding phase flips.
     pub fn push(&mut self, x: C, strength: u8) -> C {
+        let n = self.fir.len();
+        if n > 0 {
+            self.history[self.cursor] = x;
+            self.history[self.cursor + n] = x;
+            self.cursor = (self.cursor + 1) % n;
+            let h = &self.history[self.cursor..self.cursor + n];
+            let filtered: C = h.iter().zip(&self.fir).map(|(&x, &k)| x * k).sum();
+            let original = h[n / 2];
+            return original + (filtered - original) * (strength.min(100) as f32 / 100.);
+        }
         let a = strength.min(100) as f32 * (IF_WEIGHT as f32 / 10_000.);
         let y = self.previous * (1. - 2. * a) + (self.older + x) * a;
         self.older = self.previous;
@@ -146,6 +220,32 @@ mod tests {
         assert_eq!(b.push(C::ONE * 4., 10.), C::ONE * 4.);
     }
 
+    #[test]
+    fn named_filters_preserve_dc_and_bound_the_blend() {
+        for p in [
+            NrPreset::Narrow,
+            NrPreset::Voice,
+            NrPreset::NoaaApt,
+            NrPreset::Broadcast,
+        ] {
+            let mut f = FmFilter::new(
+                p,
+                if p == NrPreset::Broadcast {
+                    240000
+                } else {
+                    48000
+                },
+            );
+            for _ in 0..80 {
+                f.push(C::ONE, 100);
+            }
+            assert!((f.push(C::ONE, p.strength()) - C::ONE).norm() < 1e-5);
+            for n in 0..80 {
+                f.push(if n % 2 == 0 { C::ONE } else { -C::ONE }, 100);
+            }
+            assert!(f.push(C::ONE, 100).norm() < 0.1);
+        }
+    }
     #[test]
     fn fm_filter_suppresses_high_frequency_interference() {
         let mut f = FmFilter::default();

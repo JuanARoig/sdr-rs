@@ -1,6 +1,6 @@
 # Lean verification of sdr-rs
 
-The checked snapshot covers all 20 first-party Rust files in `src/` and `tests/` at the control-flow level. The manifest also tracks the Android USB activity and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and five compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
+The checked snapshot covers all 24 first-party Rust files in `src/` and `tests/` at the control-flow level. The manifest also tracks the Android USB activity and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and five compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
 
 ## Reproduce the checks
 
@@ -10,13 +10,13 @@ Install Lean 4.33.1 with Lake and Python 3.11 or later. The proofs use the bundl
 bash verification/check.sh
 ```
 
-This checks the input manifest, builds the proof library, runs the [axiom audit](Audit.lean) and replays the compiled modules with LeanChecker. The audit rejects additional axioms, including proof holes and axioms introduced by native evaluation. Its allowlist consists of `propext`, `Classical.choice` and `Quot.sound`. The 638 explicitly named theorems include 478 graph certificates and 28 checks of operation order. The audit also traverses compiler-generated lemmas, so it reports a larger number.
+This checks the input manifest, builds the proof library, runs the [axiom audit](Audit.lean) and replays the compiled modules with LeanChecker. The audit rejects additional axioms, including proof holes and axioms introduced by native evaluation. Its allowlist consists of `propext`, `Classical.choice` and `Quot.sound`. The 762 explicitly named theorems include 560 graph certificates and 37 checks of operation order. The audit also traverses compiler-generated lemmas, so it reports a larger number.
 
 The normal check reads the committed snapshot and needs no Rust compiler or device. The Ubuntu CI job checks the source and certificate fingerprints. Run the full command above when reviewing any proof changes.
 
 ### Regenerate the compiler data
 
-The original export used rustc 1.100.1 on Apple silicon with the `aarch64-linux-android` target installed. Install the receiver's build dependencies. With the matching Rust toolchain active, run
+The original export used rustc 1.100.1 on Apple silicon with the `aarch64-linux-android` target installed. Install the receiver's build dependencies. Set `ANDROID_NDK_HOME` to the NDK r28c installation so the bundled Zstandard C sources use the Android compiler. With the matching Rust toolchain active, run
 
 ```sh
 rustup target add aarch64-linux-android
@@ -29,13 +29,28 @@ Regeneration writes [Graphs](Radio/Graphs.lean), [Guards](Radio/Guards.lean), [T
 
 ## What the compiler data establishes
 
-The [extractor](tools/extract.py) reads Rust MIR for the desktop all-features, default, core and Android libraries, the macOS and Android USB driver libraries, both CLI configurations, the unit tests and both integration test binaries. These eleven exports contain 4,809 bodies with 67,166 basic blocks. Those counts include repeated configurations, closures, promoted constants and compiler-generated bodies. [inventory.tsv](inventory.tsv) maps each body to one of 478 distinct graphs after names and statements are erased.
+The [extractor](tools/extract.py) reads Rust MIR for the desktop all-features, default, core and Android libraries, the macOS and Android USB driver libraries, both CLI configurations, the unit tests and both integration test binaries. These eleven exports contain 6,603 bodies with 96,864 basic blocks. Those counts include repeated configurations, closures, promoted constants and compiler-generated bodies. [inventory.tsv](inventory.tsv) maps each body to one of 560 distinct graphs after names and statements are erased.
 
 * [Flow](Radio/Flow.lean) checks the entry block, every local edge destination, and the separation of normal and cleanup code. Its induction proof shows that no finite continuation after an in-function unwind edge can reach a normal return in that function. A panic can still happen.
-* The [28 operation-order certificates](guard-sites.json) show that every path from entry to a marked operation passes a specified site. Examples include settings validation before receiver setup, a VFO lookup before writing tuning fields, a packet length comparison before buffer resizing, exclusive file creation before WAV writer construction, and requesting a stop before joining the worker. Android gates also check reply decoding before taking ownership of a descriptor, USB identity validation before building a descriptor, stream acquisition before startup and the repetition check before returning a successful read. Two further gates check that the callback fills its output with silence before attempting a queue pop and the receiver writes the chosen audio stream to the recorder before sending speaker frames. The v0.3.0 additions cover configuration construction before live driver updates on both platforms, scan validation before scanner construction, a channel level read before scan observation, and a capacity check before WAV encoding. This proves ordering, without asserting that a check succeeds or an external call behaves correctly.
+* The [37 operation-order certificates](guard-sites.json) show that every path from entry to a marked operation passes a specified site. Examples include settings validation before receiver setup, a VFO lookup before writing tuning fields, a packet length comparison before buffer resizing, exclusive file creation before WAV writer construction, and requesting a stop before joining the worker. Android gates also check reply decoding before taking ownership of a descriptor, USB identity validation before building a descriptor, stream acquisition before startup and the repetition check before returning a successful read. Two further gates check that the callback fills its output with silence before attempting a queue pop and the receiver writes the chosen audio stream to the recorder before sending speaker frames. The v0.3.0 additions cover configuration construction before live driver updates on both platforms, scan validation before scanner construction, a channel level read before scan observation, and a capacity check before WAV encoding. The nine v0.4.0 checks cover FFT readiness and passband calculation before search and skipping, list validation before file creation, bounded reading before list import, an empty-block check before TCP enqueueing, encoding before sending a remote action, packet reception before decompression, a widget count check before insertion and a recording gain comparison before WAV creation. This proves ordering, without asserting that a check succeeds or an external call behaves correctly.
 * The extractor recognizes a restricted discriminant-switch grammar for mode bandwidth, I/Q width, WAV bit depth, software pacing and tuner capability. It compares all five library and unit-test exports. [Interface](Radio/Interface.lean) exhausts the resulting enums and checks the bounds of the embedded palette and band plan tables.
 
 The textual MIR parser, site identification and table translation are trusted. The exporter rejects missing blocks, unfamiliar terminators and missing marked sites. Rust's human-readable MIR may change between compiler versions. The checks do not establish compiler correctness, lexical coverage of uncompiled configurations, or equivalence with optimized machine code.
+
+## Additions for v0.4.0
+
+[Expansion](Radio/Expansion.lean) adds 33 named theorems. The extractor reads the mode order for SDR++ bookmarks, the nominal R82xx gain steps, the offered remote rates and the limits for FFT size, RDS timing, network queues, action lengths, controls and compressed packets directly from Rust source. The updated startup model also includes both TCP endpoints.
+
+| Area | Property checked |
+| --- | --- |
+| RDS | The group guard suppresses adjacent phases of one group and permits the next group under the 104-bit timing model. Other proofs cover age, PTY and PTYN indexing and base-26 call letters. |
+| Frequencies and scanning | Every mode round-trips through the exported mode table. Selection remains in bounds during list restoration and import. Reverse scanning wraps to the last aligned channel. A continued FFT search consumes a positive part of its finite bin budget. |
+| Display and filtering | Ring offsets, display sampling and waterfall skipping stay in bounds. The modeled AGC fraction is bounded. The filter history covers the delayed center sample and the blend weights sum to 100. |
+| USB and gain | Android selection fits a signed index under the device count bound. Every nominal step maps to the intended LNA and mixer settings in the integer model. |
+| Network | Complete TCP blocks preserve frame alignment across drops. The proofs cover queue capacity, sample rate choices, menu lengths and the number of pairs in an accepted decompressed payload. |
+| Recording | Clock fields are bounded. The dial calculation agrees with unsaturated arithmetic for representable inputs. The character predicate excludes path separators and unexpanded fields. |
+
+These results assume the stated input and timing bounds. They do not prove a Zstandard implementation, station identification in noise, gain calibration, the JSON parser, filesystem behavior or end-to-end network delivery.
 
 ## What the mathematical models establish
 

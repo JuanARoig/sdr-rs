@@ -1,30 +1,130 @@
 [
   [
-    "scanValidation",
+    "fftReadyBeforeSearch",
     "desktop",
-    "fn scan::<impl at src/scan.rs:88:1: 88:13>::new(_1: ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      395
+    ],
+    [
+      399
+    ]
+  ],
+  [
+    "passbandBeforeSkipping",
+    "desktop",
+    "fn scan::<impl at src/scan.rs:103:1: 103:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
+    [
+      1
+    ],
+    [
+      28
+    ]
+  ],
+  [
+    "validateBeforeListExport",
+    "desktop",
+    "fn bookmarks::<impl at src/gui/bookmarks.rs:94:1: 94:13>::file(_1: &mut Library, _2: std::path::PathBuf, _3: std::option::Option<bool>) -> std::result::Result<std::string::String, anyhow::Error> {",
+    [
+      1
+    ],
+    [
+      12
+    ]
+  ],
+  [
+    "limitBeforeListImport",
+    "desktop",
+    "fn bookmarks::<impl at src/gui/bookmarks.rs:94:1: 94:13>::file(_1: &mut Library, _2: std::path::PathBuf, _3: std::option::Option<bool>) -> std::result::Result<std::string::String, anyhow::Error> {",
+    [
+      38
+    ],
+    [
+      60
+    ]
+  ],
+  [
+    "tcpBlockBeforeEnqueue",
+    "desktop",
+    "fn stream::<impl at src/stream.rs:58:1: 58:10>::send(_1: &mut stream::Sink, _2: impl Iterator<Item = Frame>, _3: bool) -> bool {",
+    [
+      13
+    ],
+    [
+      18
+    ]
+  ],
+  [
+    "encodeBeforeAction",
+    "desktop",
+    "fn protocol::<impl at src/protocol.rs:181:1: 181:23>::action(_1: &mut protocol::Client, _2: Action) -> std::result::Result<(), anyhow::Error> {",
     [
       0
     ],
     [
-      7
+      6
+    ]
+  ],
+  [
+    "packetBeforeDecompression",
+    "desktop",
+    "fn protocol::<impl at src/protocol.rs:87:1: 87:12>::next_block(_1: &mut protocol::Client) -> std::result::Result<(), anyhow::Error> {",
+    [
+      1
+    ],
+    [
+      44
+    ]
+  ],
+  [
+    "limitBeforeWidget",
+    "desktop",
+    "fn remote::parse(_1: &[u8]) -> std::result::Result<std::vec::Vec<remote::Widget>, anyhow::Error> {",
+    [
+      50
+    ],
+    [
+      71
+    ]
+  ],
+  [
+    "gainBeforeWav",
+    "desktop",
+    "fn sink::<impl at src/sink.rs:133:1: 133:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
+    [
+      11,
+      13
+    ],
+    [
+      45
+    ]
+  ],
+  [
+    "scanValidation",
+    "desktop",
+    "fn scan::<impl at src/scan.rs:103:1: 103:13>::new(_1: ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
+    [
+      0
+    ],
+    [
+      10
     ]
   ],
   [
     "levelBeforeScan",
     "desktop",
-    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      331
+      391
     ],
     [
-      332
+      392
     ]
   ],
   [
     "capacityBeforeEncoding",
     "desktop",
-    "fn sink::<impl at src/sink.rs:131:1: 131:15>::write(_1: &mut Recorders, _2: &[rustfft::num_complex::Complex<f32>], _3: &[[f32; 2]]) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:133:1: 133:15>::write(_1: &mut Recorders, _2: &[rustfft::num_complex::Complex<f32>], _3: &[[f32; 2]]) -> std::result::Result<(), anyhow::Error> {",
     [
       1,
       19
@@ -32,15 +132,15 @@
     [
       10,
       13,
-      39,
-      40,
-      46
+      42,
+      43,
+      49
     ]
   ],
   [
     "androidLiveConfig",
     "android",
-    "fn rtl::<impl at src/source.rs:478:5: 478:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:538:5: 538:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -51,7 +151,7 @@
   [
     "desktopLiveConfig",
     "desktop",
-    "fn rtl::<impl at src/source.rs:478:5: 478:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:538:5: 538:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -73,12 +173,12 @@
   [
     "recordBeforePlayback",
     "android",
-    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      355
+      423
     ],
     [
-      387
+      471
     ]
   ],
   [
@@ -95,7 +195,7 @@
   [
     "usbRateBeforeOpen",
     "android",
-    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
       10
     ],
@@ -129,7 +229,7 @@
   [
     "usbReadBeforePeriodCheck",
     "android",
-    "fn rtl::<impl at src/source.rs:478:5: 478:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:538:5: 538:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       1
     ],
@@ -140,7 +240,7 @@
   [
     "usbPeriodCheckBeforeSuccess",
     "android",
-    "fn rtl::<impl at src/source.rs:478:5: 478:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:538:5: 538:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       13
     ],
@@ -173,12 +273,12 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:143:1: 143:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:165:1: 165:11>::start(_1: &mut gui::Radio) -> () {",
     [
-      8
+      9
     ],
     [
-      14
+      21
     ]
   ],
   [
@@ -196,18 +296,19 @@
   [
     "runValid",
     "desktop",
-    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
       0
     ],
     [
       4,
-      15,
-      20,
-      25,
-      60,
-      215,
-      339
+      48,
+      53,
+      66,
+      101,
+      105,
+      268,
+      407
     ]
   ],
   [
@@ -235,7 +336,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:172:1: 172:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:195:1: 195:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -257,7 +358,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:143:1: 143:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:231:23: 231:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:165:1: 165:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:263:23: 263:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -273,8 +374,8 @@
       6
     ],
     [
-      78,
-      81
+      98,
+      115
     ]
   ],
   [
@@ -297,40 +398,40 @@
   [
     "serverRate",
     "desktop",
-    "fn protocol::<impl at src/protocol.rs:71:1: 71:12>::open(_1: TcpStream, _2: u64) -> std::result::Result<protocol::Client, anyhow::Error> {",
+    "fn protocol::<impl at src/protocol.rs:87:1: 87:12>::open(_1: TcpStream, _2: &source::SourceConfig) -> std::result::Result<protocol::Client, anyhow::Error> {",
     [
       12
     ],
     [
       15,
       19,
-      25,
-      28
+      34
     ]
   ],
   [
     "samplesBeforeOutput",
     "desktop",
-    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      221
+      274
     ],
     [
-      339,
-      345,
-      350,
-      371
+      407,
+      429,
+      434,
+      455
     ]
   ],
   [
     "firstRead",
     "desktop",
-    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      60
+      101,
+      105
     ],
     [
-      221
+      274
     ]
   ]
 ]

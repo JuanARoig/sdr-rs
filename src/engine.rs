@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const MAX_FFT: usize = 524288;
 pub const MAX_VFOS: usize = 8;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -41,9 +42,13 @@ pub struct Settings {
     pub audio: bool,
     pub recording: RecordOptions,
     pub fft: usize,
+    pub window: crate::dsp::Window,
+    pub fft_fps: u32,
     pub rigctl: String,
     pub udp_audio: String,
     pub udp_iq: String,
+    pub tcp_audio: crate::stream::Config,
+    pub tcp_iq: crate::stream::Config,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -53,17 +58,26 @@ impl Default for Settings {
             recording: RecordOptions::default(),
             audio: cfg!(feature = "audio"),
             fft: 4096,
+            window: Default::default(),
+            fft_fps: 33,
             rigctl: String::new(),
             udp_audio: String::new(),
             udp_iq: String::new(),
+            tcp_audio: Default::default(),
+            tcp_iq: crate::stream::Config {
+                sample: crate::stream::Sample::F32,
+                ..Default::default()
+            },
         }
     }
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.fft.is_power_of_two() && (256..=65536).contains(&self.fft),
-            "Choose a power-of-two FFT from 256 to 65536"
+            self.fft.is_power_of_two()
+                && (256..=MAX_FFT).contains(&self.fft)
+                && (1..=60).contains(&self.fft_fps),
+            "Choose a power-of-two FFT from 256 to 524288 and 1 to 60 FPS"
         );
         ensure!(
             (1..=MAX_VFOS).contains(&self.tuning.vfos.len()),
@@ -76,7 +90,10 @@ impl Settings {
                 "Unsupported CTCSS tone"
             );
             ensure!(
-                v.fm_nr <= 100 && v.blanker_db <= 60,
+                (0.1..=500.).contains(&v.attack_ms)
+                    && (1.0..=5000.).contains(&v.decay_ms)
+                    && v.fm_nr <= 100
+                    && v.blanker_db <= 60,
                 "Invalid noise controls"
             );
         }
@@ -106,16 +123,20 @@ pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tu
 }
 pub enum Control {
     Stop,
+    Action(crate::remote::Action),
+    Begin,
     Tune(Tuning),
     Record(Paths, RecordOptions),
     Rtl(SourceConfig),
     Scan(Option<(usize, ScanRange)>),
     Skip,
+    Direction(bool),
     #[cfg(feature = "audio")]
     Playback(bool),
 }
 pub enum Event {
     Started(u32),
+    Menu(Vec<crate::remote::Widget>),
     ScanStopped,
     Remote(Tuning),
     Warning(String),
@@ -124,6 +145,7 @@ pub enum Event {
 pub struct Display {
     pub bins: Vec<f32>,
     pub stations: Vec<Option<String>>,
+    pub details: Vec<Option<crate::rds::Details>>,
     pub levels: Vec<f32>,
     pub tones: Vec<Option<u16>>,
     pub samples: u64,
@@ -134,6 +156,7 @@ pub struct Report {
     pub samples: u64,
     pub frames: u64,
     pub stations: Vec<Option<String>>,
+    pub details: Vec<Option<crate::rds::Details>>,
     pub levels: Vec<f32>,
     pub tones: Vec<Option<u16>>,
 }
@@ -205,6 +228,23 @@ fn run(
     };
     #[cfg(not(all(target_os = "android", feature = "rtl")))]
     let mut src = settings.source.open()?;
+    if settings.source.kind == Input::Sdrpp && settings.source.remote_setup {
+        loop {
+            if let Some(menu) = src.menu() {
+                events.send(Event::Menu(menu))?;
+            }
+            match commands.recv()? {
+                Control::Action(action) => src.action(action)?,
+                Control::Begin => {
+                    src.begin(tuning.center)?;
+                    break;
+                }
+                Control::Stop => return Ok(Report::default()),
+                Control::Tune(t) if (1..=MAX_VFOS).contains(&t.vfos.len()) => tuning = t,
+                _ => {}
+            }
+        }
+    }
     let rate = src.rate();
     let mut report = Report {
         rate,
@@ -217,6 +257,8 @@ fn run(
     let mut recorder = Recorders::default();
     let udp_audio = UdpSink::open(&settings.udp_audio)?;
     let udp_iq = UdpSink::open(&settings.udp_iq)?;
+    let mut tcp_audio = crate::stream::Sink::open(&settings.tcp_audio)?;
+    let mut tcp_iq = crate::stream::Sink::open(&settings.tcp_iq)?;
     let mut rig = Rig::bind(&settings.rigctl)?;
     #[cfg(feature = "audio")]
     let mut outputs = std::collections::HashMap::<String, OutputBus>::new();
@@ -244,6 +286,10 @@ fn run(
     let mut frame_phase = 0u64;
     let mut buf = vec![C::ZERO; (rate as usize / 100).clamp(64, 32768)];
     let mut fft = Spectrum::new(settings.fft);
+    if settings.window != crate::dsp::Window::Hann {
+        fft.set_window(settings.window);
+    }
+    let mut search_fft = Spectrum::new(4096);
     let mut dc = C::ZERO;
     let mut deadline = Instant::now();
     let mut screen = Instant::now();
@@ -253,6 +299,8 @@ fn run(
         let mut rtl = None;
         for cmd in commands.try_iter() {
             match cmd {
+                Control::Begin => {}
+                Control::Action(action) => src.action(action)?,
                 Control::Stop => break 'rx,
                 Control::Tune(t) => {
                     ensure!((1..=MAX_VFOS).contains(&t.vfos.len()), "Invalid VFO count");
@@ -285,6 +333,11 @@ fn run(
                             }
                         }
                         None => None,
+                    }
+                }
+                Control::Direction(reverse) => {
+                    if let Some(s) = &mut scanner {
+                        s.direction(reverse);
                     }
                 }
                 Control::Skip => {
@@ -320,6 +373,8 @@ fn run(
             src.tune(tuning.center)?;
             dc = C::ZERO;
             channels.clear();
+            fft.reset();
+            search_fft.reset();
         }
         if let Some(mut cfg) = rtl {
             cfg.center = tuning.center;
@@ -374,6 +429,9 @@ fn run(
         }
         let size = (limit - report.samples).min(buf.len() as u64) as usize;
         let n = src.read(&mut buf[..size]).context("Reading I/Q")?;
+        if let Some(menu) = src.menu() {
+            events.send(Event::Menu(menu))?;
+        }
         if n == 0 {
             break;
         }
@@ -391,6 +449,7 @@ fn run(
             }
         }
         fft.feed(iq);
+        search_fft.feed(iq);
         let ticks = frame_phase + n as u64 * AUDIO_RATE as u64;
         let due = (ticks / rate as u64) as usize;
         frame_phase = ticks % rate as u64;
@@ -442,6 +501,9 @@ fn run(
             let open = v.mode != crate::dsp::Mode::NFM
                 || v.ctcss.is_none_or(|t| t == 0 || ch.tone() == Some(t));
             scan.observe(n, ch.level(), open);
+            if scan.wants_fft() && search_fft.ready() {
+                scan.search(&search_fft.bins(), &tuning, rate);
+            }
         }
         recorder.write(
             iq,
@@ -451,6 +513,14 @@ fn run(
                 &mix
             },
         )?;
+        if tcp_audio.as_mut().is_some_and(|s| s.audio(&mix)) {
+            events.send(Event::Warning(
+                "TCP audio queue full, dropping blocks".into(),
+            ))?;
+        }
+        if tcp_iq.as_mut().is_some_and(|s| s.iq(iq)) {
+            events.send(Event::Warning("TCP I/Q queue full, dropping blocks".into()))?;
+        }
         if let Some(sink) = &udp_audio {
             sink.audio(&mix)?;
         }
@@ -472,12 +542,13 @@ fn run(
         if Instant::now() >= screen {
             let _ = display.try_send(Display {
                 bins: fft.bins(),
+                details: channels.iter().map(Channel::details).collect(),
                 stations: channels.iter().map(Channel::station).collect(),
                 levels: channels.iter().map(Channel::level).collect(),
                 tones: channels.iter().map(Channel::tone).collect(),
                 samples: report.samples,
             });
-            screen = Instant::now() + Duration::from_millis(30);
+            screen = Instant::now() + Duration::from_secs_f64(1. / settings.fft_fps as f64);
         }
         if (opts.realtime || settings.audio) && settings.source.paced() {
             deadline += Duration::from_secs_f64(n as f64 / rate as f64);
@@ -491,6 +562,7 @@ fn run(
     }
     report.stations = channels.iter().map(Channel::station).collect();
     report.levels = channels.iter().map(Channel::level).collect();
+    report.details = channels.iter().map(Channel::details).collect();
     report.tones = channels.iter().map(Channel::tone).collect();
     Ok(report)
 }

@@ -1,0 +1,351 @@
+//! Read and write the SDR++ frequency_manager.json and list export formats.
+use super::*;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    io::{Read, Write},
+};
+
+// SDR++ numbers these differently from Mode::ALL.
+const MODES: [Mode; 8] = [
+    Mode::NFM,
+    Mode::WFM,
+    Mode::AM,
+    Mode::DSB,
+    Mode::USB,
+    Mode::CW,
+    Mode::LSB,
+    Mode::RAW,
+];
+#[derive(Serialize, Deserialize)]
+pub(super) struct List {
+    pub name: String,
+    pub visible: bool,
+    pub items: Vec<Bookmark>,
+}
+impl List {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            visible: true,
+            items: vec![],
+        }
+    }
+    fn parse(name: &str, value: &Value) -> Result<Self> {
+        let mut list = Self::new(name);
+        list.visible = value["showOnWaterfall"].as_bool().unwrap_or(true);
+        for (name, item) in value["bookmarks"]
+            .as_object()
+            .context("Missing bookmarks object")?
+        {
+            let id = item["mode"].as_u64().context("Missing mode")?;
+            let mode = *MODES
+                .get(usize::try_from(id)?)
+                .context("Unknown SDR++ mode")?;
+            let hz = item["frequency"].as_f64().context("Missing frequency")?;
+            let width = item["bandwidth"].as_f64().context("Missing bandwidth")?;
+            ensure!(
+                (0.0..=100_000_000_000.).contains(&hz) && (0.0..=50_000_000.).contains(&width),
+                "Invalid frequency or bandwidth in {name}"
+            );
+            list.items.push(Bookmark {
+                name: name.clone(),
+                hz: hz.round() as u64,
+                mode,
+                bw: if width == 0. {
+                    mode.bandwidth()
+                } else {
+                    width.round().max(1.) as u32
+                },
+            });
+        }
+        Ok(list)
+    }
+    fn export(&self) -> Result<Value> {
+        let mut items = serde_json::Map::new();
+        for b in &self.items {
+            let mode = MODES.iter().position(|&m| m == b.mode).unwrap();
+            ensure!(
+                !b.name.trim().is_empty() && !items.contains_key(&b.name),
+                "Give each station a unique name"
+            );
+            items.insert(
+                b.name.clone(),
+                json!({"frequency":b.hz,"bandwidth":b.bw,"mode":mode}),
+            );
+        }
+        Ok(json!({"showOnWaterfall":self.visible,"bookmarks":items}))
+    }
+}
+#[derive(Serialize, Deserialize)]
+pub(super) struct Library {
+    pub lists: Vec<List>,
+    active: usize,
+}
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            lists: vec![List::new("Favorites")],
+            active: 0,
+        }
+    }
+}
+impl Library {
+    pub fn migrate(&mut self, old: &mut Vec<Bookmark>) {
+        if self.lists.is_empty() {
+            *self = Self::default();
+        }
+        self.active = self.active.min(self.lists.len() - 1);
+        self.lists[self.active].items.append(old);
+    }
+    pub fn current(&self) -> &List {
+        &self.lists[self.active]
+    }
+    fn import(&mut self, value: &Value, stem: &str) -> Result<usize> {
+        let mut incoming = Vec::new();
+        if let Some(lists) = value["lists"].as_object() {
+            for (name, list) in lists {
+                incoming.push(List::parse(name, list)?);
+            }
+        } else {
+            incoming.push(List::parse(stem, value)?);
+        }
+        ensure!(!incoming.is_empty(), "No lists to import");
+        let mut used: HashSet<_> = self.lists.iter().map(|l| l.name.clone()).collect();
+        let mut selected = self.lists.len();
+        let mut count = 0;
+        for mut list in incoming {
+            if value["selectedList"].as_str() == Some(&list.name) {
+                selected = self.lists.len();
+            }
+            let base = list.name.clone();
+            let mut n = 2;
+            while !used.insert(list.name.clone()) {
+                list.name = format!("{base} ({n})");
+                n += 1;
+            }
+            count += list.items.len();
+            self.lists.push(list);
+        }
+        self.active = selected;
+        Ok(count)
+    }
+    fn export(&self, all: bool) -> Result<Value> {
+        if !all {
+            return self.current().export();
+        }
+        let mut lists = serde_json::Map::new();
+        for l in &self.lists {
+            ensure!(
+                !l.name.trim().is_empty() && !lists.contains_key(&l.name),
+                "Give each list a unique name"
+            );
+            lists.insert(l.name.clone(), l.export()?);
+        }
+        Ok(json!({"lists":lists,"selectedList":self.current().name}))
+    }
+    fn file(&mut self, path: PathBuf, export: Option<bool>) -> Result<String> {
+        if let Some(all) = export {
+            let data = serde_json::to_vec_pretty(&self.export(all)?)?;
+            fs::File::create_new(&path)
+                .context("Choose a new filename")?
+                .write_all(&data)?;
+            Ok(format!("Saved {}", path.display()))
+        } else {
+            let mut buf = vec![];
+            const LIMIT: u64 = 8 * 1024 * 1024;
+            fs::File::open(&path)?
+                .take(LIMIT + 1)
+                .read_to_end(&mut buf)?;
+            ensure!(buf.len() as u64 <= LIMIT, "List exceeds 8 MiB");
+            let count = self.import(
+                &serde_json::from_slice(&buf)?,
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Imported"),
+            )?;
+            Ok(format!("Imported {count} stations"))
+        }
+    }
+}
+impl Radio {
+    pub(super) fn bookmarks(&mut self, ui: &mut egui::Ui) {
+        let lib = &mut self.prefs.library;
+        let old = lib.active;
+        egui::ComboBox::from_label("List")
+            .selected_text(&lib.current().name)
+            .show_ui(ui, |ui| {
+                for (i, list) in lib.lists.iter().enumerate() {
+                    ui.selectable_value(&mut lib.active, i, &list.name);
+                }
+            });
+        ui.horizontal(|ui| {
+            if ui.button("New list").clicked() {
+                lib.active = lib.lists.len();
+                lib.lists
+                    .push(List::new(&format!("List {}", lib.active + 1)));
+            }
+            if ui
+                .add_enabled(lib.lists.len() > 1, egui::Button::new("Delete list…"))
+                .clicked()
+            {
+                self.deleting = true;
+            }
+        });
+        if old != lib.active {
+            self.scan = None;
+            self.deleting = false;
+        }
+        if self.deleting {
+            ui.horizontal(|ui| {
+                if ui.button("Confirm deletion").clicked() {
+                    lib.lists.remove(lib.active);
+                    lib.active = 0;
+                    self.scan = None;
+                    self.deleting = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.deleting = false;
+                }
+            });
+        }
+        let list = &mut lib.lists[lib.active];
+        ui.text_edit_singleline(&mut list.name);
+        ui.checkbox(&mut list.visible, "Show on waterfall");
+        ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Station name"));
+        if ui.button("Save tuned frequency").clicked() {
+            let t = &self.prefs.settings.tuning;
+            let v = &t.vfos[self.active];
+            let hz = t.center.saturating_add_signed(v.offset as i64);
+            let name = if self.name.trim().is_empty() {
+                format!("{:.6} MHz", hz as f64 / 1e6)
+            } else {
+                std::mem::take(&mut self.name)
+            };
+            list.items.push(Bookmark {
+                name,
+                hz,
+                mode: v.mode,
+                bw: v.bandwidth,
+            });
+        }
+        let mut recall = None;
+        let mut remove = None;
+        for (i, b) in list.items.iter_mut().enumerate() {
+            ui.push_id((lib.active, i), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .link(format!(
+                            "{} · {:.6} {:?}",
+                            b.name,
+                            b.hz as f64 / 1e6,
+                            b.mode
+                        ))
+                        .clicked()
+                    {
+                        recall = Some(i);
+                    }
+                    ui.menu_button("Edit", |ui| {
+                        ui.text_edit_singleline(&mut b.name);
+                        ui.add(
+                            egui::DragValue::new(&mut b.hz)
+                                .range(0..=100_000_000_000u64)
+                                .suffix(" Hz"),
+                        );
+                        egui::ComboBox::from_label("Mode")
+                            .selected_text(format!("{:?}", b.mode))
+                            .show_ui(ui, |ui| {
+                                for m in MODES {
+                                    if ui
+                                        .selectable_value(&mut b.mode, m, format!("{m:?}"))
+                                        .changed()
+                                    {
+                                        b.bw = m.bandwidth();
+                                    }
+                                }
+                            });
+                        ui.add(
+                            egui::DragValue::new(&mut b.bw)
+                                .range(1..=50_000_000)
+                                .suffix(" Hz BW"),
+                        );
+                        if ui.button("Remove station").clicked() {
+                            remove = Some(i);
+                            ui.close();
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(i) = remove {
+            list.items.remove(i);
+            self.scan = None;
+            recall = None;
+        }
+        ui.add(egui::Slider::new(&mut self.prefs.scan_db, -110.0..=0.).text("Hold dBFS"));
+        if ui
+            .add_enabled(
+                self.session.is_some() && !self.scanning_range && !list.items.is_empty(),
+                egui::Button::new(if self.scan.is_some() {
+                    "Stop scan"
+                } else {
+                    "Scan bookmarks"
+                }),
+            )
+            .clicked()
+        {
+            self.scan = if self.scan.is_some() {
+                None
+            } else {
+                recall = Some(0);
+                Some((0, Instant::now() + Duration::from_millis(450)))
+            };
+        }
+        ui.collapsing("SDR++ JSON files", |ui| {
+            ui.small("Absolute path or filename in the recorder directory");
+            ui.text_edit_singleline(&mut self.list_path);
+            ui.horizontal_wrapped(|ui| {
+                for (label, op) in [
+                    ("Import", None),
+                    ("Export list", Some(false)),
+                    ("Export all", Some(true)),
+                ] {
+                    if ui.button(label).clicked() {
+                        let path = PathBuf::from(&self.prefs.record_dir).join(&self.list_path);
+                        self.note = lib.file(path, op).unwrap_or_else(|e| format!("{e:#}"));
+                        if op.is_none() {
+                            self.scan = None;
+                            self.deleting = false;
+                            recall = None;
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(i) = recall {
+            self.recall(i);
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn import_is_atomic_and_preserves_lists_and_wire_modes() {
+        let mut lib = Library::default();
+        let input = json!({"bookmarks":{"FM":{"frequency":99900000.0,"mode":1,"bandwidth":180000.0},"Test":{"frequency":7100000,"mode":6,"bandwidth":2400}},"showOnWaterfall":false});
+        lib.import(&input, "Favorites").unwrap();
+        assert_eq!(lib.current().name, "Favorites (2)");
+        assert!(!lib.current().visible);
+        assert_eq!(lib.current().items[1].mode, Mode::LSB);
+        let all = lib.export(true).unwrap();
+        let mut copy = Library::default();
+        copy.import(&all, "test").unwrap();
+        assert_eq!(copy.export(false).unwrap(), lib.export(false).unwrap());
+        let mut bad = all.clone();
+        bad["lists"]["Favorites (2)"]["bookmarks"]["FM"]["mode"] = json!(8);
+        assert!(lib.import(&bad, "bad").is_err());
+        assert_eq!(lib.export(true).unwrap(), all);
+    }
+}

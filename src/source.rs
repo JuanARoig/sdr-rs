@@ -78,6 +78,10 @@ pub struct SourceConfig {
     pub bias_tee: bool,
     pub device: usize,
     pub repeat: bool,
+    pub compression: bool,
+    pub remote_format: crate::protocol::Pcm,
+    #[serde(skip)]
+    pub remote_setup: bool,
 }
 impl Default for SourceConfig {
     fn default() -> Self {
@@ -95,6 +99,9 @@ impl Default for SourceConfig {
             bias_tee: false,
             device: 0,
             repeat: false,
+            compression: false,
+            remote_format: Default::default(),
+            remote_setup: false,
         }
     }
 }
@@ -162,10 +169,7 @@ impl SourceConfig {
                 connect(addr)?,
                 self,
             )?)),
-            Input::Sdrpp => Ok(Box::new(protocol::Client::open(
-                connect(addr)?,
-                self.center,
-            )?)),
+            Input::Sdrpp => Ok(Box::new(protocol::Client::open(connect(addr)?, self)?)),
             #[cfg(all(
                 feature = "rtl",
                 any(target_os = "linux", target_os = "macos", target_os = "windows")
@@ -180,6 +184,53 @@ impl SourceConfig {
         }
     }
 }
+/// Front-end gain steps of the shared R82xx tuner driver, in tenths of a dB.
+pub const GAIN_STEPS: [u16; 31] = [
+    0, 23, 35, 58, 70, 93, 105, 128, 140, 163, 175, 198, 210, 233, 245, 268, 280, 303, 315, 338,
+    350, 373, 385, 408, 420, 443, 455, 478, 490, 513, 525,
+];
+pub fn gain_index(db: f32) -> usize {
+    let requested = (db * 10.).round() as u16;
+    GAIN_STEPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, g)| g.abs_diff(requested))
+        .map_or(0, |(i, _)| i)
+}
+#[test]
+fn nearest_gain_is_in_the_device_table() {
+    for (i, &g) in GAIN_STEPS.iter().enumerate() {
+        assert_eq!(gain_index(g as f32 / 10.), i);
+    }
+    assert_eq!(gain_index(-1.), 0);
+    assert_eq!(gain_index(100.), 30);
+}
+pub fn devices() -> Result<Vec<String>> {
+    #[cfg(all(
+        feature = "rtl",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    {
+        use rtlsdr_nusb::{Device, MaybeFuture};
+        Ok(Device::list()
+            .wait()?
+            .into_iter()
+            .map(|d| {
+                format!(
+                    "{} · {} {}",
+                    d.index,
+                    d.manufacturer.as_deref().unwrap_or("RTL-SDR"),
+                    d.product.as_deref().unwrap_or("RTL2832U")
+                )
+            })
+            .collect())
+    }
+    #[cfg(not(all(
+        feature = "rtl",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    )))]
+    bail!("Desktop USB enumeration unavailable in this build")
+}
 pub fn validate_rate(rate: u32) -> Result<()> {
     ensure!(
         (8000..=50000000).contains(&rate),
@@ -187,7 +238,7 @@ pub fn validate_rate(rate: u32) -> Result<()> {
     );
     Ok(())
 }
-fn connect(address: &str) -> Result<TcpStream> {
+pub(crate) fn connect(address: &str) -> Result<TcpStream> {
     let mut last = None;
     for addr in address.to_socket_addrs()? {
         match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
@@ -206,6 +257,15 @@ fn connect(address: &str) -> Result<TcpStream> {
     )
 }
 pub trait Source {
+    fn menu(&mut self) -> Option<Vec<crate::remote::Widget>> {
+        None
+    }
+    fn action(&mut self, _action: crate::remote::Action) -> Result<()> {
+        bail!("No server controls")
+    }
+    fn begin(&mut self, _hz: u64) -> Result<()> {
+        bail!("No server controls")
+    }
     fn rate(&self) -> u32;
     /// Return zero only at end of input.
     fn read(&mut self, dst: &mut [C]) -> Result<usize>;

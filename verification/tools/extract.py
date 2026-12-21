@@ -136,6 +136,42 @@ for sig, k in graphs.items():
 (dst / "Graphs.lean").write_text(out + "end Radio.Extracted\n")
 checks = [
     (
+        "fftReadyBeforeSearch", "desktop", r"^fn (?:engine::)?run\(",
+        r"Spectrum::ready\(", r"Scanner::search\(",
+    ),
+    (
+        "passbandBeforeSkipping", "desktop", r"^fn scan::.*::search\(",
+        r" = usable_offset\(", r"ScanRange::next\(",
+    ),
+    (
+        "validateBeforeListExport", "desktop", r"^fn bookmarks::.*::file\(",
+        r"Library::export\(", r"File::create_new::",
+    ),
+    (
+        "limitBeforeListImport", "desktop", r"^fn bookmarks::.*::file\(",
+        r" as std::io::Read>::take\(", r"Library::import\(",
+    ),
+    (
+        "tcpBlockBeforeEnqueue", "desktop", r"^fn stream::.*::send\(_1: &mut stream::Sink,",
+        r"Vec::<u8>::is_empty\(", r"SyncSender::.*::try_send\(",
+    ),
+    (
+        "encodeBeforeAction", "desktop", r"^fn protocol::.*::action\(",
+        r"Action::encode\(", r" = protocol::command::",
+    ),
+    (
+        "packetBeforeDecompression", "desktop", r"^fn protocol::.*::next_block\(",
+        r" = receive::<TcpStream>\(", r"Decompressor::.*::decompress\(",
+    ),
+    (
+        "limitBeforeWidget", "desktop", r"^fn remote::parse\(",
+        r" = Lt\(.*const remote::MAX_CONTROLS\)", r"Vec::<remote::Widget>::push\(",
+    ),
+    (
+        "gainBeforeWav", "desktop", r"^fn sink::.*::configure\(_1: &mut Recorders,",
+        r"RangeInclusive::<f32>::contains::<f32>", r" = wav\(",
+    ),
+    (
         "scanValidation",
         "desktop",
         r"^fn scan::.*::new\(_1: ScanRange,",
@@ -145,7 +181,7 @@ checks = [
     (
         "levelBeforeScan",
         "desktop",
-        r"^fn run\(",
+        r"^fn (?:engine::)?run\(",
         r"Channel::level\(",
         r"Scanner::observe\(",
     ),
@@ -180,7 +216,7 @@ checks = [
     (
         "recordBeforePlayback",
         "android",
-        r"^fn run\(",
+        r"^fn (?:engine::)?run\(",
         r"Recorders::write\(",
         r"Speaker::write\(",
     ),
@@ -194,7 +230,7 @@ checks = [
     (
         "usbRateBeforeOpen",
         "android",
-        r"^fn run\(",
+        r"^fn (?:engine::)?run\(",
         r" = validate_rate\(",
         r" = open\(",
     ),
@@ -257,7 +293,7 @@ checks = [
     (
         "runValid",
         "desktop",
-        r"^fn run\(",
+        r"^fn (?:engine::)?run\(",
         r"Settings::validate\(",
         r"(SourceConfig::open|Rig::bind|UdpSink::open|Spectrum::new|Channel::with_phase|Recorders::write)\(",
     ),
@@ -314,14 +350,14 @@ checks = [
     (
         "samplesBeforeOutput",
         "desktop",
-        r"^fn run\(",
+        r"^fn (?:engine::)?run\(",
         r" as source::Source>::read\(",
         r"(Recorders::write|Speaker::write|UdpSink::audio|UdpSink::iq)\(",
     ),
     (
         "firstRead",
         "desktop",
-        r"^fn run\(",
+        r"^fn (?:engine::)?run\(",
         r" = Spectrum::new\(",
         r" as source::Source>::read\(",
     ),
@@ -329,7 +365,9 @@ checks = [
 out = header()
 audit = []
 for name, profile, fn, match, protected in checks:
-    [(title, bs)] = [x for x in allMir[profile] if re.search(fn, x[0])]
+    matched = [x for x in allMir[profile] if re.search(fn, x[0])]
+    assert len(matched) == 1, (name, profile, fn, len(matched))
+    [(title, bs)] = matched
     gates = {i for i, b in enumerate(bs) if re.search(match, b[4])}
     ops = {i for i, b in enumerate(bs) if re.search(protected, b[4])}
     assert gates and ops and not gates & ops, (name, gates, ops)
@@ -429,6 +467,13 @@ for var, path in [
     ("H", "gui/scope.rs"),
     ("AUDIO_RATE", "dsp.rs"),
     ("MAX_VFOS", "engine.rs"),
+    ("MAX_FFT", "engine.rs"),
+    ("RDS_TIMEOUT", "rds.rs"),
+    ("GROUP_GUARD", "rds.rs"),
+    ("MAX_PACKET", "protocol.rs"),
+    ("MAX_ACTION", "remote.rs"),
+    ("MAX_CONTROLS", "remote.rs"),
+    ("TCP_QUEUE", "stream.rs"),
     ("PERIOD", "source.rs"),
     ("BLANK_LIMIT", "filters.rs"),
     ("IF_WEIGHT", "filters.rs"),
@@ -445,6 +490,21 @@ tones = re.search(r"pub const TONES: \[u16; (\d+)\] = \[([0-9,\s]+)\];",
 values = [int(n) for n in tones[2].strip().rstrip(",").split(",")]
 assert len(values) == int(tones[1])
 out += f"def tones : List Nat := {values}\n"
+rates = re.search(r"pub const RATES: \[u32; (\d+)\] = \[([0-9_,\s]+)\];",
+                 (repo / "src/remote.rs").read_text())
+rate_values = [int(n) for n in rates[2].strip().rstrip(",").split(",")]
+assert len(rate_values) == int(rates[1])
+out += f"def serverRates : List Nat := {rate_values}\n"
+gain = re.search(r"pub const GAIN_STEPS: \[u16; (\d+)\] = \[([0-9,\s]+)\];",
+                 (repo / "src/source.rs").read_text())
+steps = [int(n) for n in gain[2].strip().rstrip(",").split(",")]
+assert len(steps) == int(gain[1])
+out += f"def gainSteps : List Nat := {steps}\n"
+modes = re.search(r"const MODES: \[Mode; (\d+)\] = \[([^]]+)\];",
+                  (repo / "src/gui/bookmarks.rs").read_text())
+wire = re.findall(r"Mode::(\w+)", modes[2])
+assert len(wire) == int(modes[1])
+out += "def bookmarkModes : List Mode := [" + ", ".join("." + m for m in wire) + "]\n"
 bridge = (repo / "android/app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java").read_text()
 statuses = re.findall(r"\b([A-Z_]+) = (-\d+)", bridge)
 assert [k for k, _ in statuses] == [

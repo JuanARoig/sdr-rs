@@ -16,6 +16,9 @@ pub struct ScanRange {
     pub dwell_ms: u32,
     pub linger_ms: u32,
     pub threshold: f32,
+    pub reverse: bool,
+    pub fft_search: bool,
+    pub passband_pct: u8,
 }
 impl Default for ScanRange {
     fn default() -> Self {
@@ -26,6 +29,9 @@ impl Default for ScanRange {
             dwell_ms: 450,
             linger_ms: 1000,
             threshold: -45.,
+            reverse: false,
+            fft_search: false,
+            passband_pct: 80,
         }
     }
 }
@@ -39,8 +45,17 @@ fn usable_offset(v: &Vfo, rate: u32) -> Option<u64> {
     (u64::from(rate) / 2).checked_sub(radius)
 }
 impl ScanRange {
+    fn last(self) -> u64 {
+        self.stop - (self.stop - self.start) % self.step
+    }
     fn next(self, hz: u64) -> u64 {
-        if self.step > self.stop - hz {
+        if self.reverse {
+            if hz - self.start < self.step {
+                self.last()
+            } else {
+                hz - self.step
+            }
+        } else if self.step > self.stop - hz {
             self.start
         } else {
             hz + self.step
@@ -48,7 +63,7 @@ impl ScanRange {
     }
     pub fn validate(self, t: &Tuning, index: usize, rate: u32, tunable: bool) -> Result<()> {
         ensure!(
-            self.start <= self.stop && self.step > 0,
+            self.start <= self.stop && self.step > 0 && (1..=100).contains(&self.passband_pct),
             "Check scan bounds and step"
         );
         ensure!(
@@ -99,7 +114,11 @@ impl Scanner {
         Ok(Self {
             range,
             index,
-            hz: range.start,
+            hz: if range.reverse {
+                range.last()
+            } else {
+                range.start
+            },
             pending: true,
             dwell,
             linger: samples(range.linger_ms),
@@ -116,6 +135,47 @@ impl Scanner {
             v.offset = (self.hz as i128 - t.center as i128) as i32;
         }
         self.pending = false;
+    }
+    pub fn direction(&mut self, reverse: bool) {
+        self.range.reverse = reverse;
+        self.skip();
+    }
+    pub fn wants_fft(&self) -> bool {
+        self.range.fft_search && self.pending
+    }
+    /// Examine only grid points whose whole passband is in this capture.
+    /// Bound work even for excessively dense grids or very wide channels.
+    pub fn search(&mut self, bins: &[f32], t: &Tuning, rate: u32) {
+        let v = &t.vfos[self.index];
+        let Some(edge) = usable_offset(v, rate) else {
+            return;
+        };
+        if bins.is_empty() || rate == 0 {
+            return;
+        }
+        let scale = bins.len() as f64 / rate as f64;
+        let radius =
+            (v.bandwidth as f64 * self.range.passband_pct as f64 * 0.005 * scale).ceil() as usize;
+        let mut budget = bins.len().saturating_mul(3);
+        let first = self.hz;
+        while self.hz.abs_diff(t.center) <= edge {
+            let offset =
+                (self.hz as i128 - t.center as i128) as f64 + v.mode.shift(v.bandwidth) as f64;
+            let index = (bins.len() as f64 / 2. + offset * scale).round() as usize;
+            let lo = index.saturating_sub(radius).min(bins.len());
+            let hi = index.saturating_add(radius + 1).min(bins.len());
+            if hi <= lo || budget < hi - lo {
+                break;
+            }
+            budget -= hi - lo;
+            if bins[lo..hi].iter().any(|&db| db >= self.range.threshold) {
+                break;
+            }
+            self.hz = self.range.next(self.hz);
+            if self.hz == first {
+                break;
+            }
+        }
     }
     pub fn skip(&mut self) {
         self.hz = self.range.next(self.hz);
@@ -161,6 +221,32 @@ mod tests {
         );
     }
     #[test]
+    fn reverse_grid_and_fft_skip() {
+        let mut t = Tuning::default();
+        t.vfos[0].bandwidth = 2000;
+        let r = ScanRange {
+            start: t.center - 20000,
+            stop: t.center + 23000,
+            step: 10000,
+            reverse: true,
+            fft_search: true,
+            ..Default::default()
+        };
+        let mut s = Scanner::new(r, 0, 64000, &t, false).unwrap();
+        assert_eq!(s.hz, t.center + 20000);
+        let mut bins = [-100.; 64];
+        bins[22] = -20.;
+        s.search(&bins, &t, 64000);
+        assert_eq!(s.hz, t.center - 10000);
+        s.skip();
+        s.skip();
+        assert_eq!(s.hz, t.center + 20000);
+        s.direction(false);
+        assert_eq!(s.hz, r.start);
+        s.search(&bins, &t, 64000);
+        assert_eq!(s.hz, t.center - 10000);
+    }
+    #[test]
     fn signal_holds_then_releases_and_skip_wraps() {
         let mut t = Tuning::default();
         let r = ScanRange {
@@ -170,6 +256,7 @@ mod tests {
             dwell_ms: 100,
             linger_ms: 200,
             threshold: -40.,
+            ..Default::default()
         };
         let mut s = Scanner::new(r, 0, 48000, &t, false).unwrap();
         s.tune(&mut t, 48000);

@@ -54,6 +54,7 @@ impl Encoding {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RecordOptions {
+    pub gain_db: f32,
     pub audio: Encoding,
     pub iq: Encoding,
     pub mono: bool,
@@ -66,6 +67,7 @@ pub struct RecordOptions {
 impl Default for RecordOptions {
     fn default() -> Self {
         Self {
+            gain_db: 0.,
             audio: Encoding::Pcm16,
             iq: Encoding::Float32,
             mono: false,
@@ -110,7 +112,7 @@ fn wav(path: &Path, rate: u32, encoding: Encoding, channels: u16) -> Result<Wav>
     Ok(WavWriter::new(BufWriter::new(file), spec)?)
 }
 fn pcm(x: f32) -> i16 {
-    (x.clamp(-1., 1.) * 32767.).round() as i16
+    (x.clamp(-1., 1.) as f64 * 32767.).round() as i16
 }
 fn capacity(w: &Wav, count: usize) -> Result<()> {
     let spec = w.spec();
@@ -141,8 +143,10 @@ impl Recorders {
             "Stop recording to change format"
         );
         ensure!(
-            (-120.0..=0.).contains(&opts.threshold_db) && opts.hang_ms <= 60000,
-            "Invalid silence gate"
+            (-60.0..=24.).contains(&opts.gain_db)
+                && (-120.0..=0.).contains(&opts.threshold_db)
+                && opts.hang_ms <= 60000,
+            "Invalid recording gain or silence gate"
         );
         if paths.audio != self.paths.audio {
             self.gate = SilenceGate::default();
@@ -183,7 +187,9 @@ impl Recorders {
             capacity(w, audio.len())?;
             let threshold = 10f32.powf(self.opts.threshold_db / 20.);
             let hang = self.opts.hang_ms * (AUDIO_RATE / 1000);
+            let gain = 10f32.powf(self.opts.gain_db / 20.);
             for &[l, r] in audio {
+                let (l, r) = ((l * gain).clamp(-1., 1.), (r * gain).clamp(-1., 1.));
                 let avg = (l + r) * 0.5;
                 let peak = if self.opts.mono {
                     avg.abs()
@@ -205,6 +211,62 @@ impl Recorders {
     }
 }
 
+/// Format a single portable file name. Paths are handled separately.
+pub fn recording_name(
+    template: &str,
+    utc: bool,
+    audio: bool,
+    settings: &crate::engine::Settings,
+    now: std::time::SystemTime,
+) -> Result<String> {
+    use chrono::{DateTime, Local, Utc};
+    let dt = DateTime::<Utc>::from(now);
+    let format = |fmt: &str| {
+        if utc {
+            dt.format(fmt).to_string()
+        } else {
+            dt.with_timezone(&Local).format(fmt).to_string()
+        }
+    };
+    let t = &settings.tuning;
+    let mut hz = t.center;
+    let mut channel = if audio { "Mix" } else { "IQ" }.to_owned();
+    let mut mode = channel.clone();
+    if audio && let Some(i) = settings.recording.vfo {
+        let v = t.vfos.get(i).context("Recording VFO unavailable")?;
+        hz = hz.saturating_add_signed(v.offset as i64);
+        channel = format!("VFO{}", i + 1);
+        mode = format!("{:?}", v.mode);
+    }
+    let name = template
+        .replace("{date}", &format("%Y-%m-%d"))
+        .replace("{time}", &format("%H-%M-%S"))
+        .replace("{ms}", &format("%3f"))
+        .replace("{kind}", if audio { "Audio" } else { "Baseband" })
+        .replace("{hz}", &hz.to_string())
+        .replace("{mode}", &mode)
+        .replace("{vfo}", &channel);
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    ensure!(
+        !stem.is_empty()
+            && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            && !(stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.as_bytes()[3].is_ascii_digit())
+            && !name.ends_with([' ', '.'])
+            && name.len() <= 255
+            && !name
+                .chars()
+                .any(|c| c.is_control() || r#"/\:*?"<>|{}"#.contains(c)),
+        "Invalid file name or unknown template field"
+    );
+    Ok(name)
+}
 pub struct UdpSink {
     socket: UdpSocket,
 }
@@ -250,5 +312,24 @@ impl UdpSink {
             self.socket.send(&buf[..chunk.len() * 8])?;
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn portable_utc_filename_uses_the_selected_dial() {
+        let mut s = crate::engine::Settings::default();
+        s.recording.vfo = Some(0);
+        s.tuning.vfos[0].offset = -100000;
+        let name = |tpl: &str, audio| recording_name(tpl, true, audio, &s, std::time::UNIX_EPOCH);
+        assert_eq!(
+            name("{kind}_{date}_{time}_{ms}_{vfo}_{mode}_{hz}.wav", true).unwrap(),
+            "Audio_1970-01-01_00-00-00_000_VFO1_NFM_99900000.wav"
+        );
+        assert_eq!(name("{kind}_{hz}", false).unwrap(), "Baseband_100000000");
+        for bad in ["../escape", "{x}", "C:\\a", "NUL.wav", ""] {
+            assert!(name(bad, true).is_err());
+        }
     }
 }

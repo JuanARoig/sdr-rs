@@ -17,11 +17,17 @@ Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views o
 
 ## Upgrading
 
-The public v0.3.0 APK uses a different debug signing certificate from the public v0.2.0 APK. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+The public v0.4.0 APK uses the same debug signing certificate as v0.3.0. We installed it directly over v0.3.0 on the Pixel 6 Pro and retained the receiver settings. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+
+## Direct USB reception in v0.4.0
+
+The universal debug APK contains arm64-v8a, armeabi-v7a, x86_64 and x86. The build script supplies the NDK compiler and archiver for each ABI when building Zstandard. The source panel uses Android USB host enumeration to list available RTL receivers before requesting access. Select the device, press **Start** and approve access. On a narrow screen, toggle **Controls** to switch between settings and the spectrum.
+
+The Mac tests in the [main README](../README.md#mac-reception-and-interoperability) cover direct USB and network reception. See [test coverage](#test-coverage) for the Pixel 6 Pro results.
 
 ## v0.3.0 controls
 
-The Android controls share the desktop receiver's [RTL-SDR, channel, scanner and recording options](../README.md#new-in-v030). Tap **Controls** to open the panel. Android routes playback to the current system output. The two-step bias tee switch is available during local USB reception only. It supplies DC on compatible boards and resets on stop.
+The Android controls share the desktop receiver's [RTL-SDR, channel, scanner and recording options](../README.md#controls-introduced-in-v030). Tap **Controls** to open the panel. Android routes playback to the current system output. The two-step bias tee switch is available during local USB reception only. It supplies DC on compatible boards and resets on stop.
 
 ## Direct RTL-SDR USB reception in v0.2.0
 
@@ -42,11 +48,19 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 
 ## Test coverage
 
+**v0.4.0, Android 15 ARM64 emulator.** The APK received live 99.9 MHz WFM over a private, Zstandard-compressed SDR++ connection to sdr-rs on macOS. The Mac owned the Nooelec USB receiver. Android showed 1.024 MS/s, PI `6FF2`, service `KISS99.9`, call sign `WKIS` and PTY 10 (Country). A second check used recorded I/Q over the same protocol. Both sessions ran with playback off.
+
 ### Pixel 6 Pro with Android 16
+
+**v0.4.0** received 99.900 MHz WFM directly from a Nooelec NESDR SMArt v5 through a USB-C adapter. The public universal debug APK was installed over v0.3.0. Android granted USB access and routed playback to the built-in speaker. The listener confirmed clear station audio. RDS showed PI `6FF2`, matching WKIS (KISS99.9). Station text appeared intermittently.
+
+The receiver used automatic tuner gain, 1.024 MS/s, a 99.655 MHz center frequency, a +245 kHz offset, 180 kHz bandwidth and 75 µs de-emphasis. Digital AGC, offset tuning, direct sampling, the blanker, FM IF filtering and bias tee power were off.
+
+Over 100.3 seconds the app delivered 4,813,440 frames at 48 kHz. The playback queue reported zero missing and zero dropped frames. Android reported zero underruns on the app’s speaker track. These measurements cover audio delivery on this setup. They do not establish continuous RF sample delivery.
 
 **v0.3.0** received KISS99.9 with a Nooelec NESDR SMArt v5 plugged directly into the Pixel through a USB-C adapter. Android granted USB permission to sdr-rs and routed audio to the built-in speaker. At 1.024 MS/s, the receiver used a center frequency of 99.655 MHz, a +245 kHz WFM offset and 180 kHz bandwidth. Tuner gain was automatic. Digital AGC, offset tuning, the blanker, FM IF noise reduction and bias tee were off.
 
-The app displayed RDS PI `6FF2` and station name `KISS99.9`. The listener confirmed clear station audio. In 70.1 seconds the app delivered 3,364,800 frames at 48 kHz, with zero missing frames, zero dropped frames and zero Android speaker-track underruns. This test used the locally built universal debug APK.
+The app displayed RDS PI `6FF2` and station name `KISS99.9`. The listener confirmed clear station audio. In 70.1 seconds the app delivered 3,364,800 frames at 48 kHz, with zero missing frames, zero dropped frames and zero Android speaker-track underruns. This test used the locally built universal debug APK. A separate offline replay with a 15 dB blanker threshold and 40% FM IF filtering also recovered `6FF2` and `KISS99.9` from saved I/Q.
 
 **v0.2.0** also received 99.9 FM directly from a Nooelec NESDR SMArt v5 through a USB-C adapter. Android granted access through the system USB prompt. The receiver used automatic gain at 1.024 MS/s, a center frequency of 99.655 MHz and a WFM channel offset of +245 kHz. It decoded RDS program identification code `6FF2`.
 

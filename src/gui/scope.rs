@@ -13,6 +13,9 @@ pub struct Scope {
     pixels: Vec<Color32>,
     texture: Option<TextureHandle>,
     row: usize,
+    skip: usize,
+    noise: Vec<f32>,
+    pub(super) snr: Vec<f32>,
 }
 fn peak(bins: &[f32], lo: f32, hi: f32) -> f32 {
     if bins.is_empty() {
@@ -48,6 +51,37 @@ impl Scope {
             *avg += (v - *avg) * p.smoothing;
             *peak = (*peak - 0.24).max(v);
         }
+        // Estimate the floor using a decimated median so strong carriers have little influence.
+        self.noise.clear();
+        self.noise.extend(
+            bins.iter()
+                .step_by(bins.len().div_ceil(1024).max(1))
+                .copied(),
+        );
+        let middle = self.noise.len() / 2;
+        if self.noise.is_empty() {
+            return;
+        }
+        let floor = *self.noise.select_nth_unstable_by(middle, f32::total_cmp).1;
+        let rate = p.settings.source.rate.max(1) as f32;
+        self.snr.truncate(p.settings.tuning.vfos.len());
+        for (i, v) in p.settings.tuning.vfos.iter().enumerate() {
+            let (lo, hi) = v.limits();
+            let estimate = (peak(bins, 0.5 + lo / rate, 0.5 + hi / rate) - floor).max(0.);
+            if let Some(prev) = self.snr.get_mut(i) {
+                *prev += (estimate - *prev) * p.snr_response;
+            } else {
+                self.snr.push(estimate);
+            }
+        }
+        if !p.waterfall {
+            return;
+        }
+        if self.skip != 0 {
+            self.skip -= 1;
+            return;
+        }
+        self.skip = p.waterfall_stride.clamp(1, 10) - 1;
         self.row = (self.row + H - 1) % H;
         let row = &mut self.pixels[..W];
         for (i, color) in row.iter_mut().enumerate() {
@@ -87,7 +121,7 @@ impl Radio {
         let left = lo / rate + 0.5;
         let right = left + span / rate;
         let x = |off: f32| rect.left() + (off - lo) / span * rect.width();
-        let axis = rect.top() + (rect.height() - 47.) * p.split;
+        let axis = rect.top() + (rect.height() - 47.) * if p.waterfall { p.split } else { 1. };
         let chart = Rect::from_min_max(rect.min, pos2(rect.right(), axis));
         let wf = Rect::from_min_max(pos2(rect.left(), axis + 47.), rect.max);
         let y = |db: f32| axis - chart.height() * ((db - p.floor) / p.range).clamp(0., 1.);
@@ -189,6 +223,39 @@ impl Radio {
                 format!("{} · {:?}", i + 1, v.mode),
                 c,
             );
+        }
+        if p.waterfall {
+            let mut lanes = [rect.left(); 3];
+            let mut marks: Vec<_> = p
+                .library
+                .lists
+                .iter()
+                .filter(|l| l.visible)
+                .flat_map(|l| &l.items)
+                .filter_map(|b| {
+                    let xx = x((b.hz as i128 - tuning.center as i128) as f32);
+                    (rect.left()..=rect.right())
+                        .contains(&xx)
+                        .then_some((xx, b))
+                })
+                .collect();
+            marks.sort_by_key(|(_, b)| b.hz);
+            for (xx, b) in marks {
+                let Some((lane, end)) = lanes.iter_mut().enumerate().find(|(_, end)| xx >= **end)
+                else {
+                    continue;
+                };
+                let yy = wf.top() + 6. + lane as f32 * 20.;
+                line(pos2(xx, wf.top()), pos2(xx, yy + 9.), AMBER);
+                // Use egui's contrasting text backdrop over changing waterfall colors.
+                let area = paint.debug_text(
+                    pos2(xx + 4., yy),
+                    Align2::LEFT_TOP,
+                    Color32::from_rgb(255, 236, 178),
+                    &b.name,
+                );
+                *end = area.right() + 5.;
+            }
         }
         let px = (rect.width().ceil() as usize).min(4096);
         let trace = |bins: &[f32]| -> Vec<_> {

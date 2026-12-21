@@ -30,6 +30,9 @@ struct Args {
     /// RTL-SDR device index.
     #[arg(long, default_value_t = 0)]
     device: usize,
+    /// Enumerate local RTL-SDR receivers without opening them.
+    #[arg(long)]
+    list_devices: bool,
     /// Manual tuner gain in dB. Omit for automatic.
     #[arg(long, allow_negative_numbers = true)]
     gain: Option<f32>,
@@ -48,6 +51,11 @@ struct Args {
     bias_tee: bool,
     #[arg(long)]
     repeat: bool,
+    /// Request Zstandard compression from an SDR++ server.
+    #[arg(long)]
+    compression: bool,
+    #[arg(long, default_value = "i16")]
+    remote_format: protocol::Pcm,
     #[arg(long, default_value = "nfm")]
     mode: Mode,
     /// Channel frequency relative to center, in Hz.
@@ -75,6 +83,34 @@ struct Args {
     linger_ms: u32,
     #[arg(long,default_value_t=-45.,allow_negative_numbers=true)]
     hold_db: f32,
+    /// Start at the highest grid point and scan downward.
+    #[arg(long)]
+    reverse: bool,
+    /// Search the current FFT before stepping over vacant channels.
+    #[arg(long)]
+    fft_search: bool,
+    #[arg(long, default_value_t = 80)]
+    passband_pct: u8,
+    #[arg(long, default_value = "hann")]
+    window: sdr_rs::dsp::Window,
+    #[arg(long, default_value_t = 4096)]
+    fft: usize,
+    /// Target FFT refresh rate, 1 to 60.
+    #[arg(long, default_value_t = 33)]
+    fft_fps: u32,
+    #[arg(long)]
+    no_rds: bool,
+    /// Use the AM carrier for automatic gain.
+    #[arg(long)]
+    carrier_agc: bool,
+    #[arg(long, default_value = "north-america")]
+    region: sdr_rs::rds::Region,
+    #[arg(long,default_value_t=25./48.)]
+    attack_ms: f32,
+    #[arg(long,default_value_t=10000./48.)]
+    decay_ms: f32,
+    #[arg(long, default_value = "custom")]
+    nr_preset: sdr_rs::filters::NrPreset,
     /// Additional channel as MODE:OFFSET_HZ, repeatable.
     #[arg(long)]
     vfo: Vec<String>,
@@ -99,6 +135,12 @@ struct Args {
     /// Save demodulated audio WAV.
     #[arg(long)]
     audio_out: Option<PathBuf>,
+    /// Expand template date/time fields in UTC.
+    #[arg(long)]
+    utc: bool,
+    /// Audio recording gain, -60 through +24 dB. Does not affect speakers.
+    #[arg(long, default_value_t = 0., allow_negative_numbers = true)]
+    record_gain_db: f32,
     #[arg(long, default_value = "pcm16")]
     audio_format: Encoding,
     #[arg(long, default_value = "float32")]
@@ -123,6 +165,21 @@ struct Args {
     /// UDP destination for complex float32 I/Q.
     #[arg(long, default_value = "")]
     udp_iq: String,
+    /// Raw TCP audio output host:port (listen by default).
+    #[arg(long, default_value = "")]
+    tcp_audio: String,
+    /// Raw TCP baseband output host:port (listen by default).
+    #[arg(long, default_value = "")]
+    tcp_iq: String,
+    /// Connect both TCP outputs instead of listening.
+    #[arg(long)]
+    tcp_connect: bool,
+    #[arg(long)]
+    tcp_mono: bool,
+    #[arg(long, default_value = "i16")]
+    tcp_audio_format: sdr_rs::stream::Sample,
+    #[arg(long, default_value = "f32")]
+    tcp_iq_format: sdr_rs::stream::Sample,
     /// Bind the rigctld subset to this address, e.g. 127.0.0.1:4532.
     #[arg(long, default_value = "")]
     rigctl: String,
@@ -151,6 +208,16 @@ fn main() -> Result<()> {
         return sdr_rs::gui::desktop();
     }
     let a = Args::parse();
+    if a.list_devices {
+        let devices = sdr_rs::source::devices()?;
+        if devices.is_empty() {
+            println!("No RTL-SDR devices found");
+        }
+        for name in devices {
+            println!("{name}");
+        }
+        return Ok(());
+    }
     if let Some(duration) = a.seconds {
         ensure!(
             duration.is_finite() && duration > 0.,
@@ -171,6 +238,9 @@ fn main() -> Result<()> {
         bias_tee: false,
         format: a.format,
         repeat: a.repeat,
+        compression: a.compression,
+        remote_format: a.remote_format,
+        remote_setup: false,
     };
     let bandwidth = a.bandwidth.unwrap_or_else(|| a.mode.bandwidth());
     ensure!(
@@ -184,7 +254,17 @@ fn main() -> Result<()> {
         squelch: a.squelch,
         ctcss: a.ctcss,
         blanker_db: a.blanker_db,
-        fm_nr: a.fm_nr,
+        fm_nr: if a.fm_nr == 0 {
+            a.nr_preset.strength()
+        } else {
+            a.fm_nr
+        },
+        nr_preset: a.nr_preset,
+        attack_ms: a.attack_ms,
+        decay_ms: a.decay_ms,
+        rds_region: a.region,
+        decode_rds: !a.no_rds,
+        carrier_agc: a.carrier_agc,
         route: a.route,
         output: a.output,
         ..Default::default()
@@ -211,7 +291,11 @@ fn main() -> Result<()> {
         source,
         tuning,
         audio: a.listen,
+        fft: a.fft,
+        fft_fps: a.fft_fps,
+        window: a.window,
         recording: RecordOptions {
+            gain_db: a.record_gain_db,
             audio: a.audio_format,
             iq: a.iq_format,
             mono: a.mono,
@@ -222,8 +306,19 @@ fn main() -> Result<()> {
         },
         udp_audio: a.udp_audio,
         udp_iq: a.udp_iq,
+        tcp_audio: sdr_rs::stream::Config {
+            address: a.tcp_audio,
+            connect: a.tcp_connect,
+            mono: a.tcp_mono,
+            sample: a.tcp_audio_format,
+        },
+        tcp_iq: sdr_rs::stream::Config {
+            address: a.tcp_iq,
+            connect: a.tcp_connect,
+            mono: false,
+            sample: a.tcp_iq_format,
+        },
         rigctl: a.rigctl,
-        ..Default::default()
     };
     if let Some(path) = a.config {
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
@@ -235,6 +330,20 @@ fn main() -> Result<()> {
     if let Some(bind) = a.server {
         return protocol::serve(&bind, &settings.source);
     }
+    let now = std::time::SystemTime::now();
+    let path = |file: Option<PathBuf>, audio: bool| -> Result<Option<PathBuf>> {
+        file.map(|p| {
+            if let Some(name) = p.file_name().and_then(|n| n.to_str())
+                && name.contains(['{', '}'])
+            {
+                return Ok(p.with_file_name(sdr_rs::sink::recording_name(
+                    name, a.utc, audio, &settings, now,
+                )?));
+            }
+            Ok(p)
+        })
+        .transpose()
+    };
     let opts = RunOptions {
         seconds: a.seconds,
         scan: a.scan.map(|r| ScanRange {
@@ -244,15 +353,19 @@ fn main() -> Result<()> {
             dwell_ms: a.dwell_ms,
             linger_ms: a.linger_ms,
             threshold: a.hold_db,
+            reverse: a.reverse,
+            fft_search: a.fft_search,
+            passband_pct: a.passband_pct,
         }),
         record: Paths {
-            audio: a.audio_out,
-            iq: a.iq_out,
+            audio: path(a.audio_out, true)?,
+            iq: path(a.iq_out, false)?,
         },
         realtime: a.realtime,
         #[cfg(all(target_os = "android", feature = "rtl"))]
         usb: None,
     };
+    let regions: Vec<_> = settings.tuning.vfos.iter().map(|v| v.rds_region).collect();
     let session = Session::start(settings, opts);
     let commands = session.commands.clone();
     ctrlc::set_handler(move || {
@@ -262,6 +375,7 @@ fn main() -> Result<()> {
         match session.events.recv()? {
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),
             Event::Warning(msg) => eprintln!("{msg}"),
+            Event::Menu(_) => {}
             Event::ScanStopped => eprintln!("Scan stopped"),
             Event::Remote(t) => eprintln!(
                 "Tuned to {} Hz",
@@ -281,6 +395,9 @@ fn main() -> Result<()> {
                 for (i, name) in report.stations.iter().enumerate() {
                     if let Some(station) = name {
                         println!("VFO {} RDS {station}", i + 1);
+                        if let Some(Some(info)) = report.details.get(i) {
+                            println!("{}", info.summary(regions[i]));
+                        }
                     }
                 }
                 return Ok(());

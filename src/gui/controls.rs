@@ -3,7 +3,7 @@ use super::*;
 use crate::dsp::Route;
 use crate::{sink::Encoding, source::Direct};
 use egui::{Button, CollapsingHeader, ComboBox, DragValue, Slider, TextEdit, Ui};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 fn heading(title: &str) -> CollapsingHeader {
     CollapsingHeader::new(RichText::new(title).strong().size(15.)).default_open(true)
@@ -171,6 +171,27 @@ impl Radio {
                 let s = &mut self.prefs.settings;
                 field(ui, "Audio destination · UDP PCM16", &mut s.udp_audio);
                 field(ui, "I/Q destination · UDP CF32", &mut s.udp_iq);
+                use crate::stream::Sample;
+                for (label, cfg, audio) in [
+                    ("Audio · TCP", &mut s.tcp_audio, true),
+                    ("I/Q · TCP", &mut s.tcp_iq, false),
+                ] {
+                    ui.push_id(label, |ui| {
+                        field(ui, label, &mut cfg.address);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut cfg.connect, false, "Listen");
+                            ui.selectable_value(&mut cfg.connect, true, "Connect");
+                            if audio {
+                                ui.checkbox(&mut cfg.mono, "Mono");
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for kind in [Sample::I8, Sample::I16, Sample::I32, Sample::F32] {
+                                ui.selectable_value(&mut cfg.sample, kind, format!("{kind:?}"));
+                            }
+                        });
+                    });
+                }
                 field(ui, "Rigctl bind address", &mut s.rigctl);
                 ui.small("Use host:port. Leave empty to disable.");
             });
@@ -247,10 +268,43 @@ impl Radio {
                 Input::Rtl => {
                     #[cfg(target_os = "android")]
                     ui.small("Connect the RTL-SDR over USB. Press Start and allow access.");
-                    ui.horizontal(|ui| {
-                        ui.label("Device");
-                        ui.add(DragValue::new(&mut src.device));
-                    });
+                    if !live {
+                        ui.ctx().request_repaint_after(Duration::from_secs(4));
+                    }
+                    let refresh = ui.small_button("Refresh USB devices").clicked();
+                    if !live
+                        && (refresh
+                            || self
+                                .device_refresh
+                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(4)))
+                    {
+                        self.device_refresh = Some(Instant::now());
+                        #[cfg(all(target_os = "android", feature = "rtl"))]
+                        let names = self.usb.devices();
+                        #[cfg(not(all(target_os = "android", feature = "rtl")))]
+                        let names = crate::source::devices();
+                        match names {
+                            Ok(list) => self.devices = list,
+                            Err(e) => self.note = e.to_string(),
+                        }
+                    }
+                    if self.devices.is_empty() {
+                        ui.small("No receiver listed yet");
+                        ui.add(DragValue::new(&mut src.device).prefix("Device "));
+                    } else {
+                        ComboBox::from_id_salt("usb-list")
+                            .width(ui.available_width())
+                            .selected_text(
+                                self.devices
+                                    .get(src.device)
+                                    .map_or("Select receiver", String::as_str),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (i, name) in self.devices.iter().enumerate() {
+                                    ui.selectable_value(&mut src.device, i, name);
+                                }
+                            });
+                    }
                 }
                 Input::Soapy => field(ui, "Device arguments", &mut src.address),
                 Input::Soundcard => {}
@@ -271,6 +325,16 @@ impl Radio {
                     }
                 });
             }
+            if src.kind == Input::Sdrpp {
+                use crate::protocol::Pcm;
+                ui.checkbox(&mut src.compression, "Zstandard compression");
+                ui.horizontal(|ui| {
+                    for f in [Pcm::I8, Pcm::I16, Pcm::F32] {
+                        ui.selectable_value(&mut src.remote_format, f, format!("{f:?}"));
+                    }
+                });
+                ui.checkbox(&mut src.remote_setup, "Configure server before streaming");
+            }
             if src.kind == Input::Spyserver {
                 ui.small("Nearest supported sample rate is used.");
             }
@@ -286,6 +350,21 @@ impl Radio {
                 });
             }
         });
+        if let Some(menu) = &mut self.menu
+            && let Some(session) = &self.session
+        {
+            ui.separator();
+            ui.strong("Remote source");
+            for (i, item) in menu.iter_mut().enumerate() {
+                if let Some(action) = ui.push_id(i, |ui| remote::control(ui, item)).inner {
+                    let _ = session.commands.send(Control::Action(action));
+                }
+            }
+            if self.preparing && ui.button("Begin streaming").clicked() {
+                let _ = session.commands.send(Control::Begin);
+            }
+            ui.separator();
+        }
         let before = src.clone();
         let rtl = matches!(src.kind, Input::Rtl | Input::RtlTcp);
         ui.add_enabled_ui(!live || (rtl && self.samples > 0 && !self.stopping), |ui| {
@@ -311,7 +390,13 @@ impl Radio {
                     if src.kind == Input::Spyserver {
                         ui.add(Slider::new(g, 0.0..=64.0).integer().text("Index"));
                     } else {
-                        ui.add(Slider::new(g, 0.0..=52.5).suffix(" dB"));
+                        if src.kind==Input::Rtl {
+                            let steps=crate::source::GAIN_STEPS;
+                            let mut index=crate::source::gain_index(*g);
+                            ui.add(Slider::new(&mut index,0..=steps.len()-1).show_value(false));
+                            *g=steps[index] as f32/10.;
+                            ui.label(format!("R82xx gain  {:.1} dB",*g));
+                        }else{ui.add(Slider::new(g, 0.0..=52.5).suffix(" dB"));}
                     }
                 }
                 if matches!(src.kind, Input::Rtl | Input::RtlTcp) {
@@ -411,14 +496,46 @@ impl Radio {
         );
         if v.mode != Mode::RAW {
             ui.checkbox(&mut v.agc, "Audio AGC");
+            if v.agc {
+                ui.add(
+                    Slider::new(&mut v.attack_ms, 0.1..=500.)
+                        .logarithmic(true)
+                        .text("Attack · ms"),
+                );
+                ui.add(
+                    Slider::new(&mut v.decay_ms, 1.0..=5000.)
+                        .logarithmic(true)
+                        .text("Decay · ms"),
+                );
+                if v.mode == Mode::AM {
+                    ui.checkbox(&mut v.carrier_agc, "Track AM carrier");
+                }
+            }
         }
         if matches!(v.mode, Mode::WFM | Mode::NFM) {
             if v.mode == Mode::WFM {
                 ui.checkbox(&mut v.stereo, "FM stereo");
+                ui.checkbox(&mut v.decode_rds, "Decode RDS");
+                if v.decode_rds {
+                    use crate::rds::Region;
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut v.rds_region,
+                            Region::NorthAmerica,
+                            "RBDS · N. America",
+                        );
+                        ui.selectable_value(&mut v.rds_region, Region::Europe, "RDS · Europe");
+                    });
+                    if let Some(Some(d)) = self.details.get(self.active) {
+                        ui.small(d.summary(v.rds_region));
+                    } else {
+                        ui.small("Waiting for valid RDS groups");
+                    }
+                }
             }
             ui.horizontal(|ui| {
                 ui.label("De-emphasis");
-                for tau in [0, 50, 75] {
+                for tau in [0, 22, 50, 75] {
                     ui.selectable_value(&mut v.deemphasis, tau, format!("{tau} µs"));
                 }
             });
@@ -435,6 +552,24 @@ impl Radio {
                 }),
         );
         if matches!(v.mode, Mode::NFM | Mode::WFM) {
+            use crate::filters::NrPreset;
+            let old = v.nr_preset;
+            ComboBox::from_label("IF preset")
+                .selected_text(format!("{:?}", v.nr_preset))
+                .show_ui(ui, |ui| {
+                    for p in [
+                        NrPreset::Custom,
+                        NrPreset::Narrow,
+                        NrPreset::Voice,
+                        NrPreset::NoaaApt,
+                        NrPreset::Broadcast,
+                    ] {
+                        ui.selectable_value(&mut v.nr_preset, p, format!("{p:?}"));
+                    }
+                });
+            if old != v.nr_preset {
+                v.fm_nr = v.nr_preset.strength();
+            }
             ui.add(
                 Slider::new(&mut v.fm_nr, 0..=100)
                     .suffix("%")
@@ -465,7 +600,7 @@ impl Radio {
                     ui.selectable_value(&mut v.route, r, format!("{r:?}"));
                 }
             });
-            ui.small("Silent keeps this VFO in recordings and UDP audio.");
+            ui.small("Silent keeps this VFO in recordings and network audio.");
             #[cfg(not(target_os = "android"))]
             {
                 if ui.button("Refresh audio outputs").clicked() {
@@ -524,6 +659,7 @@ impl Radio {
                 ui.checkbox(&mut options.mono, "Mono audio");
                 ui.checkbox(&mut options.skip_silence, "Skip silence");
             });
+            ui.add(Slider::new(&mut options.gain_db, -60.0..=24.).text("Audio gain · dB"));
             if options.skip_silence {
                 ui.add(Slider::new(&mut options.threshold_db, -110.0..=0.).text("Gate dBFS"));
                 ui.add(
@@ -534,39 +670,65 @@ impl Radio {
             }
         });
         field(ui, "Output directory", &mut self.prefs.record_dir);
-        ui.add_enabled_ui(self.session.is_some() && !self.stopping, |ui| {
-            ui.horizontal(|ui| {
-                for (audio, label) in [(true, "Audio"), (false, "Baseband")] {
-                    let file = if audio {
-                        &mut self.recording.audio
-                    } else {
-                        &mut self.recording.iq
-                    };
-                    if ui
-                        .selectable_label(file.is_some(), format!("● {label}"))
-                        .clicked()
-                    {
-                        *file = if file.is_some() {
-                            None
+        field(ui, "WAV file name", &mut self.prefs.record_template);
+        ui.small("{kind}  {date}  {time}  {ms}  {hz}  {vfo}  {mode}");
+        ui.checkbox(&mut self.prefs.record_utc, "UTC time");
+        match crate::sink::recording_name(
+            &self.prefs.record_template,
+            self.prefs.record_utc,
+            true,
+            &self.prefs.settings,
+            SystemTime::now(),
+        ) {
+            Ok(n) => {
+                ui.small(n);
+            }
+            Err(e) => {
+                ui.colored_label(AMBER, e.to_string());
+            }
+        }
+        ui.add_enabled_ui(
+            self.session.is_some() && !self.stopping && !self.preparing,
+            |ui| {
+                ui.horizontal(|ui| {
+                    for (audio, label) in [(true, "Audio"), (false, "Baseband")] {
+                        let file = if audio {
+                            &mut self.recording.audio
                         } else {
-                            let stamp = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_millis();
-                            let name = format!(
-                                "{label}_{}_{stamp}.wav",
-                                self.prefs.settings.tuning.center
-                            );
-                            Some(PathBuf::from(&self.prefs.record_dir).join(name))
+                            &mut self.recording.iq
                         };
-                        self.send(Control::Record(
-                            self.recording.clone(),
-                            self.prefs.settings.recording,
-                        ));
+                        if ui
+                            .selectable_label(file.is_some(), format!("● {label}"))
+                            .clicked()
+                        {
+                            *file = if file.is_some() {
+                                None
+                            } else {
+                                match crate::sink::recording_name(
+                                    &self.prefs.record_template,
+                                    self.prefs.record_utc,
+                                    audio,
+                                    &self.prefs.settings,
+                                    SystemTime::now(),
+                                ) {
+                                    Ok(name) => {
+                                        Some(PathBuf::from(&self.prefs.record_dir).join(name))
+                                    }
+                                    Err(e) => {
+                                        self.note = e.to_string();
+                                        continue;
+                                    }
+                                }
+                            };
+                            self.send(Control::Record(
+                                self.recording.clone(),
+                                self.prefs.settings.recording,
+                            ));
+                        }
                     }
-                }
-            });
-        });
+                });
+            },
+        );
     }
     fn range_controls(&mut self, ui: &mut Ui) {
         let plan = &mut self.prefs.scan_range;
@@ -596,6 +758,11 @@ impl Radio {
                     .range(0..=60000)
                     .suffix(" ms linger"),
             );
+            ui.checkbox(&mut plan.reverse, "Scan downward");
+            ui.checkbox(&mut plan.fft_search, "Skip quiet channels using FFT");
+            if plan.fft_search {
+                ui.add(Slider::new(&mut plan.passband_pct, 1..=100).text("Passband %"));
+            }
             ui.add(Slider::new(&mut plan.threshold, -110.0..=0.).text("Hold dBFS"));
         });
         let plan = *plan;
@@ -604,6 +771,12 @@ impl Radio {
                 if ui.button("Stop scan").clicked() {
                     self.scanning_range = false;
                     self.send(Control::Scan(None));
+                }
+                for (reverse, dir) in [(true, "↓"), (false, "↑")] {
+                    if ui.selectable_label(plan.reverse == reverse, dir).clicked() {
+                        self.prefs.scan_range.reverse = reverse;
+                        self.send(Control::Direction(reverse));
+                    }
                 }
                 if ui.button("Skip").clicked() {
                     self.send(Control::Skip);
@@ -620,72 +793,33 @@ impl Radio {
             self.send(Control::Scan(Some((self.active, plan))));
         }
     }
-    fn bookmarks(&mut self, ui: &mut Ui) {
-        field(ui, "Station name", &mut self.name);
-        if ui.button("Save tuned frequency").clicked() {
-            let t = &self.prefs.settings.tuning;
-            let v = &t.vfos[self.active];
-            let hz = t.center.saturating_add_signed(v.offset as i64);
-            self.prefs.bookmarks.push(Bookmark {
-                name: std::mem::take(&mut self.name),
-                hz,
-                mode: v.mode,
-                bw: v.bandwidth,
-            });
-        }
-        let mut remove = None;
-        for i in 0..self.prefs.bookmarks.len() {
-            ui.horizontal_wrapped(|ui| {
-                let b = &self.prefs.bookmarks[i];
-                if ui.small_button("×").clicked() {
-                    remove = Some(i);
-                }
-                if ui
-                    .link(format!(
-                        "{} · {:.6} {:?}",
-                        b.name,
-                        b.hz as f64 / 1e6,
-                        b.mode
-                    ))
-                    .clicked()
-                {
-                    self.recall(i);
-                }
-            });
-        }
-        if let Some(i) = remove {
-            self.prefs.bookmarks.remove(i);
-        }
-        ui.add(Slider::new(&mut self.prefs.scan_db, -110.0..=0.).text("Hold dBFS"));
-        if ui
-            .add_enabled(
-                self.session.is_some() && !self.scanning_range && !self.prefs.bookmarks.is_empty(),
-                Button::new(if self.scan.is_some() {
-                    "Stop scan"
-                } else {
-                    "Scan bookmarks"
-                }),
-            )
-            .clicked()
-        {
-            self.scan = if self.scan.is_some() {
-                None
-            } else {
-                self.recall(0);
-                Some((0, Instant::now() + Duration::from_millis(450)))
-            };
-        }
-    }
     fn display_controls(&mut self, ui: &mut Ui) {
         let p = &mut self.prefs;
         ui.add_enabled_ui(self.session.is_none(), |ui| {
             ComboBox::from_label("FFT size")
                 .selected_text(p.settings.fft.to_string())
                 .show_ui(ui, |ui| {
-                    for n in [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536] {
+                    for n in [
+                        256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
+                        524288,
+                    ] {
                         ui.selectable_value(&mut p.settings.fft, n, n.to_string());
                     }
                 });
+            use crate::dsp::Window;
+            ComboBox::from_label("Window")
+                .selected_text(format!("{:?}", p.settings.window))
+                .show_ui(ui, |ui| {
+                    for w in [
+                        Window::Rectangular,
+                        Window::Hann,
+                        Window::Blackman,
+                        Window::Nuttall,
+                    ] {
+                        ui.selectable_value(&mut p.settings.window, w, format!("{w:?}"));
+                    }
+                });
+            ui.add(Slider::new(&mut p.settings.fft_fps, 1..=60).text("FFT FPS"));
         });
         ComboBox::from_label("Bands")
             .selected_text(&self.plans[p.plan].name)
@@ -704,7 +838,12 @@ impl Radio {
         ui.add(Slider::new(&mut p.floor, -150.0..=-20.).text("Floor"));
         ui.add(Slider::new(&mut p.range, 20.0..=150.).text("Range"));
         ui.add(Slider::new(&mut p.smoothing, 0.05..=1.0).text("Response"));
-        ui.add(Slider::new(&mut p.split, 0.2..=0.8).text("Split"));
+        ui.add(Slider::new(&mut p.snr_response, 0.01..=1.).text("SNR response"));
+        ui.checkbox(&mut p.waterfall, "Waterfall");
+        if p.waterfall {
+            ui.add(Slider::new(&mut p.split, 0.2..=0.8).text("Split"));
+            ui.add(Slider::new(&mut p.waterfall_stride, 1..=10).text("Frames / row"));
+        }
         ui.checkbox(&mut p.hold, "Peak hold");
     }
 }

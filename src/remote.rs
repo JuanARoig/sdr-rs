@@ -1,0 +1,281 @@
+//! SDR++ SmGui wire elements. Layout hints are consumed but the host chooses
+//! the layout, including a single column on phones.
+use crate::source::{Direct, GAIN_STEPS, Input, SourceConfig, gain_index};
+use anyhow::{Context, Result, bail, ensure};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Int(i32),
+    Float(f32),
+    Text(String),
+}
+use Value::*;
+fn take<'a>(data: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
+    data.split_off(..n).context("Truncated SDR++ UI")
+}
+impl Value {
+    fn read(data: &mut &[u8]) -> Result<Self> {
+        Ok(match take(data, 1)?[0] {
+            1 => Bool(take(data, 1)?[0] != 0),
+            2 => Int(i32::from_le_bytes(take(data, 4)?.try_into()?)),
+            3 => {
+                let f = f32::from_le_bytes(take(data, 4)?.try_into()?);
+                ensure!(f.is_finite(), "Invalid control value");
+                Float(f)
+            }
+            4 => {
+                let n = u16::from_le_bytes(take(data, 2)?.try_into()?);
+                Text(String::from_utf8_lossy(take(data, n as usize)?).into_owned())
+            }
+            _ => bail!("Unknown SDR++ UI value"),
+        })
+    }
+    fn write(&self, out: &mut Vec<u8>) -> Result<()> {
+        match self {
+            Bool(v) => out.extend([1, *v as u8]),
+            Int(v) => {
+                out.push(2);
+                out.extend(v.to_le_bytes());
+            }
+            Float(v) => {
+                out.push(3);
+                out.extend(v.to_le_bytes());
+            }
+            Text(v) => {
+                out.push(4);
+                out.extend(u16::try_from(v.len())?.to_le_bytes());
+                out.extend(v.as_bytes());
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action(pub String, pub Value);
+impl Action {
+    pub fn encode(self) -> Result<Vec<u8>> {
+        let mut out = vec![1]; // request a fresh menu, including dependent controls
+        Text(self.0).write(&mut out)?;
+        self.1.write(&mut out)?;
+        ensure!(out.len() <= MAX_ACTION, "SDR++ action is too long");
+        Ok(out)
+    }
+    pub fn parse(mut data: &[u8]) -> Result<(bool, Self)> {
+        let sync = take(&mut data, 1)?[0] != 0;
+        let Text(label) = Value::read(&mut data)? else {
+            bail!("Invalid control label")
+        };
+        let v = Value::read(&mut data)?;
+        ensure!(data.is_empty(), "Trailing action data");
+        Ok((sync, Action(label, v)))
+    }
+}
+#[derive(Debug)]
+pub struct Widget {
+    pub code: u8,
+    pub disabled: bool,
+    pub args: Vec<Value>,
+}
+const MAX_ACTION: usize = 65524;
+pub const MAX_CONTROLS: usize = 1024;
+pub fn parse(mut data: &[u8]) -> Result<Vec<Widget>> {
+    ensure!(data.len() <= 1024 * 1024, "Oversize remote menu");
+    let mut widgets = vec![];
+    let mut depth = 0usize;
+    while !data.is_empty() {
+        let header = take(&mut data, 3)?;
+        ensure!(header[0] == 0, "Expected draw step");
+        let code = header[1];
+        let count = match code {
+            2 => {
+                depth += 1;
+                continue;
+            }
+            3 => {
+                depth = depth.checked_sub(1).context("Invalid disabled block")?;
+                continue;
+            }
+            0 | 1 | 0x83 | 0x85 | 0x86 | 0x92 | 0x94 => continue,
+            0x87 | 0x8e | 0x96 | 0x97 => 1,
+            0x84 | 0x8b | 0x90 | 0x91 | 0x95 => 2,
+            0x81 | 0x82 => 3,
+            0x80 | 0x8d => 4,
+            0x8a | 0x8f => 5,
+            0x88 | 0x89 | 0x8c | 0x93 => 6,
+            _ => bail!("Unknown SDR++ draw step {code}"),
+        };
+        let args = (0..count)
+            .map(|_| Value::read(&mut data))
+            .collect::<Result<Vec<_>>>()?;
+        if code == 0x82 || code >= 0x90 {
+            continue;
+        }
+        ensure!(widgets.len() < MAX_CONTROLS, "Too many remote controls");
+        let bias =
+            matches!(args.first(),Some(Text(id)) if id.to_ascii_lowercase().contains("bias"));
+        widgets.push(Widget {
+            code,
+            disabled: depth != 0 || bias,
+            args,
+        });
+    }
+    ensure!(depth == 0, "Unclosed disabled block");
+    Ok(widgets)
+}
+
+#[derive(Default)]
+pub struct Server {
+    pub running: bool,
+    pub swap: bool,
+    pub dc_block: bool,
+}
+const GAIN: &str = "Gain step##gain";
+const AGC: &str = "Tuner AGC";
+const DIRECT: &str = "Direct sampling";
+const DIGITAL: &str = "Digital AGC";
+const OFFSET: &str = "Offset tuning";
+const PPM: &str = "PPM correction";
+const SWAP: &str = "Swap I/Q";
+const DC: &str = "DC removal";
+pub const RATE_LABEL: &str = "Sample rate";
+pub const RATES: [u32; 10] = [
+    1024000, 1200000, 1536000, 1792000, 1920000, 2048000, 2160000, 2400000, 2560000, 2880000,
+];
+pub fn selectable_rate(kind: Input) -> bool {
+    matches!(kind, Input::Rtl | Input::RtlTcp | Input::Demo)
+}
+impl Server {
+    pub fn menu(&self, c: &SourceConfig, rate: u32) -> Result<Vec<u8>> {
+        let mut buf = vec![];
+        let mut step = |code: u8, args: &[Value]| -> Result<()> {
+            buf.extend([0, code, 1]);
+            for v in args {
+                v.write(&mut buf)?;
+            }
+            Ok(())
+        };
+        step(0x8e, &[Text(format!("sdr-rs · {:?} · {rate} S/s", c.kind))])?;
+        step(0x8b, &[Text(SWAP.into()), Bool(self.swap)])?;
+        step(0x8b, &[Text(DC.into()), Bool(self.dc_block)])?;
+        if !self.running && selectable_rate(c.kind) {
+            let mut options = RATES
+                .iter()
+                .map(|r| format!("{r} S/s\0"))
+                .collect::<String>();
+            let index = RATES.iter().position(|&r| r == rate).unwrap_or_else(|| {
+                options.push_str(&format!("{rate} S/s\0"));
+                RATES.len()
+            });
+            step(
+                0x80,
+                &[
+                    Text(RATE_LABEL.into()),
+                    Int(index as i32),
+                    Text(options),
+                    Int(-1),
+                ],
+            )?;
+        }
+        if matches!(c.kind, Input::Rtl | Input::RtlTcp) {
+            step(0x8b, &[Text(AGC.into()), Bool(c.gain.is_none())])?;
+            if let Some(db) = c.gain {
+                let i = gain_index(db);
+                step(
+                    0x88,
+                    &[
+                        Text(GAIN.into()),
+                        Int(i as i32),
+                        Int(0),
+                        Int(GAIN_STEPS.len() as i32 - 1),
+                        Int(1),
+                        Int(0),
+                    ],
+                )?;
+                step(0x8e, &[Text(format!("{db:.1} dB"))])?;
+            }
+            step(
+                0x8a,
+                &[Text(PPM.into()), Int(c.ppm), Int(1), Int(10), Int(0)],
+            )?;
+            step(
+                0x80,
+                &[
+                    Text(DIRECT.into()),
+                    Int(c.direct as i32),
+                    Text("Off\0I\0Q\0".into()),
+                    Int(-1),
+                ],
+            )?;
+            step(0x8b, &[Text(OFFSET.into()), Bool(c.offset_tuning)])?;
+            step(0x8b, &[Text(DIGITAL.into()), Bool(c.digital_agc)])?;
+        }
+        Ok(buf)
+    }
+    /// Returns true only when the requested hardware configuration changed.
+    pub fn apply(&mut self, c: &mut SourceConfig, Action(id, value): Action) -> Result<bool> {
+        match (id.as_str(), value) {
+            (SWAP, Bool(b)) => {
+                self.swap = b;
+                return Ok(false);
+            }
+            (DC, Bool(b)) => {
+                self.dc_block = b;
+                return Ok(false);
+            }
+            (RATE_LABEL, Int(i)) if !self.running && selectable_rate(c.kind) => {
+                c.rate = *RATES
+                    .get(usize::try_from(i)?)
+                    .context("Invalid sample rate selection")?;
+                return Ok(false);
+            }
+            _ if !matches!(c.kind, Input::Rtl | Input::RtlTcp) => bail!("No RTL controls"),
+            (AGC, Bool(auto)) => c.gain = (!auto).then_some(21.),
+            (GAIN, Int(index)) if c.gain.is_some() => {
+                c.gain = Some(
+                    *GAIN_STEPS
+                        .get(usize::try_from(index)?)
+                        .context("Invalid gain step")? as f32
+                        / 10.,
+                )
+            }
+            (PPM, Int(ppm @ -488..=488)) => c.ppm = ppm,
+            (DIRECT, Int(n @ 0..=2)) => c.direct = [Direct::Off, Direct::I, Direct::Q][n as usize],
+            (DIGITAL, Bool(v)) => c.digital_agc = v,
+            (OFFSET, Bool(v)) => c.offset_tuning = v,
+            _ => bail!("Invalid remote action"),
+        }
+        Ok(true)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn action_roundtrip_and_gain_limits() -> Result<()> {
+        let mut s = Server::default();
+        let mut cfg = SourceConfig {
+            kind: Input::Rtl,
+            ..Default::default()
+        };
+        let a = Action(AGC.into(), Bool(false));
+        let bytes = a.clone().encode()?;
+        for i in 0..bytes.len() {
+            assert!(Action::parse(&bytes[..i]).is_err());
+        }
+        assert_eq!(Action::parse(&bytes)?, (true, a.clone()));
+        assert!(s.apply(&mut cfg, a)?);
+        assert!(s.apply(&mut cfg, Action(GAIN.into(), Int(31))).is_err());
+        assert!(s.apply(&mut cfg, Action(GAIN.into(), Int(30)))?);
+        assert_eq!(cfg.gain, Some(52.5));
+        assert!(
+            s.apply(&mut cfg, Action("Bias T".into(), Bool(true)))
+                .is_err()
+        );
+        let menu = s.menu(&cfg, 1024000)?;
+        assert!(parse(&menu)?.iter().any(|w| w.code == 0x88));
+        assert!(parse(&menu[..menu.len() - 1]).is_err());
+        assert!(parse(&[0, 0x8e, 0, 4, 5, 0, 1]).is_err());
+        Ok(())
+    }
+}

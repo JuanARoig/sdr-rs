@@ -67,12 +67,12 @@ theorem mutePolicy (muted below enabled : Bool) (gain : Int)
 
 /- CLI config override, GUI first launch. Bool flags represent presence
    of a persistent config and of each configured external endpoint. -/
-def autoStart (demo udpAudioEmpty udpIqEmpty rigEmpty config audio : Bool) :=
-  demo && udpAudioEmpty && udpIqEmpty && rigEmpty && (!config || !audio)
+def autoStart (demo udpAudioEmpty udpIqEmpty tcpAudioEmpty tcpIqEmpty rigEmpty config audio : Bool) :=
+  demo && udpAudioEmpty && udpIqEmpty && tcpAudioEmpty && tcpIqEmpty && rigEmpty && (!config || !audio)
 
-theorem noExternalAutostart (d a i r c sound : Bool)
-    (h : autoStart d a i r c sound = true) :
-    d = true ∧ a = true ∧ i = true ∧ r = true ∧ (c = true → sound = false) := by
+theorem noExternalAutostart (d a i ta ti r c sound : Bool)
+    (h : autoStart d a i ta ti r c sound = true) :
+    d = true ∧ a = true ∧ i = true ∧ ta = true ∧ ti = true ∧ r = true ∧ (c = true → sound = false) := by
   simp [autoStart] at h
   grind
 

@@ -1,5 +1,18 @@
 //! SDR++ server protocol. See upstream core/src/server_protocol.h and dsp/compression.
-//! The source is selected at the server. Remote GUI draw lists are left empty.
+//! The server operator selects the input. SmGui carries source controls.
+use crate::remote;
+use serde::{Deserialize, Serialize};
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize, clap::ValueEnum)]
+#[repr(u8)]
+pub enum Pcm {
+    I8,
+    #[default]
+    I16,
+    F32,
+}
+const MAX_PACKET: usize = 16_777_216;
+const COMPRESSED: u32 = 3;
+const UI_ACTION: u32 = 1;
 use crate::source::{Format, Source, SourceConfig, validate_rate};
 use anyhow::{Result, bail, ensure};
 use rustfft::num_complex::Complex32 as C;
@@ -67,32 +80,62 @@ pub struct Client {
     pos: usize,
     fmt: Format,
     scale: f32,
+    menu: Option<Vec<remote::Widget>>,
+    setup: bool,
+    decompressor: zstd::bulk::Decompressor<'static>,
 }
 impl Client {
-    pub fn open(mut socket: TcpStream, hz: u64) -> Result<Self> {
+    pub fn open(mut socket: TcpStream, cfg: &SourceConfig) -> Result<Self> {
         let mut buf = vec![];
         ensure!(
             receive(&mut socket, &mut buf, 256)? == CMD,
             "Invalid server greeting"
         );
         let rate = parse_rate(&buf)?;
-        command(&mut socket, CMD, COMPRESSION, &[0])?;
-        command(&mut socket, CMD, TYPE, &[1])?;
-        command(&mut socket, CMD, TUNE, &(hz as f64).to_le_bytes())?;
-        command(&mut socket, CMD, START, &[])?;
+        command(&mut socket, CMD, COMPRESSION, &[cfg.compression as u8])?;
+        command(&mut socket, CMD, TYPE, &[cfg.remote_format as u8])?;
         buf.clear();
-        Ok(Self {
+        let mut decompressor = zstd::bulk::Decompressor::new()?;
+        decompressor.window_log_max(24)?;
+        let mut client = Self {
             socket,
             rate,
             buf,
             pos: 0,
             fmt: Format::Cs16,
             scale: 1.,
-        })
+            menu: None,
+            setup: cfg.remote_setup,
+            decompressor,
+        };
+        if cfg.remote_setup {
+            command(&mut client.socket, CMD, GET_UI, &[])?;
+            client.read_menu()?;
+        } else {
+            client.begin(cfg.center)?;
+        }
+        Ok(client)
+    }
+    fn read_menu(&mut self) -> Result<()> {
+        for _ in 0..32 {
+            let kind = receive(&mut self.socket, &mut self.buf, MAX_PACKET)?;
+            ensure!(self.buf.len() >= 4, "Missing SDR++ UI reply");
+            match (kind, number(&self.buf)) {
+                (CMD, RATE) => self.rate = parse_rate(&self.buf)?,
+                (ACK, GET_UI | UI_ACTION) => {
+                    self.menu = Some(remote::parse(&self.buf[4..])?);
+                    self.buf.clear();
+                    return Ok(());
+                }
+                _ => bail!("Server refused setup"),
+            }
+        }
+        bail!("No SDR++ menu received")
     }
     fn next_block(&mut self) -> Result<()> {
         loop {
-            match receive(&mut self.socket, &mut self.buf, 16 * 1024 * 1024)? {
+            let kind = receive(&mut self.socket, &mut self.buf, MAX_PACKET)?;
+            match kind {
                 CMD if self.buf.len() >= 4 => match number(&self.buf) {
                     RATE => ensure!(
                         parse_rate(&self.buf)? == self.rate,
@@ -101,8 +144,15 @@ impl Client {
                     DISCONNECT => bail!("SDR++ server busy"),
                     _ => {}
                 },
-                ACK => {}
-                IQ => {
+                ACK => {
+                    if self.buf.len() >= 4 && matches!(number(&self.buf), GET_UI | UI_ACTION) {
+                        self.menu = Some(remote::parse(&self.buf[4..])?);
+                    }
+                }
+                IQ | COMPRESSED => {
+                    if kind == COMPRESSED {
+                        self.buf = self.decompressor.decompress(&self.buf, MAX_PACKET)?;
+                    }
                     let b = &self.buf;
                     ensure!(b.len() > 8, "Empty baseband packet");
                     self.fmt = match u16::from_le_bytes([b[2], b[3]]) {
@@ -129,6 +179,22 @@ impl Client {
     }
 }
 impl Source for Client {
+    fn begin(&mut self, hz: u64) -> Result<()> {
+        self.setup = false;
+        self.tune(hz)?;
+        command(&mut self.socket, CMD, START, &[])?;
+        command(&mut self.socket, CMD, GET_UI, &[])
+    }
+    fn menu(&mut self) -> Option<Vec<remote::Widget>> {
+        self.menu.take()
+    }
+    fn action(&mut self, action: remote::Action) -> Result<()> {
+        command(&mut self.socket, CMD, UI_ACTION, &action.encode()?)?;
+        if self.setup {
+            self.read_menu()?;
+        }
+        Ok(())
+    }
     fn rate(&self) -> u32 {
         self.rate
     }
@@ -186,8 +252,12 @@ pub fn serve(addr: &str, cfg: &SourceConfig) -> Result<()> {
 }
 
 fn session(mut socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
-    let mut src = cfg.open()?;
-    let rate = src.rate();
+    // A receiver with a selectable rate is opened only after setup. Avoid
+    // filling its USB queue with old samples while a client browses controls.
+    let deferred = remote::selectable_rate(cfg.kind);
+    let mut src = if deferred { None } else { Some(cfg.open()?) };
+    let mut rate = src.as_ref().map_or(cfg.rate, |s| s.rate());
+    validate_rate(rate)?;
     socket.set_write_timeout(Some(Duration::from_secs(3)))?;
     command(&mut socket, CMD, RATE, &(rate as f64).to_le_bytes())?;
     let mut reader = socket.try_clone()?;
@@ -204,13 +274,17 @@ fn session(mut socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
         }
     });
     let result = (|| -> Result<()> {
-        let mut running = false;
+        let mut cfg = cfg.clone();
+        let mut menu = remote::Server::default();
+        let mut dc = C::ZERO;
+        let mut compression = false;
+        let mut compressor = zstd::bulk::Compressor::new(1)?;
         let mut kind = 1;
         let mut iq = vec![C::ZERO; (rate as usize / 100).min(32768)];
         let mut bytes = vec![];
         let mut deadline = Instant::now();
         loop {
-            let message = if running {
+            let message = if menu.running {
                 match rx.try_recv() {
                     Ok(msg) => Some(msg),
                     Err(mpsc::TryRecvError::Empty) => None,
@@ -221,30 +295,89 @@ fn session(mut socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
             };
             if let Some(data) = message {
                 match number(&data) {
-                    GET_UI => command(&mut socket, ACK, GET_UI, &[])?,
+                    GET_UI => command(&mut socket, ACK, GET_UI, &menu.menu(&cfg, rate)?)?,
+                    UI_ACTION => {
+                        let Ok((sync, change)) = remote::Action::parse(&data[4..]) else {
+                            packet(&mut socket, 6, &[3])?;
+                            continue;
+                        };
+                        match menu.apply(&mut cfg, change) {
+                            Ok(true) => {
+                                if let Some(source) = src.as_mut() {
+                                    source.configure_rtl(&cfg)?;
+                                }
+                            }
+                            Ok(false) => {
+                                dc = C::ZERO;
+                                if deferred && cfg.rate != rate {
+                                    validate_rate(cfg.rate)?;
+                                    rate = cfg.rate;
+                                    iq.resize((rate as usize / 100).min(32768), C::ZERO);
+                                    command(&mut socket, CMD, RATE, &(rate as f64).to_le_bytes())?;
+                                }
+                            }
+                            Err(_) => {
+                                packet(&mut socket, 6, &[3])?;
+                                continue;
+                            }
+                        }
+                        if sync {
+                            command(&mut socket, ACK, UI_ACTION, &menu.menu(&cfg, rate)?)?;
+                        }
+                    }
+                    5 => command(&mut socket, CMD, RATE, &(rate as f64).to_le_bytes())?,
                     START => {
-                        running = true;
+                        if src.is_none() {
+                            src = Some(cfg.open()?);
+                        }
+                        menu.running = true;
                         deadline = Instant::now();
                     }
-                    STOP => running = false,
+                    STOP => {
+                        menu.running = false;
+                        if deferred {
+                            src = None;
+                            dc = C::ZERO;
+                        }
+                    }
                     TUNE if data.len() == 12 => {
                         let hz = f64::from_le_bytes(data[4..].try_into()?) as u64;
                         if crate::engine::tunable(cfg.kind) {
-                            src.tune(hz)?;
+                            if let Some(source) = src.as_mut() {
+                                source.tune(hz)?;
+                            }
+                            cfg.center = hz;
+                            dc = C::ZERO;
                         }
                         command(&mut socket, ACK, TUNE, &[])?;
                     }
                     TYPE if data.len() == 5 && data[4] <= 2 => kind = data[4],
-                    COMPRESSION => {} // Uncompressed packets are legal regardless of the client preference.
+                    COMPRESSION if data.len() == 5 && data[4] <= 1 => compression = data[4] != 0,
                     _ => packet(&mut socket, 6, &[2])?,
                 }
             } else {
-                let n = src.read(&mut iq)?;
+                let n = src
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("Missing active input"))?
+                    .read(&mut iq)?;
                 if n == 0 {
                     return Ok(());
                 }
+                for x in &mut iq[..n] {
+                    if menu.swap {
+                        std::mem::swap(&mut x.re, &mut x.im);
+                    }
+                    if menu.dc_block {
+                        dc += (*x - dc) * (125. / rate as f32);
+                        *x -= dc;
+                    }
+                }
                 encode(&iq[..n], kind, &mut bytes);
-                packet(&mut socket, IQ, &bytes)?;
+                if compression {
+                    packet(&mut socket, COMPRESSED, &compressor.compress(&bytes)?)?;
+                } else {
+                    packet(&mut socket, IQ, &bytes)?;
+                }
                 if cfg.paced() {
                     deadline += Duration::from_secs_f64(n as f64 / rate as f64);
                     thread::sleep(deadline.saturating_duration_since(Instant::now()));
@@ -268,7 +401,7 @@ mod tests {
         let worker = thread::spawn(move || {
             let _ = session(listener.accept().unwrap().0, &SourceConfig::default());
         });
-        let mut client = Client::open(TcpStream::connect(addr)?, 100000000)?;
+        let mut client = Client::open(TcpStream::connect(addr)?, &SourceConfig::default())?;
         assert_eq!(client.rate(), 1024000);
         let mut expected = vec![C::ZERO; 11000];
         SourceConfig::default().open()?.read(&mut expected)?;
@@ -284,6 +417,71 @@ mod tests {
         );
         drop(client);
         worker.join().unwrap();
+        Ok(())
+    }
+    #[test]
+    fn compressed_formats_and_menu_actions() -> Result<()> {
+        for pcm in [Pcm::I8, Pcm::I16, Pcm::F32] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let worker = thread::spawn(move || {
+                let _ = session(listener.accept().unwrap().0, &SourceConfig::default());
+            });
+            let cfg = SourceConfig {
+                remote_setup: true,
+                remote_format: pcm,
+                compression: true,
+                ..Default::default()
+            };
+            let mut c = Client::open(crate::source::connect(&addr.to_string())?, &cfg)?;
+            let menu = c.menu().unwrap();
+            assert_eq!(menu.len(), 4);
+            c.action(remote::Action(
+                remote::RATE_LABEL.into(),
+                remote::Value::Int(5),
+            ))?;
+            assert_eq!(c.rate(), 2048000);
+            c.action(remote::Action(
+                remote::RATE_LABEL.into(),
+                remote::Value::Int(0),
+            ))?;
+            assert_eq!(c.rate(), 1024000);
+            c.action(remote::Action("Swap I/Q".into(), remote::Value::Bool(true)))?;
+            assert_eq!(c.menu().unwrap()[1].args[1], remote::Value::Bool(true));
+            c.begin(cfg.center)?;
+            let mut got = vec![C::ZERO; 10000];
+            let n = c.read(&mut got)?;
+            assert!(n > 0);
+            let mut expected = vec![C::ZERO; n];
+            SourceConfig::default().open()?.read(&mut expected)?;
+            let tol = match pcm {
+                Pcm::I8 => 0.02,
+                Pcm::I16 => 0.0001,
+                Pcm::F32 => 1e-7,
+            };
+            assert!(
+                got.iter()
+                    .zip(expected)
+                    .all(|(x, y)| (*x - C::new(y.im, y.re)).norm() < tol)
+            );
+            assert_eq!(c.fmt.width(), [2, 4, 8][pcm as usize]);
+            c.action(remote::Action(
+                "DC removal".into(),
+                remote::Value::Bool(true),
+            ))?;
+            for _ in 0..100 {
+                c.read(&mut got)?;
+                if c.menu
+                    .as_ref()
+                    .is_some_and(|m| m[2].args[1] == remote::Value::Bool(true))
+                {
+                    break;
+                }
+            }
+            assert_eq!(c.menu().unwrap()[2].args[1], remote::Value::Bool(true));
+            drop(c);
+            worker.join().unwrap();
+        }
         Ok(())
     }
     #[test]

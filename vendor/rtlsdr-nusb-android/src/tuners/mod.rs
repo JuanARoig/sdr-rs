@@ -268,8 +268,11 @@ pub(crate) fn v4_input(hz: u64) -> u8 {
     }
 }
 fn gain_steps(db: f32) -> (u8, u8) {
-    let full = (db / 3.5).floor().clamp(0.0, 15.0) as u8;
-    let half = u8::from(full < 15 && db - 3.5 * f32::from(full) >= 2.3);
+    // Resolve nominal decimal boundaries such as 5.8 - 3.5 without
+    // subtracting two inexact floating-point values.
+    let tenths = (db * 10.).round() as u16;
+    let full = (tenths / 35).min(15) as u8;
+    let half = u8::from(full < 15 && tenths % 35 >= 23);
     (full + half, full)
 }
 #[derive(Debug)]
@@ -465,6 +468,12 @@ mod tests {
     #[test]
     fn gain_and_v4_band_edges() {
         assert_eq!(gain_steps(0.0), (0, 0));
+        for i in 0..15u8 {
+            assert_eq!(
+                gain_steps((35 * u16::from(i) + 23) as f32 / 10.),
+                (i + 1, i)
+            );
+        }
         assert_eq!(gain_steps(2.3), (1, 0));
         assert_eq!(gain_steps(3.5), (1, 1));
         assert_eq!(gain_steps(52.5), (15, 15));
