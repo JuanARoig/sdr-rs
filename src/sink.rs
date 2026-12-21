@@ -111,9 +111,6 @@ fn wav(path: &Path, rate: u32, encoding: Encoding, channels: u16) -> Result<Wav>
         .with_context(|| format!("Cannot create {} (choose a new filename)", path.display()))?;
     Ok(WavWriter::new(BufWriter::new(file), spec)?)
 }
-fn pcm(x: f32) -> i16 {
-    (x.clamp(-1., 1.) as f64 * 32767.).round() as i16
-}
 fn capacity(w: &Wav, count: usize) -> Result<()> {
     let spec = w.spec();
     let bytes = (w.len() as u64 + u64::from(spec.channels) * count as u64)
@@ -290,31 +287,56 @@ impl UdpSink {
         socket.connect(dest)?;
         Ok(Some(Self { socket }))
     }
-    pub fn audio(&self, audio: &[Frame]) -> Result<()> {
-        let mut buf = [0; 1280];
-        for chunk in audio.chunks(320) {
-            for (out, &x) in buf
-                .as_chunks_mut::<2>()
-                .0
-                .iter_mut()
-                .zip(chunk.iter().flatten())
-            {
-                out.copy_from_slice(&pcm(x).to_le_bytes());
+    pub fn send(
+        &self,
+        frames: impl Iterator<Item = Frame>,
+        sample: crate::stream::Sample,
+        mono: bool,
+        packet: usize,
+    ) -> Result<()> {
+        use crate::stream::Sample;
+        let width = match sample {
+            Sample::I8 => 1,
+            Sample::I16 => 2,
+            _ => 4,
+        } * if mono { 1 } else { 2 };
+        ensure!(
+            (width..=65507).contains(&packet),
+            "Invalid UDP payload size"
+        );
+        let mut bytes = Vec::with_capacity(packet);
+        for [l, r] in frames {
+            if bytes.len() + width > packet {
+                self.socket.send(&bytes)?;
+                bytes.clear();
             }
-            self.socket.send(&buf[..chunk.len() * 4])?;
+            if mono {
+                sample.encode((l + r) * 0.5, &mut bytes);
+            } else {
+                sample.encode(l, &mut bytes);
+                sample.encode(r, &mut bytes);
+            }
+        }
+        if !bytes.is_empty() {
+            self.socket.send(&bytes)?;
         }
         Ok(())
     }
+    pub fn audio(&self, audio: &[Frame]) -> Result<()> {
+        self.send(
+            audio.iter().copied(),
+            crate::stream::Sample::I16,
+            false,
+            1280,
+        )
+    }
     pub fn iq(&self, iq: &[C]) -> Result<()> {
-        let mut buf = [0; 1280];
-        for chunk in iq.chunks(160) {
-            for (out, x) in buf.as_chunks_mut::<8>().0.iter_mut().zip(chunk) {
-                out[..4].copy_from_slice(&x.re.to_le_bytes());
-                out[4..].copy_from_slice(&x.im.to_le_bytes());
-            }
-            self.socket.send(&buf[..chunk.len() * 8])?;
-        }
-        Ok(())
+        self.send(
+            iq.iter().map(|x| [x.re, x.im]),
+            crate::stream::Sample::F32,
+            false,
+            1280,
+        )
     }
 }
 #[cfg(test)]

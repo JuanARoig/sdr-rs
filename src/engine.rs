@@ -87,6 +87,14 @@ impl Settings {
         );
         let x = &self.extra;
         ensure!(
+            x.recorders.len() <= 16 && x.decoders.len() <= 16,
+            "Up to 16 extra instances of each type"
+        );
+        ensure!(
+            (8..=65507).contains(&x.udp_packet),
+            "UDP packet must be 8 to 65507 bytes"
+        );
+        ensure!(
             x.decimate.is_power_of_two() && x.decimate <= 64,
             "Invalid decimation"
         );
@@ -101,26 +109,38 @@ impl Settings {
             x.rig_if == 0 || (!x.rig_client.is_empty() && x.converter == 0),
             "Fixed IF needs a rig client and no converter"
         );
-        for v in &self.tuning.vfos {
+        for channel in &self.tuning.vfos {
             ensure!(
-                v.snap_hz <= 1_000_000
-                    && v.high_pass <= 20000
-                    && v.low_pass <= 22000
-                    && (v.low_pass == 0 || v.high_pass < v.low_pass),
-                "Invalid step or audio passband"
+                channel.modes.len() <= crate::dsp::Mode::ALL.len(),
+                "Invalid mode table"
             );
-            ensure!(
-                v.ctcss
-                    .is_none_or(|t| t == 0 || crate::filters::TONES.contains(&t)),
-                "Unsupported CTCSS tone"
-            );
-            ensure!(
-                (0.1..=500.).contains(&v.attack_ms)
-                    && (1.0..=5000.).contains(&v.decay_ms)
-                    && v.fm_nr <= 100
-                    && v.blanker_db <= 60,
-                "Invalid noise controls"
-            );
+            for v in std::iter::once(crate::dsp::ModeSettings::capture(channel))
+                .chain(channel.modes.values().cloned())
+            {
+                ensure!(
+                    (100..=350000).contains(&v.bandwidth),
+                    "Invalid receiver bandwidth"
+                );
+                ensure!(
+                    v.snap_hz <= 1_000_000
+                        && v.high_pass <= 20000
+                        && v.low_pass <= 22000
+                        && (v.low_pass == 0 || v.high_pass < v.low_pass),
+                    "Invalid step or audio passband"
+                );
+                ensure!(
+                    v.ctcss
+                        .is_none_or(|t| t == 0 || crate::filters::TONES.contains(&t)),
+                    "Unsupported CTCSS tone"
+                );
+                ensure!(
+                    (0.1..=500.).contains(&v.attack_ms)
+                        && (1.0..=5000.).contains(&v.decay_ms)
+                        && v.fm_nr <= 100
+                        && v.blanker_db <= 60,
+                    "Invalid noise controls"
+                );
+            }
         }
         Ok(())
     }
@@ -257,6 +277,14 @@ fn run(
             .context("RTL-SDR requires Android USB permission")?;
         crate::source::validate_rate(settings.source.rate)?;
         crate::source::rtl::open(&settings.source, fd)?
+    } else if settings.source.kind == Input::Native
+        && crate::native::family(&settings.source.address).is_some()
+    {
+        crate::source::validate_rate(settings.source.rate)?;
+        crate::native::usb(
+            &settings.source,
+            opts.usb.context("USB permission required")?,
+        )?
     } else {
         settings.source.open()?
     };
@@ -286,9 +314,37 @@ fn run(
     let mut src = crate::frontend::Front::new(src, x.decimate, x.converter)?;
     let rate = src.rate();
     let mut filters = crate::plugins::Chain::open(&x.plugins, rate)?;
-    let mut decoder = crate::decoder::Decoder::new(x, rate, &tuning)?;
+    let mut decoders = Vec::new();
+    for (id, options) in std::iter::once((0, x.clone())).chain(
+        x.decoders
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.enabled)
+            .map(|(i, p)| (i + 1, p.options())),
+    ) {
+        if let Some(d) = crate::decoder::Decoder::new(&options, rate, &tuning)? {
+            decoders.push((id, d));
+        }
+    }
+    let mut recorders = vec![];
+    for job in x.recorders.iter().filter(|p| p.enabled) {
+        ensure!(
+            job.options.vfo.is_none_or(|i| i < tuning.vfos.len()),
+            "Missing recorder channel"
+        );
+        let mut writer = Recorders::default();
+        let paths = Paths {
+            audio: (!job.audio.is_empty()).then(|| job.audio.clone().into()),
+            iq: (!job.iq.is_empty()).then(|| job.iq.clone().into()),
+        };
+        ensure!(paths != Paths::default(), "Specify a recorder output file");
+        writer.configure(paths, rate, job.options)?;
+        recorders.push(writer);
+    }
     let mut iq_tap: Option<crate::dsp::Tap> = None;
     let mut exported = Vec::new();
+    let mut companion =
+        crate::native::host::Companion::open(&x.sdrpp_plugins, rate, tuning.center)?;
     let mut presence = crate::presence::Presence::new(&x.discord_id)?;
     let mut client = crate::rig::Follower::new(&x.rig_client)?;
     let mut paused = false;
@@ -306,7 +362,11 @@ fn run(
     let udp_iq = UdpSink::open(&settings.udp_iq)?;
     let mut tcp_audio = crate::stream::Sink::open(&settings.tcp_audio)?;
     let mut tcp_iq = crate::stream::Sink::open(&settings.tcp_iq)?;
+    let mut net_rate = crate::dsp::AudioRate::new(x.network_rate)?;
     let mut rig = Rig::bind(&settings.rigctl)?;
+    if let Some(r) = &mut rig {
+        r.permissions(x);
+    }
     #[cfg(feature = "audio")]
     let mut port: Option<crate::native::playback::Port> = None;
     #[cfg(feature = "audio")]
@@ -467,7 +527,10 @@ fn run(
         }
         if changed {
             ensure!(
-                decoder.as_ref().is_none_or(|d| d.index < tuning.vfos.len()),
+                decoders.iter().all(|(_, d)| d.index < tuning.vfos.len())
+                    && recorders
+                        .iter()
+                        .all(|r| r.selected().is_none_or(|i| i < tuning.vfos.len())),
                 "Decoder channel removed"
             );
             if let Some(p) = &mut presence {
@@ -495,7 +558,10 @@ fn run(
                 });
                 if settings.audio && x.portaudio {
                     if port.is_none() {
-                        port = Some(crate::native::playback::Port::open()?);
+                        port = Some(crate::native::playback::Port::open(
+                            x.portaudio_device,
+                            x.portaudio_rate,
+                        )?);
                     }
                 } else {
                     port = None;
@@ -596,11 +662,23 @@ fn run(
                 scratch.len() == due,
                 "Channel audio clock lost synchronization"
             );
-            if let Some(d) = &mut decoder
-                && i == d.index
-                && let Some(update) = d.process(iq, &tuning.vfos[i], tuning.center, &mut scratch)?
-            {
-                let _ = events.send(Event::Decoded(update));
+            for (id, d) in &mut decoders {
+                if i == d.index
+                    && let Some(mut update) =
+                        d.process(iq, &tuning.vfos[i], tuning.center, &mut scratch)?
+                {
+                    update.instance = *id;
+                    if *id != 0 {
+                        update.message =
+                            format!("Decoder {id} · VFO {} · {}", i + 1, update.message);
+                    }
+                    let _ = events.send(Event::Decoded(update));
+                }
+            }
+            for r in &mut recorders {
+                if r.selected() == Some(i) {
+                    r.write(iq, &scratch)?;
+                }
             }
             if record_vfo == Some(i) {
                 selected.clone_from(&scratch);
@@ -640,6 +718,11 @@ fn run(
                 scan.search(&search_fft.bins(), &tuning, rate);
             }
         }
+        for r in &mut recorders {
+            if r.selected().is_none() {
+                r.write(iq, &mix)?;
+            }
+        }
         recorder.write(
             iq,
             if record_vfo.is_some() {
@@ -648,7 +731,12 @@ fn run(
                 &mix
             },
         )?;
-        if tcp_audio.as_mut().is_some_and(|s| s.audio(&mix)) {
+        let network_audio = if tcp_audio.is_some() || udp_audio.is_some() {
+            net_rate.convert(&mix)
+        } else {
+            &mix
+        };
+        if !network_audio.is_empty() && tcp_audio.as_mut().is_some_and(|s| s.audio(network_audio)) {
             events.send(Event::Warning(
                 "TCP audio queue full, dropping blocks".into(),
             ))?;
@@ -659,17 +747,32 @@ fn run(
         } else {
             iq
         };
+        if let Some(host) = &mut companion
+            && host.push(iq)?
+        {
+            events.send(Event::Warning("SDR++ plugin queue full".into()))?;
+        }
         if tcp_iq.as_mut().is_some_and(|s| s.iq(wire_iq)) {
             events.send(Event::Warning("TCP I/Q queue full, dropping blocks".into()))?;
         }
         if let Some(sink) = &udp_audio {
-            sink.audio(&mix)?;
+            sink.send(
+                network_audio.iter().copied(),
+                x.udp_audio_format,
+                x.udp_mono,
+                x.udp_packet,
+            )?;
         }
         if let Some(sink) = &udp_iq {
-            sink.iq(wire_iq)?;
+            sink.send(
+                wire_iq.iter().map(|z| [z.re, z.im]),
+                x.udp_iq_format,
+                false,
+                x.udp_packet,
+            )?;
         }
         #[cfg(feature = "audio")]
-        if let Some(p) = &port {
+        if let Some(p) = &mut port {
             for x in port_frames.iter_mut().flatten() {
                 *x = x.clamp(-1., 1.);
             }
@@ -702,6 +805,9 @@ fn run(
             deadline += Duration::from_secs_f64(n as f64 / rate as f64);
             thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
+    }
+    for r in &mut recorders {
+        r.set(Paths::default(), rate)?;
     }
     recorder.set(Paths::default(), rate)?;
     #[cfg(feature = "audio")]

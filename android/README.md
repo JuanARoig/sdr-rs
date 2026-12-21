@@ -1,6 +1,6 @@
 # Android
 
-Build on Linux or macOS with a current stable Rust toolchain, JDK 17+, Bash, zip, and the Android SDK command-line tools. Set `ANDROID_HOME` to the SDK root. The script defaults to NDK r28c and accepts `ANDROID_NDK_HOME` as an override.
+Build on Linux or macOS with a current stable Rust toolchain, JDK 17+, Git, Bash, zip, and the Android SDK command-line tools. Set `ANDROID_HOME` to the SDK root. The script defaults to NDK r28c and accepts `ANDROID_NDK_HOME` as an override.
 
 From the repository root run
 
@@ -11,13 +11,21 @@ bash android/build.sh arm64-v8a armeabi-v7a x86_64 x86
 adb install -r target/apk/sdr-rs-debug.apk
 ```
 
+The first build fetches pinned libusb, Airspy, Airspy HF+, HackRF and HydraSDR sources from GitHub. Use `bash android/drivers.sh --fetch` to populate the cache in advance. Set `SDR_RS_USB_SOURCES` to use another cache directory. [Source revisions](drivers.sh) and [license notices](USB-NOTICES.txt) accompany the build. The APK includes the notices under `assets/`.
+
 Omit the ABI arguments to build only for ARM64. The script compiles the Java USB bridge with javac and D8, packages the DEX and requested Rust native libraries, aligns the APK, then creates a local debug key under `target/apk` and signs and verifies the APK. The key is excluded from Git. Different CI runs use different debug keys.
 
 Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views on narrow screens. Use the demo, an SDR++ server, rtl_tcp, raw TCP/UDP, or an accessible file path. Use the app's external files directory for recordings and input files. Microphone input and the system document picker are unavailable. No background service is provided.
 
+## Direct USB in v0.6.0
+
+Select **Native SDR drivers** for HackRF, Airspy, Airspy HF+ or HydraSDR. Select a device and a supported sample rate, then press **Start** and allow access. Legacy HydraSDR devices may also appear in the Airspy list. Select the driver that matches the hardware. Use **RTL-SDR · USB** for a Nooelec NESDR SMArt v5.
+
+The four new drivers passed software checks and still need hardware tests. We tested [RTL-SDR on a Pixel 6 Pro](#pixel-6-pro-with-android-16) with v0.6.0.
+
 ## Upgrading
 
-The public v0.5.0 APK uses the same debug signing certificate as v0.3.0 and v0.4.0. Installing the v0.5.0 test build over v0.4.0 on the Pixel 6 Pro preserved the receiver settings. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+The public APKs from v0.3.0 through v0.6.0 use the same debug signing certificate. Updating the Pixel 6 Pro from v0.5.0 to v0.6.0 preserved the receiver settings. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
 
 ## Direct USB reception
 
@@ -51,6 +59,10 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 **v0.4.0, Android 15 ARM64 emulator.** The APK received live 99.9 MHz WFM over a private, Zstandard-compressed SDR++ connection to sdr-rs on macOS. The Mac owned the Nooelec USB receiver. Android showed 1.024 MS/s, PI `6FF2`, service `KISS99.9`, call sign `WKIS` and PTY 10 (Country). A second check used recorded I/Q over the same protocol. Both sessions ran with playback off.
 
 ### Pixel 6 Pro with Android 16
+
+**v0.6.0** received 99.9 FM from a Nooelec NESDR SMArt v5 connected through a USB-C adapter. The listener confirmed clear, smooth audio from the built-in speaker before muting playback. We used automatic gain at 1.024 MS/s, a 99.655 MHz center frequency and a +245 kHz offset. The stereo WFM channel used 180 kHz bandwidth and 75 µs de-emphasis.
+
+Over 125.44 seconds, including time on mute, the app delivered 6,021,164 stereo frames at 48 kHz with none missing or dropped. Android reported zero speaker-track underruns. These counters measure audio delivery. We didn’t measure RF sample loss.
 
 **v0.5.0** received 99.9 FM from a Nooelec NESDR SMArt v5 connected through a USB-C adapter. The listener confirmed clear audio from the built-in speaker. RDS showed PI `6FF2` (WKIS). Station text was intermittent.
 

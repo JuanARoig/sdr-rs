@@ -63,9 +63,44 @@ pub enum Direct {
     Q = 2,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, clap::Args)]
+#[serde(default)]
+pub struct Hardware {
+    /// Receiver address including port (Hermes, RFspace, Spectran).
+    #[arg(long, default_value = "")]
+    pub endpoint: String,
+    #[arg(long, default_value = "")]
+    pub serial: String,
+    #[arg(long, default_value_t = 0)]
+    pub channel: u8,
+    #[arg(long)]
+    pub lna: Option<u8>,
+    #[arg(long)]
+    pub mixer: Option<u8>,
+    #[arg(long)]
+    pub vga: Option<u8>,
+    #[arg(long)]
+    pub antenna: Option<u8>,
+    #[arg(long)]
+    pub amp: bool,
+    #[arg(long)]
+    pub notch: bool,
+    #[arg(long)]
+    pub dither: bool,
+    #[arg(long)]
+    pub preselector: bool,
+    #[arg(long)]
+    pub rf_filter: Option<u32>,
+    #[arg(long)]
+    pub spy_decimation: Option<u32>,
+    #[arg(long)]
+    pub spy_format: Option<Format>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SourceConfig {
+    pub hardware: Hardware,
     pub kind: Input,
     pub address: String,
     pub rate: u32,
@@ -89,6 +124,7 @@ pub struct SourceConfig {
 impl Default for SourceConfig {
     fn default() -> Self {
         Self {
+            hardware: Hardware::default(),
             kind: Input::Demo,
             address: String::new(),
             rate: 1024000,
@@ -603,4 +639,42 @@ mod soapy {
             Ok(())
         }
     }
+}
+/// Accept explicit units, or the frequency field in our default recording names.
+pub fn recording_center(path: &str) -> Option<u64> {
+    let stem = std::path::Path::new(path)
+        .file_stem()?
+        .to_str()?
+        .to_ascii_lowercase();
+    let mut previous = "";
+    for part in stem.split(['_', ' ', '-']) {
+        let mut value = None;
+        for (unit, mul) in [("mhz", 1e6), ("khz", 1e3), ("hz", 1.)] {
+            if let Some(n) = part.strip_suffix(unit) {
+                value = n.parse::<f64>().ok().map(|v| (v * mul).round() as u64);
+                break;
+            }
+        }
+        if matches!(previous, "iq" | "baseband" | "audio" | "rf" | "center") && part.len() >= 5 {
+            value = value.or_else(|| part.parse().ok());
+        }
+        if let Some(hz @ 1..=100_000_000_000) = value {
+            return Some(hz);
+        }
+        previous = part;
+    }
+    None
+}
+#[test]
+fn recording_frequencies() {
+    assert_eq!(
+        recording_center("baseband_99900000_2026-02-20.wav"),
+        Some(99900000)
+    );
+    assert_eq!(
+        recording_center("SDRSharp_20260220_014506Z_144800kHz_IQ.wav"),
+        Some(144800000)
+    );
+    assert_eq!(recording_center("test_99.9MHz.wav"), Some(99900000));
+    assert_eq!(recording_center("20260101_234510.wav"), None);
 }

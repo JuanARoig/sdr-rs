@@ -194,6 +194,12 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
         Some(2) => Window::Nuttall,
         _ => Window::Hann,
     };
+    p.center_mode = flag(&c["centerTuning"], false);
+    p.theme = match c["theme"].as_str() {
+        Some("Dark") => 2,
+        Some("Light") => 1,
+        _ => 0,
+    };
     p.hold = flag(&c["fftHold"], false);
     p.decay = (num(&c["fftHoldSpeed"], 80.) / 10.).clamp(0., 100.) as f32;
     let response = |k: &str| {
@@ -228,7 +234,8 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     };
     p.order.clear();
     let mut names = vec![];
-    let mut recorder = "Recorder";
+    let mut recorders = Vec::new();
+    let mut decoders = Vec::new();
     if let Some(modules) = c["moduleInstances"].as_object() {
         for (name, m) in modules {
             if !flag(&m["enabled"], true) {
@@ -237,15 +244,28 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
             let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
             match id {
                 "radio" => names.push(name.as_str()),
-                "recorder" => recorder = name,
-                "meteor_demodulator" => s.extra.decoder = crate::decoder::Kind::Meteor,
-                "atv_decoder" => s.extra.decoder = crate::decoder::Kind::Atv,
-                "pocsag_decoder" => s.extra.decoder = crate::decoder::Kind::Pocsag,
-                "m17_decoder" => s.extra.decoder = crate::decoder::Kind::M17,
+                "recorder" => recorders.push(name.as_str()),
+                "meteor_demodulator" => decoders.push(crate::decoder::Kind::Meteor),
+                "atv_decoder" => decoders.push(crate::decoder::Kind::Atv),
+                "pocsag_decoder" => decoders.push(crate::decoder::Kind::Pocsag),
+                "m17_decoder" => decoders.push(crate::decoder::Kind::M17),
                 _ => {}
             }
         }
     }
+    ensure!(
+        decoders.len() <= 17 && recorders.len() <= 17,
+        "Too many modules"
+    );
+    if let Some((first, rest)) = decoders.split_first() {
+        s.extra.decoder = *first;
+        for kind in rest {
+            let mut p = crate::options::DecoderProfile::capture(&s.extra);
+            p.decoder = *kind;
+            s.extra.decoders.push(p);
+        }
+    }
+    let recorder = recorders.first().copied().unwrap_or("Recorder");
     if names.is_empty() {
         names.push("Radio");
     }
@@ -275,42 +295,65 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     }
     normalize(&mut p.order);
     s.tuning.vfos.clear();
-    for &name in &names {
+    for (i, &name) in names.iter().enumerate() {
+        if let Some(hex) = c["vfoColors"][name]
+            .as_str()
+            .and_then(|c| c.strip_prefix('#'))
+            && hex.len() == 6
+            && let Ok(rgb) = u32::from_str_radix(hex, 16)
+        {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            p.colors[i] = [r, g, b];
+        }
         let r = &radios[name];
         let stream = &c["streams"][name];
         let mode = *bookmarks::MODES
             .get(r["selectedDemodId"].as_u64().unwrap_or(1) as usize)
             .context("Unsupported SDR++ mode")?;
-        let m = &r[format!("{mode:?}")];
-        let mut v = Vfo::default();
-        v.set_mode(mode);
-        v.offset = num(&c["vfoOffsets"][name], 0.).round() as i32;
-        v.volume = num(&stream["volume"], 0.45).clamp(0., 1.) as f32;
-        v.muted = flag(&stream["muted"], false);
-        v.bandwidth = num(&m["bandwidth"], mode.bandwidth() as f64).clamp(100., 350000.) as u32;
-        v.snap_hz = num(&m["snapInterval"], 0.).clamp(0., 1e6) as u32;
-        if flag(&m["squelchEnabled"], false) || m["squelchMode"] == "level" {
-            v.squelch = num(&m["squelchLevel"], -120.).clamp(-120., 0.) as f32;
-        }
-        v.stereo = flag(&m["stereo"], true);
-        v.high_pass = if flag(&m["highPass"], false) { 300 } else { 0 };
-        v.low_pass = if flag(&m["lowPass"], false) { 15000 } else { 0 };
-        v.decode_rds = flag(&m["rds"], true);
-        v.incremental_rds = flag(&m["rdsIncremental"], true);
-        if m["rdsRegion"] == "eu" {
-            v.rds_region = crate::rds::Region::Europe;
-        }
-        v.deemphasis = match m["deempMode"].as_str() {
-            Some("None") => 0,
-            Some("22us") => 22,
-            Some("50us") => 50,
-            _ => 75,
+        let parse_mode = |mode: Mode| {
+            let m = &r[format!("{mode:?}")];
+            let mut v = Vfo {
+                mode,
+                ..Default::default()
+            };
+            v.offset = num(&c["vfoOffsets"][name], 0.).round() as i32;
+            v.volume = num(&stream["volume"], 0.45).clamp(0., 1.) as f32;
+            v.muted = flag(&stream["muted"], false);
+            v.bandwidth = num(&m["bandwidth"], mode.bandwidth() as f64).clamp(100., 350000.) as u32;
+            v.snap_hz = num(&m["snapInterval"], 0.).clamp(0., 1e6) as u32;
+            if flag(&m["squelchEnabled"], false) || m["squelchMode"] == "level" {
+                v.squelch = num(&m["squelchLevel"], -120.).clamp(-120., 0.) as f32;
+            }
+            v.stereo = flag(&m["stereo"], true);
+            v.high_pass = if flag(&m["highPass"], false) { 300 } else { 0 };
+            v.low_pass = if flag(&m["lowPass"], false) { 15000 } else { 0 };
+            v.decode_rds = flag(&m["rds"], true);
+            v.incremental_rds = flag(&m["rdsIncremental"], true);
+            if m["rdsRegion"] == "eu" {
+                v.rds_region = crate::rds::Region::Europe;
+            }
+            v.deemphasis = match m["deempMode"].as_str() {
+                Some("None") => 0,
+                Some("22us") => 22,
+                Some("50us") => 50,
+                _ => 75,
+            };
+            if flag(&m["noiseBlankerEnabled"], false) {
+                v.blanker_db = num(&m["noiseBlankerLevel"], 15.).abs().clamp(1., 60.) as u8;
+            }
+            if flag(&m["FMIFNREnabled"], false) {
+                v.fm_nr = 100;
+            }
+            v
         };
-        if flag(&m["noiseBlankerEnabled"], false) {
-            v.blanker_db = num(&m["noiseBlankerLevel"], 15.).abs().clamp(1., 60.) as u8;
-        }
-        if flag(&m["FMIFNREnabled"], false) {
-            v.fm_nr = 100;
+        let mut v = parse_mode(mode);
+        for other in Mode::ALL {
+            if other != mode && r[format!("{other:?}")].is_object() {
+                v.modes.insert(
+                    format!("{other:?}"),
+                    crate::dsp::ModeSettings::capture(&parse_mode(other)),
+                );
+            }
         }
         s.tuning.vfos.push(v);
     }
@@ -322,6 +365,19 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     s.recording.mono = !flag(&r["stereo"], true);
     s.recording.skip_silence = flag(&r["ignoreSilence"], false);
     s.recording.vfo = names.iter().position(|name| r["audioStream"] == **name);
+    for name in recorders.into_iter().skip(1) {
+        let r = &rec[name];
+        let options = crate::sink::RecordOptions {
+            vfo: names.iter().position(|n| r["audioStream"] == **n),
+            mono: !flag(&r["stereo"], true),
+            skip_silence: flag(&r["ignoreSilence"], false),
+            ..Default::default()
+        };
+        s.extra.recorders.push(crate::options::RecorderProfile {
+            options,
+            ..Default::default()
+        });
+    }
     Ok(p)
 }
 pub(super) fn normalize(order: &mut Vec<usize>) {
@@ -363,4 +419,20 @@ fn profile_converts_but_does_not_grant_permissions() {
     assert_eq!(p.settings.source.rate, 2048000);
     assert_eq!(p.settings.tuning.vfos[1].snap_hz, 100000);
     assert!(!p.settings.tuning.vfos[1].incremental_rds);
+}
+#[test]
+fn import_modes_modules_and_colors() {
+    use serde_json::json;
+    let mut p=convert(&json!({"centerTuning":true,"vfoColors":{"Radio":"#1080ff"},"moduleInstances":{"Radio":{"module":"radio"},"D1":{"module":"meteor_demodulator"},"D2":{"module":"pocsag_decoder"},"R1":{"module":"recorder"},"R2":{"module":"recorder"}}}),
+ &json!({"Radio":{"selectedDemodId":1,"WFM":{"snapInterval":100000},"AM":{"snapInterval":9000,"bandwidth":8000,"squelchEnabled":true,"squelchLevel":-65}}}),&Value::Null,&Value::Null).unwrap();
+    assert!(p.center_mode);
+    assert_eq!(p.colors[0], [16, 128, 255]);
+    assert_eq!(p.settings.extra.decoders.len(), 1);
+    assert_eq!(p.settings.extra.recorders.len(), 1);
+    assert!(!p.settings.extra.recorders[0].enabled);
+    let v = &mut p.settings.tuning.vfos[0];
+    v.set_mode(Mode::AM);
+    assert_eq!((v.snap_hz, v.bandwidth, v.squelch), (9000, 8000, -65.));
+    v.set_mode(Mode::WFM);
+    assert_eq!(v.snap_hz, 100000);
 }

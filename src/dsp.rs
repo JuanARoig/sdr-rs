@@ -74,6 +74,8 @@ impl Route {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vfo {
+    #[serde(default)]
+    pub modes: std::collections::BTreeMap<String, ModeSettings>,
     pub offset: i32,
     pub mode: Mode,
     pub bandwidth: u32,
@@ -103,9 +105,78 @@ pub struct Vfo {
     pub route: Route,
     pub output: String,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModeSettings {
+    pub bandwidth: u32,
+    pub squelch: f32,
+    pub stereo: bool,
+    pub deemphasis: u32,
+    pub pitch: u32,
+    pub agc: bool,
+    pub blanker_db: u8,
+    pub fm_nr: u8,
+    pub nr_preset: crate::filters::NrPreset,
+    pub attack_ms: f32,
+    pub decay_ms: f32,
+    pub carrier_agc: bool,
+    pub decode_rds: bool,
+    pub incremental_rds: bool,
+    pub high_pass: u32,
+    pub low_pass: u32,
+    pub snap_hz: u32,
+    pub rds_region: crate::rds::Region,
+    pub ctcss: Option<u16>,
+}
+impl ModeSettings {
+    pub fn capture(v: &Vfo) -> Self {
+        Self {
+            bandwidth: v.bandwidth,
+            squelch: v.squelch,
+            stereo: v.stereo,
+            deemphasis: v.deemphasis,
+            pitch: v.pitch,
+            agc: v.agc,
+            blanker_db: v.blanker_db,
+            fm_nr: v.fm_nr,
+            nr_preset: v.nr_preset,
+            attack_ms: v.attack_ms,
+            decay_ms: v.decay_ms,
+            carrier_agc: v.carrier_agc,
+            decode_rds: v.decode_rds,
+            incremental_rds: v.incremental_rds,
+            high_pass: v.high_pass,
+            low_pass: v.low_pass,
+            snap_hz: v.snap_hz,
+            rds_region: v.rds_region,
+            ctcss: v.ctcss,
+        }
+    }
+    fn apply(&self, v: &mut Vfo) {
+        v.bandwidth = self.bandwidth;
+        v.squelch = self.squelch;
+        v.stereo = self.stereo;
+        v.deemphasis = self.deemphasis;
+        v.pitch = self.pitch;
+        v.agc = self.agc;
+        v.blanker_db = self.blanker_db;
+        v.fm_nr = self.fm_nr;
+        v.nr_preset = self.nr_preset;
+        v.attack_ms = self.attack_ms;
+        v.decay_ms = self.decay_ms;
+        v.carrier_agc = self.carrier_agc;
+        v.decode_rds = self.decode_rds;
+        v.incremental_rds = self.incremental_rds;
+        v.high_pass = self.high_pass;
+        v.low_pass = self.low_pass;
+        v.snap_hz = self.snap_hz;
+        v.rds_region = self.rds_region;
+        v.ctcss = self.ctcss;
+    }
+}
 impl Default for Vfo {
     fn default() -> Self {
         Self {
+            modes: Default::default(),
             offset: 0,
             mode: Mode::NFM,
             bandwidth: 12500,
@@ -139,8 +210,20 @@ impl Vfo {
         self.offset.unsigned_abs() <= rate / 2
     }
     pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode == mode {
+            return;
+        }
+        self.modes
+            .insert(format!("{:?}", self.mode), ModeSettings::capture(self));
         self.mode = mode;
-        self.bandwidth = mode.bandwidth();
+        let saved = self.modes.remove(&format!("{mode:?}")).unwrap_or_else(|| {
+            ModeSettings::capture(&Vfo {
+                mode,
+                bandwidth: mode.bandwidth(),
+                ..Default::default()
+            })
+        });
+        saved.apply(self);
     }
     pub fn limits(&self) -> (f32, f32) {
         let c = self.offset as f32 + self.mode.shift(self.bandwidth);
@@ -769,5 +852,66 @@ mod tap_tests {
         reject.process(&x, &mut out);
         assert!(out.last().unwrap().norm() < 0.02);
         assert!(Tap::new(256000, 12000, 126000).is_err());
+    }
+}
+#[test]
+fn recall_mode_settings() {
+    let mut v = Vfo {
+        snap_hz: 6250,
+        squelch: -53.,
+        high_pass: 300,
+        bandwidth: 11000,
+        ..Default::default()
+    };
+    v.set_mode(Mode::WFM);
+    assert_eq!(v.bandwidth, 180000);
+    v.snap_hz = 100000;
+    let mut v: Vfo = serde_json::from_slice(&serde_json::to_vec(&v).unwrap()).unwrap();
+    v.set_mode(Mode::NFM);
+    assert_eq!(
+        (v.snap_hz, v.high_pass, v.bandwidth, v.squelch),
+        (6250, 300, 11000, -53.)
+    );
+    v.set_mode(Mode::WFM);
+    assert_eq!(v.snap_hz, 100000);
+}
+/// The receiver, recordings and decoders keep their 48 kHz clock.
+pub(crate) struct AudioRate {
+    filter: Option<Resampler>,
+    frames: Vec<Frame>,
+}
+impl AudioRate {
+    pub fn new(rate: u32) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            (8000..=192000).contains(&rate),
+            "Audio rate must be 8–192 kHz"
+        );
+        Ok(Self {
+            filter: (rate != AUDIO_RATE).then(|| {
+                Resampler::new(AUDIO_RATE, 1, rate, rate.min(AUDIO_RATE) as f32 * 0.43, 129)
+            }),
+            frames: vec![],
+        })
+    }
+    pub fn convert<'a>(&'a mut self, input: &'a [Frame]) -> &'a [Frame] {
+        let Some(filter) = &mut self.filter else {
+            return input;
+        };
+        self.frames.clear();
+        for &[l, r] in input {
+            filter.push(C::new(l, r), |x| self.frames.push([x.re, x.im]));
+        }
+        &self.frames
+    }
+}
+#[test]
+fn audio_rate_tracks_partial_blocks() {
+    for rate in [8000, 44100, 48000, 96000, 192000] {
+        let mut sink = AudioRate::new(rate).unwrap();
+        let count: usize = vec![[0.1, -0.1]; 4800]
+            .chunks(97)
+            .map(|a| sink.convert(a).len())
+            .sum();
+        assert_eq!(count, rate as usize / 10);
     }
 }

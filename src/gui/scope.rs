@@ -11,6 +11,10 @@ pub struct Scope {
     bins: Vec<f32>,
     peak: Vec<f32>,
     pixels: Vec<Color32>,
+    history: Vec<f32>,
+    scale: Option<(usize, f32, f32)>,
+    edge: bool,
+    drag_center: Option<u64>,
     texture: Option<TextureHandle>,
     row: usize,
     skip: usize,
@@ -40,6 +44,8 @@ impl Scope {
             self.bins = bins.to_vec();
             self.peak = bins.to_vec();
             self.pixels = vec![BG; W];
+            self.history = vec![f32::NAN; W * H];
+            self.scale = Some((p.palette, p.floor, p.range));
             self.texture = Some(ctx.load_texture(
                 "Waterfall",
                 ColorImage::new([W, H], vec![BG; W * H]),
@@ -86,6 +92,7 @@ impl Scope {
         let row = &mut self.pixels[..W];
         for (i, color) in row.iter_mut().enumerate() {
             let db = peak(bins, i as f32 / W as f32, (i + 1) as f32 / W as f32);
+            self.history[self.row * W + i] = db;
             *color = palette.colors[((db - p.floor) * 255. / p.range).clamp(0., 255.) as usize];
         }
         self.texture.as_mut().unwrap().set_partial(
@@ -101,7 +108,27 @@ impl Radio {
         let (rect, response) = ui.allocate_exact_size(s, Sense::click_and_drag());
         let paint = ui.painter_at(rect);
         let p = &mut self.prefs;
-        let rate = self.rate as f32;
+        let scale = (p.palette, p.floor, p.range);
+        if self.scope.scale != Some(scale)
+            && let Some(tex) = &mut self.scope.texture
+        {
+            let palette = &self.palettes[p.palette];
+            let pixels = self
+                .scope
+                .history
+                .iter()
+                .map(|&db| {
+                    if db.is_nan() {
+                        BG
+                    } else {
+                        palette.colors[((db - p.floor) * 255. / p.range).clamp(0., 255.) as usize]
+                    }
+                })
+                .collect();
+            tex.set(ColorImage::new([W, H], pixels), TextureOptions::LINEAR);
+            self.scope.scale = Some(scale);
+        }
+        let rate = self.rate.max(1) as f32;
         let tuning = &mut p.settings.tuning;
         let selected = tuning.vfos[self.active].offset as f32;
         if response.hovered() {
@@ -211,9 +238,19 @@ impl Radio {
         }
         for (i, v) in tuning.vfos.iter().enumerate() {
             let (l, r) = v.limits();
-            let c = color(i);
+            let [r0, g0, b0] = p.colors[i];
+            let c = Color32::from_rgb(r0, g0, b0);
             for area in [chart, wf] {
                 let region = Rect::from_min_max(pos2(x(l), area.top()), pos2(x(r), area.bottom()));
+                if i == self.active {
+                    for xx in [x(l), x(r)] {
+                        line(
+                            pos2(xx, area.top()),
+                            pos2(xx, area.bottom()),
+                            c.gamma_multiply(0.6),
+                        );
+                    }
+                }
                 paint.rect_filled(
                     region,
                     0,
@@ -264,6 +301,25 @@ impl Radio {
                     &b.name,
                 );
                 *end = area.right() + 5.;
+                if response.hover_pos().is_some_and(|pos| area.contains(pos)) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if response.clicked() {
+                        let can = tunable(p.settings.source.kind)
+                            || p.settings.extra.rig_if != 0
+                            || self.session.is_none();
+                        if p.center_mode && can {
+                            tuning.center = b.hz;
+                        }
+                        if select_frequency(tuning, self.active, b.hz, self.rate, can) {
+                            let v = &mut tuning.vfos[self.active];
+                            v.set_mode(b.mode);
+                            v.bandwidth = b.bw;
+                        } else {
+                            self.note = "Bookmark outside input passband".into();
+                        }
+                        return;
+                    }
+                }
             }
         }
         let px = (rect.width().ceil() as usize).min(4096);
@@ -306,21 +362,84 @@ impl Radio {
                 Stroke::new(1.3_f32, Color32::from_rgb(112, 207, 248)),
             ));
         }
+        let can = tunable(p.settings.source.kind)
+            || p.settings.extra.rig_if != 0
+            || self.session.is_none();
+        let center = p.center_mode && can;
+        let interval = match tuning.vfos[self.active].snap_hz {
+            0 => p.step,
+            n => n.min(1000000) as i32,
+        };
+        if !ui.ctx().wants_keyboard_input() {
+            let delta = ui.input(|i| {
+                (i.key_pressed(egui::Key::ArrowRight) as i64
+                    - i.key_pressed(egui::Key::ArrowLeft) as i64)
+                    * if i.modifiers.shift { 10 } else { 1 }
+            });
+            if delta != 0 {
+                let hz = tuning.center.saturating_add_signed(
+                    tuning.vfos[self.active].offset as i64 + delta * interval as i64,
+                );
+                if center {
+                    tuning.center = hz;
+                }
+                select_frequency(tuning, self.active, hz, self.rate, can);
+            }
+        }
+        if response.drag_stopped() {
+            self.scope.edge = false;
+            self.scope.drag_center = None;
+        }
         if let Some(cursor) = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos())
         {
             let offset = lo + (cursor.x - rect.left()) * span / rect.width();
-            let interval = match tuning.vfos[self.active].snap_hz {
-                0 => p.step,
-                n => n as i32,
+            let v = &tuning.vfos[self.active];
+            let (l, r) = v.limits();
+            let edge = |pt: Pos2| {
+                ((v.mode != Mode::USB && (x(l) - pt.x).abs() <= 5.)
+                    || (v.mode != Mode::LSB && (x(r) - pt.x).abs() <= 5.))
+                    && (chart.contains(pt) || wf.contains(pt))
             };
-            let snap = (offset / interval as f32).round() as i32 * interval;
-            if response.clicked() || response.dragged() {
-                tuning.vfos[self.active].offset =
-                    snap.clamp(-(self.rate as i32 / 2), self.rate as i32 / 2);
+            if response.drag_started() {
+                self.scope.edge = ui.input(|i| i.pointer.press_origin()).is_some_and(edge);
+                self.scope.drag_center = Some(tuning.center);
             }
-            let hz = tuning.center.saturating_add_signed(snap as i64);
+            if edge(cursor) || self.scope.edge {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let snap = ((offset / interval as f32).round() as i32).saturating_mul(interval);
+            let hz = self
+                .scope
+                .drag_center
+                .filter(|_| center)
+                .unwrap_or(tuning.center)
+                .saturating_add_signed(snap as i64);
+            if self.scope.edge && response.dragged() {
+                let v = &mut tuning.vfos[self.active];
+                let dist = offset - v.offset as f32;
+                let bw = match v.mode {
+                    Mode::USB => dist - 150.,
+                    Mode::LSB => -dist - 150.,
+                    _ => 2. * dist.abs(),
+                };
+                v.bandwidth = (bw.round() as u32)
+                    .clamp(100, if v.mode == Mode::WFM { 225000 } else { 46000 });
+            } else if response.clicked() || response.dragged() {
+                if center {
+                    tuning.center = self
+                        .scope
+                        .drag_center
+                        .unwrap_or(tuning.center)
+                        .saturating_add_signed(snap.into());
+                    tuning.vfos[self.active].offset = 0;
+                } else {
+                    tuning.vfos[self.active].offset =
+                        snap.clamp(-(self.rate as i32 / 2), self.rate as i32 / 2);
+                }
+            }
+
             line(
                 pos2(cursor.x, chart.top()),
                 pos2(cursor.x, chart.bottom()),

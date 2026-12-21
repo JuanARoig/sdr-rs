@@ -21,6 +21,7 @@ extract_mir cli --bin sdr-rs
 extract_mir headless --bin sdr-rs --no-default-features
 extract_mir dsp --test dsp
 extract_mir io --test io
+extract_mir plugin --example attenuate
 extract_mir core --lib --crate-type rlib --no-default-features
 extract_mir android --lib --crate-type rlib --target aarch64-linux-android
 extract_mir desktop_driver -p rtlsdr-nusb-android --lib

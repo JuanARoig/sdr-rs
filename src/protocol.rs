@@ -240,21 +240,30 @@ fn encode(iq: &[C], kind: u8, bytes: &mut Vec<u8>) {
     }
 }
 pub fn serve(addr: &str, cfg: &SourceConfig) -> Result<()> {
+    serve_list(addr, std::slice::from_ref(cfg))
+}
+pub fn serve_list(addr: &str, choices: &[SourceConfig]) -> Result<()> {
+    ensure!((1..=32).contains(&choices.len()), "Choose 1 to 32 sources");
     let listener = TcpListener::bind(addr)?;
     eprintln!("SDR++ server listening on {}", listener.local_addr()?);
     for socket in listener.incoming() {
         let socket = socket?;
-        if let Err(err) = session(socket, cfg) {
+        if let Err(err) = session_list(socket, choices) {
             eprintln!("Session ended ({err:#})");
         }
     }
     Ok(())
 }
 
-fn session(mut socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
+#[cfg(test)]
+fn session(socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
+    session_list(socket, std::slice::from_ref(cfg))
+}
+fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
+    let cfg = &choices[0];
     // A receiver with a selectable rate is opened only after setup. Avoid
     // filling its USB queue with old samples while a client browses controls.
-    let deferred = remote::selectable_rate(cfg.kind);
+    let mut deferred = remote::selectable_rate(cfg.kind);
     let mut src = if deferred { None } else { Some(cfg.open()?) };
     let mut rate = src.as_ref().map_or(cfg.rate, |s| s.rate());
     validate_rate(rate)?;
@@ -275,7 +284,10 @@ fn session(mut socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
     });
     let result = (|| -> Result<()> {
         let mut cfg = cfg.clone();
-        let mut menu = remote::Server::default();
+        let mut menu = remote::Server {
+            choices: choices.to_vec(),
+            ..Default::default()
+        };
         let mut dc = C::ZERO;
         let mut compression = false;
         let mut compressor = zstd::bulk::Compressor::new(1)?;
@@ -301,6 +313,7 @@ fn session(mut socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
                             packet(&mut socket, 6, &[3])?;
                             continue;
                         };
+                        let switching = change.0 == remote::SOURCE_LABEL;
                         match menu.apply(&mut cfg, change) {
                             Ok(true) => {
                                 if let Some(source) = src.as_mut() {
@@ -309,7 +322,17 @@ fn session(mut socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
                             }
                             Ok(false) => {
                                 dc = C::ZERO;
-                                if deferred && cfg.rate != rate {
+                                if switching {
+                                    src = None;
+                                    deferred = remote::selectable_rate(cfg.kind);
+                                    if !deferred {
+                                        src = Some(cfg.open()?);
+                                    }
+                                    rate = src.as_ref().map_or(cfg.rate, |s| s.rate());
+                                    validate_rate(rate)?;
+                                    iq.resize((rate as usize / 100).min(32768), C::ZERO);
+                                    command(&mut socket, CMD, RATE, &(rate as f64).to_le_bytes())?;
+                                } else if deferred && cfg.rate != rate {
                                     validate_rate(cfg.rate)?;
                                     rate = cfg.rate;
                                     iq.resize((rate as usize / 100).min(32768), C::ZERO);
@@ -415,6 +438,38 @@ mod tests {
                 .zip(expected)
                 .all(|(x, y)| (*x - y).norm() < 0.00005)
         );
+        drop(client);
+        worker.join().unwrap();
+        Ok(())
+    }
+    #[test]
+    fn server_source_selection() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let worker = thread::spawn(move || {
+            let _ = session_list(
+                listener.accept().unwrap().0,
+                &[
+                    SourceConfig::default(),
+                    SourceConfig {
+                        rate: 1200000,
+                        ..Default::default()
+                    },
+                ],
+            );
+        });
+        let cfg = SourceConfig {
+            remote_setup: true,
+            ..Default::default()
+        };
+        let mut client = Client::open(TcpStream::connect(addr)?, &cfg)?;
+        client.action(remote::Action(
+            remote::SOURCE_LABEL.into(),
+            remote::Value::Int(1),
+        ))?;
+        assert_eq!(client.rate(), 1200000);
+        client.begin(cfg.center)?;
+        assert_eq!(client.read(&mut [C::ZERO; 16])?, 16);
         drop(client);
         worker.join().unwrap();
         Ok(())

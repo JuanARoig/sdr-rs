@@ -54,13 +54,17 @@ def package_checks():
 def files():
     yield from (root / "android/app/src/main/java").rglob("*.java")
     yield from (root / "vendor/rtlsdr-nusb-android/src").rglob("*.rs")
-    for folder in ["src", "tests", "assets"]:
+    for folder in ["src", "tests", "assets", "examples"]:
         yield from (root / folder).rglob("*.json" if folder == "assets" else "*.rs")
     for name in [
         "Cargo.toml",
         "Cargo.lock",
         "vendor/rtlsdr-nusb-android/Cargo.toml",
         "android/build.sh",
+        "android/drivers.sh",
+        "android/hackrf_fd.c",
+        "android/USB-NOTICES.txt",
+        "drivers/rfnm.cpp",
         "android/app/src/main/AndroidManifest.xml",
         ".github/workflows/build.yml",
         "verification/Radio/Graphs.lean",

@@ -5,6 +5,50 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, clap::Args)]
 #[serde(default)]
 pub struct Options {
+    #[arg(long, default_value_t = 0)]
+    pub meteor_turns: u8,
+    #[arg(long)]
+    pub meteor_conjugate: bool,
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    pub meteor_offset: i32,
+    #[arg(long, default_value_t = 0.15)]
+    pub atv_level: f32,
+    #[arg(long, default_value_t = 0.09)]
+    pub atv_horizontal: f32,
+    #[arg(long, default_value_t = 0)]
+    pub atv_vertical: usize,
+    #[arg(long)]
+    pub atv_invert: bool,
+    #[arg(long)]
+    pub atv_scope: bool,
+    #[arg(long="decoder-instance",value_parser=parse_decoder)]
+    pub decoders: Vec<DecoderProfile>,
+    #[arg(long="recorder-instance",value_parser=parse_recorder)]
+    pub recorders: Vec<RecorderProfile>,
+
+    #[arg(long, default_value_t = 1280)]
+    pub udp_packet: usize,
+    #[arg(long, value_enum, default_value = "i16")]
+    pub udp_audio_format: crate::stream::Sample,
+    #[arg(long, value_enum, default_value = "f32")]
+    pub udp_iq_format: crate::stream::Sample,
+    #[arg(long)]
+    pub udp_mono: bool,
+    #[arg(long, default_value_t = 48000)]
+    pub network_rate: u32,
+    #[arg(long, default_value_t = 48000)]
+    pub portaudio_rate: u32,
+    #[arg(long)]
+    pub portaudio_device: Option<i32>,
+    #[arg(long)]
+    pub rig_lock_frequency: bool,
+    #[arg(long)]
+    pub rig_lock_center: bool,
+    #[arg(long)]
+    pub rig_lock_mode: bool,
+    #[arg(long)]
+    pub rig_lock_power: bool,
+
     /// Front-end decimation, power of two up to 64.
     #[arg(long, default_value_t = 1)]
     pub decimate: u32,
@@ -50,10 +94,35 @@ pub struct Options {
     #[arg(long = "plugin")]
     #[serde(skip)]
     pub plugins: Vec<String>,
+    /// Load trusted SDR++ module ID=instance via the installed SDR++ GUI.
+    #[arg(long = "sdrpp-plugin")]
+    #[serde(skip)]
+    pub sdrpp_plugins: Vec<String>,
 }
 impl Default for Options {
     fn default() -> Self {
         Self {
+            meteor_turns: 0,
+            meteor_conjugate: false,
+            meteor_offset: 0,
+            atv_level: 0.15,
+            atv_horizontal: 0.09,
+            atv_vertical: 0,
+            atv_invert: false,
+            atv_scope: false,
+            decoders: vec![],
+            recorders: vec![],
+            udp_packet: 1280,
+            udp_audio_format: crate::stream::Sample::I16,
+            udp_iq_format: crate::stream::Sample::F32,
+            udp_mono: false,
+            network_rate: 48000,
+            portaudio_rate: 48000,
+            portaudio_device: None,
+            rig_lock_frequency: false,
+            rig_lock_center: false,
+            rig_lock_mode: false,
+            rig_lock_power: false,
             decimate: 1,
             converter: 0,
             iq_vfo: None,
@@ -71,6 +140,7 @@ impl Default for Options {
             discord_id: String::new(),
             portaudio: false,
             plugins: vec![],
+            sdrpp_plugins: vec![],
         }
     }
 }
@@ -78,7 +148,92 @@ impl Options {
     pub fn idle_safe(&self) -> bool {
         self.rig_client.is_empty()
             && self.plugins.is_empty()
+            && self.sdrpp_plugins.is_empty()
             && self.discord_id.is_empty()
             && self.decoder == Kind::Off
+            && self.decoders.is_empty()
+            && self.recorders.is_empty()
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DecoderProfile {
+    pub meteor_turns: u8,
+    pub meteor_conjugate: bool,
+    pub meteor_offset: i32,
+    pub atv_level: f32,
+    pub atv_horizontal: f32,
+    pub atv_vertical: usize,
+    pub atv_invert: bool,
+    pub atv_scope: bool,
+    pub enabled: bool,
+    pub decoder: Kind,
+    pub decoder_vfo: usize,
+    pub decoder_out: String,
+    pub pager_baud: u32,
+    pub meteor_baud: u32,
+    pub oqpsk: bool,
+    pub ntsc: bool,
+}
+impl Default for DecoderProfile {
+    fn default() -> Self {
+        Self::capture(&Options::default())
+    }
+}
+impl DecoderProfile {
+    pub fn capture(o: &Options) -> Self {
+        Self {
+            enabled: true,
+            decoder: o.decoder,
+            decoder_vfo: o.decoder_vfo,
+            decoder_out: o.decoder_out.clone(),
+            pager_baud: o.pager_baud,
+            meteor_baud: o.meteor_baud,
+            oqpsk: o.oqpsk,
+            ntsc: o.ntsc,
+            meteor_turns: o.meteor_turns,
+            meteor_conjugate: o.meteor_conjugate,
+            meteor_offset: o.meteor_offset,
+            atv_level: o.atv_level,
+            atv_horizontal: o.atv_horizontal,
+            atv_vertical: o.atv_vertical,
+            atv_invert: o.atv_invert,
+            atv_scope: o.atv_scope,
+        }
+    }
+    pub fn options(&self) -> Options {
+        Options {
+            decoder: self.decoder,
+            decoder_vfo: self.decoder_vfo,
+            decoder_out: self.decoder_out.clone(),
+            pager_baud: self.pager_baud,
+            meteor_baud: self.meteor_baud,
+            oqpsk: self.oqpsk,
+            ntsc: self.ntsc,
+            meteor_turns: self.meteor_turns,
+            meteor_conjugate: self.meteor_conjugate,
+            meteor_offset: self.meteor_offset,
+            atv_level: self.atv_level,
+            atv_horizontal: self.atv_horizontal,
+            atv_vertical: self.atv_vertical,
+            atv_invert: self.atv_invert,
+            atv_scope: self.atv_scope,
+            ..Default::default()
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RecorderProfile {
+    pub enabled: bool,
+    pub audio: String,
+    pub iq: String,
+    pub options: crate::sink::RecordOptions,
+}
+fn parse_decoder(s: &str) -> Result<DecoderProfile, String> {
+    serde_json::from_str(s).map_err(|e| e.to_string())
+}
+fn parse_recorder(s: &str) -> Result<RecorderProfile, String> {
+    serde_json::from_str(s).map_err(|e| e.to_string())
 }

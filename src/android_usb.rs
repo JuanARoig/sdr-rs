@@ -13,10 +13,10 @@ fn decode(status: i32) -> Result<Reply> {
         0.. => Ok(Reply::Granted(status)),
         -1 => Ok(Reply::Waiting),
         -2 => bail!("USB host unavailable on this Android device"),
-        -3 => bail!("RTL-SDR not found. Check USB host mode, cable and device index."),
+        -3 => bail!("USB receiver not found. Check USB host mode, cable and device index."),
         -4 => bail!("USB permission denied. Press Start to retry."),
-        -5 => bail!("RTL-SDR disconnected. Reconnect and press Start."),
-        _ => bail!("Could not open RTL-SDR. Check the connection and close other radio apps."),
+        -5 => bail!("USB receiver disconnected. Reconnect and press Start."),
+        _ => bail!("Could not open USB receiver. Check the connection and close other radio apps."),
     }
 }
 
@@ -48,7 +48,7 @@ mod bridge {
             self.pending.is_some()
         }
 
-        fn call(&self, command: i32) -> Result<i32> {
+        fn call(&self, command: i32, family: i32) -> Result<i32> {
             JavaVM::singleton()?.attach_current_thread(|env| -> Result<i32> {
                 let raw = self.activity.activity_as_ptr() as jni::sys::jobject;
                 // SAFETY: AndroidApp owns the global ref for the lifetime of this call.
@@ -56,8 +56,8 @@ mod bridge {
                 let reply = env.call_method(
                     activity,
                     jni_str!("usbStep"),
-                    jni_sig!((int) -> int),
-                    &[JValue::Int(command)],
+                    jni_sig!((int,int) -> int),
+                    &[JValue::Int(command), JValue::Int(family)],
                 );
                 if env.exception_check() {
                     env.exception_clear();
@@ -67,7 +67,7 @@ mod bridge {
             })
         }
 
-        pub(crate) fn devices(&self) -> Result<Vec<String>> {
+        pub(crate) fn devices(&self, family: i32) -> Result<Vec<String>> {
             JavaVM::singleton()?.attach_current_thread(|env| -> Result<Vec<String>> {
                 let raw = self.activity.activity_as_ptr() as jni::sys::jobject;
                 // SAFETY: AndroidApp retains the activity during this call.
@@ -75,8 +75,8 @@ mod bridge {
                 let reply = env.call_method(
                     activity,
                     jni_str!("usbNames"),
-                    jni_sig!(() -> java.lang.String),
-                    &[],
+                    jni_sig!((int) -> java.lang.String),
+                    &[JValue::Int(family)],
                 );
                 if env.exception_check() {
                     env.exception_clear();
@@ -88,11 +88,11 @@ mod bridge {
         }
         pub(crate) fn cancel(&mut self) {
             if self.pending.take().is_some() {
-                let _ = self.call(-2);
+                let _ = self.call(-2, 0);
             }
         }
 
-        pub(crate) fn step(&mut self, index: usize) -> Result<Option<OwnedFd>> {
+        pub(crate) fn step(&mut self, index: usize, family: i32) -> Result<Option<OwnedFd>> {
             let command = if let Some(started) = self.pending {
                 if started.elapsed() >= Duration::from_secs(60) {
                     self.cancel();
@@ -102,7 +102,7 @@ mod bridge {
             } else {
                 i32::try_from(index)?
             };
-            let status = self.call(command);
+            let status = self.call(command, family);
             match status.and_then(decode) {
                 Ok(Reply::Waiting) => {
                     self.pending.get_or_insert_with(Instant::now);

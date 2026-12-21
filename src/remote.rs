@@ -124,8 +124,11 @@ pub fn parse(mut data: &[u8]) -> Result<Vec<Widget>> {
     Ok(widgets)
 }
 
+pub const SOURCE_LABEL: &str = "Receiver source";
 #[derive(Default)]
 pub struct Server {
+    pub choices: Vec<SourceConfig>,
+    pub selected: usize,
     pub running: bool,
     pub swap: bool,
     pub dc_block: bool,
@@ -158,6 +161,23 @@ impl Server {
         step(0x8e, &[Text(format!("sdr-rs · {:?} · {rate} S/s", c.kind))])?;
         step(0x8b, &[Text(SWAP.into()), Bool(self.swap)])?;
         step(0x8b, &[Text(DC.into()), Bool(self.dc_block)])?;
+        if !self.running && self.choices.len() > 1 {
+            let options = self
+                .choices
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{} · {:?} · {} S/s\0", i + 1, c.kind, c.rate))
+                .collect::<String>();
+            step(
+                0x80,
+                &[
+                    Text(SOURCE_LABEL.into()),
+                    Int(self.selected as i32),
+                    Text(options),
+                    Int(-1),
+                ],
+            )?;
+        }
         if !self.running && selectable_rate(c.kind) {
             let mut options = RATES
                 .iter()
@@ -215,6 +235,16 @@ impl Server {
     /// Returns true only when the requested hardware configuration changed.
     pub fn apply(&mut self, c: &mut SourceConfig, Action(id, value): Action) -> Result<bool> {
         match (id.as_str(), value) {
+            (SOURCE_LABEL, Int(i)) if !self.running => {
+                let index = usize::try_from(i)?;
+                *c = self
+                    .choices
+                    .get(index)
+                    .context("Invalid source index")?
+                    .clone();
+                self.selected = index;
+                return Ok(false);
+            }
             (SWAP, Bool(b)) => {
                 self.swap = b;
                 return Ok(false);

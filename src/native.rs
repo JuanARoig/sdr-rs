@@ -80,7 +80,29 @@ pub(crate) mod playback {
     use super::*;
     use std::ffi::c_ulong;
     type Finish = unsafe extern "C" fn(Handle) -> i32;
+    #[repr(C)]
+    struct Params {
+        device: i32,
+        channels: i32,
+        format: c_ulong,
+        latency: f64,
+        info: Handle,
+    }
+    #[repr(C)]
+    struct DeviceInfo {
+        version: i32,
+        name: Str,
+        host: i32,
+        inputs: i32,
+        outputs: i32,
+        low_in: f64,
+        low_out: f64,
+        high_in: f64,
+        high_out: f64,
+        rate: f64,
+    }
     pub struct Port {
+        rate: crate::dsp::AudioRate,
         stream: Handle,
         write: unsafe extern "C" fn(Handle, *const c_void, c_ulong) -> i32,
         stop: Finish,
@@ -90,13 +112,43 @@ pub(crate) mod playback {
         _lib: Library,
     }
     impl Port {
-        pub fn open() -> Result<Self> {
-            let lib = load(&[
+        fn library() -> Result<Library> {
+            load(&[
                 "libportaudio.2.dylib",
                 "libportaudio.so.2",
                 "portaudio.dll",
                 "portaudio_x64.dll",
-            ])?;
+            ])
+        }
+        #[cfg(feature = "gui")]
+        pub fn devices() -> Result<Vec<(i32, String)>> {
+            let lib = Self::library()?;
+            unsafe {
+                let count = api!(lib,"Pa_GetDeviceCount",()->i32);
+                let info = api!(lib,"Pa_GetDeviceInfo",(i32)->*const DeviceInfo);
+                let term = api!(lib,"Pa_Terminate",()->i32);
+                status(api!(lib,"Pa_Initialize",()->i32)(), "Initialize PortAudio")?;
+                let mut devices = vec![];
+                for id in 0..count() {
+                    if let Some(d) = info(id).as_ref()
+                        && d.outputs >= 2
+                        && !d.name.is_null()
+                    {
+                        devices.push((
+                            id,
+                            std::ffi::CStr::from_ptr(d.name)
+                                .to_string_lossy()
+                                .into_owned(),
+                        ));
+                    }
+                }
+                term();
+                Ok(devices)
+            }
+        }
+        pub fn open(device: Option<i32>, hz: u32) -> Result<Self> {
+            let rate = crate::dsp::AudioRate::new(hz)?;
+            let lib = Self::library()?;
             // SAFETY: PortAudio v19 blocking stream, paFloat32 stereo, no callback.
             unsafe {
                 let init = api!(lib,"Pa_Initialize",()->i32);
@@ -108,6 +160,7 @@ pub(crate) mod playback {
                 let term = api!(lib,"Pa_Terminate",()->i32);
                 status(init(), "Pa_Initialize")?;
                 let mut p = Self {
+                    rate,
                     stream: null_mut(),
                     write,
                     stop,
@@ -117,17 +170,46 @@ pub(crate) mod playback {
                     _lib: lib,
                 };
                 let mut stream = null_mut();
-                status(
-                    open(&mut stream, 0, 2, 1, 48000., 0, null_mut(), null_mut()),
-                    "Pa_OpenDefaultStream",
-                )?;
+                if let Some(device) = device {
+                    let info = api!(p._lib,"Pa_GetDeviceInfo",(i32)->*const DeviceInfo)(device)
+                        .as_ref()
+                        .context("Missing PortAudio output")?;
+                    ensure!(info.outputs >= 2, "Select a stereo output");
+                    let params = Params {
+                        device,
+                        channels: 2,
+                        format: 1,
+                        latency: info.high_out,
+                        info: null_mut(),
+                    };
+                    let start = api!(p._lib,"Pa_OpenStream",(*mut Handle,Handle,*const Params,f64,c_ulong,c_ulong,Handle,Handle)->i32);
+                    status(
+                        start(
+                            &mut stream,
+                            null_mut(),
+                            &params,
+                            hz.into(),
+                            0,
+                            0,
+                            null_mut(),
+                            null_mut(),
+                        ),
+                        "Pa_OpenStream",
+                    )?;
+                } else {
+                    status(
+                        open(&mut stream, 0, 2, 1, hz.into(), 0, null_mut(), null_mut()),
+                        "Pa_OpenDefaultStream",
+                    )?;
+                }
                 p.stream = stream;
                 status(start(stream), "Pa_StartStream")?;
                 p.started = true;
                 Ok(p)
             }
         }
-        pub fn write(&self, frames: &[crate::dsp::Frame]) -> Result<()> {
+        pub fn write(&mut self, frames: &[crate::dsp::Frame]) -> Result<()> {
+            let frames = self.rate.convert(frames);
             if frames.is_empty() {
                 return Ok(());
             }
@@ -168,21 +250,53 @@ pub const DRIVERS: &[(&str, &str, u32)] = &[
     ("fobossdr", "Fobos SDR", 8000000),
     ("hydrasdr", "HydraSDR", 2500000),
     ("rfnm", "RFNM", 2000000),
-    ("rfspace", "RFspace", 2000000),
+    ("rfspace", "RFspace", 1228800),
+    ("hermes", "Hermes Lite", 192000),
+    ("spectran", "Aaronia Spectran HTTP", 1000000),
+    ("perseus", "Perseus", 500000),
+    ("dlcr", "Dragon Labs", 25000000),
+    ("rtlsdr", "RTL-SDR (librtlsdr)", 1024000),
+    ("fobossdr-module", "Fobos SDR (SDR++ module)", 8000000),
+    ("hydrasdr-module", "HydraSDR (SDR++ module)", 2500000),
+    ("rfnm-module", "RFNM (SDR++ module)", 2000000),
+    ("rfspace-module", "RFspace (SDR++ module)", 1228800),
+    ("custom-module", "Custom SDR++ source", 2000000),
 ];
 mod callback;
-mod host;
+mod network;
+mod receivers;
+#[cfg(any(feature = "gui", target_os = "android"))]
+pub fn family(name: &str) -> Option<i32> {
+    match name {
+        "hackrf" => Some(1),
+        "airspy" => Some(2),
+        "airspyhf" => Some(3),
+        "hydrasdr" => Some(4),
+        _ => None,
+    }
+}
+#[cfg(target_os = "android")]
+pub(crate) fn usb(cfg: &SourceConfig, fd: std::os::fd::OwnedFd) -> Result<Box<dyn Source>> {
+    ensure!(family(&cfg.address).is_some(), "Unsupported USB driver");
+    callback::open(cfg, Some(fd))
+}
+pub(crate) mod host;
 mod sdrplay;
 mod synchronous;
 pub fn hosted(name: &str) -> bool {
     matches!(
         name,
-        "sdrplay-module" | "fobossdr" | "hydrasdr" | "rfnm" | "rfspace"
+        "sdrplay-module"
+            | "fobossdr-module"
+            | "hydrasdr-module"
+            | "rfnm-module"
+            | "rfspace-module"
+            | "custom-module"
     )
 }
 pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     ensure!(
-        !cfg!(target_os = "android"),
+        !cfg!(target_os = "android") || network::supports(&cfg.address),
         "Native desktop SDKs are unavailable on Android"
     );
     ensure!(
@@ -191,7 +305,9 @@ pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     );
     match cfg.address.as_str() {
         "sdrplay" => sdrplay::open(cfg),
-        "airspy" | "airspyhf" | "hackrf" => callback::open(cfg),
+        "airspy" | "airspyhf" | "hackrf" | "hydrasdr" => callback::open(cfg, None),
+        name if network::supports(name) => network::open(cfg),
+        "perseus" | "dlcr" | "fobossdr" | "rfnm" | "rtlsdr" => receivers::open(cfg),
         "bladerf" | "limesdr" | "plutosdr" | "usrp" => synchronous::open(cfg),
         _ => host::open(cfg),
     }

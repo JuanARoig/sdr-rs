@@ -31,12 +31,14 @@ struct Args {
     /// File path, host:port, UDP bind address, or SoapySDR device arguments.
     #[arg(long, default_value = "")]
     address: String,
+    #[command(flatten)]
+    hardware: sdr_rs::source::Hardware,
     /// I/Q samples per second. WAV and SDR++ supply their own rate.
     #[arg(long, default_value_t = 1024000)]
     rate: u32,
-    /// Receiver center in Hz.
-    #[arg(long, default_value_t = 100000000)]
-    center: u64,
+    /// Receiver center in Hz. Defaults to a recording's filename or 100 MHz.
+    #[arg(long)]
+    center: Option<u64>,
     #[arg(long, default_value = "cu8")]
     format: Format,
     /// RTL-SDR device index.
@@ -198,6 +200,9 @@ struct Args {
     /// Run a single-client SDR++ source server on this bind address.
     #[arg(long)]
     server: Option<String>,
+    /// Additional server input preset (JSON SourceConfig). Repeat for multiple choices.
+    #[arg(long)]
+    server_source: Vec<PathBuf>,
     /// Load a saved receiver session from a JSON file.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -236,11 +241,19 @@ fn main() -> Result<()> {
             "Duration must be positive"
         );
     }
+    let center = a
+        .center
+        .or_else(|| match a.source {
+            Input::Wav | Input::Raw => sdr_rs::source::recording_center(&a.address),
+            _ => None,
+        })
+        .unwrap_or(100000000);
     let source = SourceConfig {
         kind: a.source,
         address: a.address,
+        hardware: a.hardware,
         rate: a.rate,
-        center: a.center,
+        center,
         device: a.device,
         gain: a.gain,
         ppm: a.ppm,
@@ -297,12 +310,13 @@ fn main() -> Result<()> {
         });
     }
     let tuning = Tuning {
-        center: a.center,
+        center,
         vfos,
         swap: a.swap,
         dc_block: a.dc_block,
     };
     let plugin_paths = a.extra.plugins.clone();
+    let companion_paths = a.extra.sdrpp_plugins.clone();
     let mut settings = Settings {
         extra: a.extra,
         source,
@@ -354,9 +368,14 @@ fn main() -> Result<()> {
         "SDR++ import requires the GUI feature"
     );
     settings.extra.plugins = plugin_paths;
+    settings.extra.sdrpp_plugins = companion_paths;
     settings.source.bias_tee = a.bias_tee;
     if let Some(bind) = a.server {
-        return protocol::serve(&bind, &settings.source);
+        let mut choices = vec![settings.source];
+        for file in a.server_source {
+            choices.push(serde_json::from_slice(&std::fs::read(file)?)?);
+        }
+        return protocol::serve_list(&bind, &choices);
     }
     let now = std::time::SystemTime::now();
     let path = |file: Option<PathBuf>, audio: bool| -> Result<Option<PathBuf>> {

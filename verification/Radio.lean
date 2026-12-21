@@ -9,3 +9,4 @@ import Radio.Usb
 import Radio.Receiver
 import Radio.Expansion
 import Radio.Release
+import Radio.Upgrade

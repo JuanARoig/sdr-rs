@@ -20,7 +20,7 @@ pub enum Sample {
     F32,
 }
 impl Sample {
-    fn encode(self, x: f32, out: &mut Vec<u8>) {
+    pub(crate) fn encode(self, x: f32, out: &mut Vec<u8>) {
         match self {
             Self::I8 => out.push((x.clamp(-1., 1.) as f64 * 127.).round() as i8 as u8),
             Self::I16 => out.extend_from_slice(
@@ -43,6 +43,7 @@ pub struct Config {
 }
 const TCP_QUEUE: usize = 8;
 pub struct Sink {
+    pub(crate) port: Option<u16>,
     sample: Sample,
     mono: bool,
     tx: Option<mpsc::SyncSender<Vec<u8>>>,
@@ -67,6 +68,11 @@ impl Sink {
             listener.set_nonblocking(true)?;
             (Some(listener), None)
         };
+        let port = listener
+            .as_ref()
+            .map(|l| l.local_addr())
+            .transpose()?
+            .map(|a| a.port());
         let addr = cfg.address.clone();
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(TCP_QUEUE);
         let worker = thread::spawn(move || {
@@ -122,6 +128,7 @@ impl Sink {
             }
         });
         Ok(Some(Self {
+            port,
             sample: cfg.sample,
             mono: cfg.mono,
             tx: Some(tx),

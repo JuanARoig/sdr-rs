@@ -54,23 +54,35 @@ public final class UsbActivity extends NativeActivity {
                 && (device.getProductId() == 0x2832 || device.getProductId() == 0x2838);
     }
 
-    private ArrayList<UsbDevice> radios(UsbManager manager) {
+    private static boolean matchesFamily(UsbDevice dev, int family) {
+        int vendor = dev.getVendorId(), product = dev.getProductId();
+        switch (family) {
+            case 0: return supported(dev);
+            case 1: return vendor == 0x1d50 && (product == 0x604b || product == 0x6089 || product == 0xcc15);
+            case 2: return vendor == 0x1d50 && product == 0x60a1;
+            case 3: return vendor == 0x03eb && product == 0x800c;
+            case 4: return (vendor == 0x38af && product == 0x0001) || matchesFamily(dev, 2);
+            default: return false;
+        }
+    }
+
+    private ArrayList<UsbDevice> radios(UsbManager manager, int family) {
         ArrayList<UsbDevice> devices = new ArrayList<>();
         for (UsbDevice dev : manager.getDeviceList().values()) {
-            if (supported(dev)) devices.add(dev);
+            if (matchesFamily(dev, family)) devices.add(dev);
         }
         Collections.sort(devices, Comparator.comparingInt(UsbDevice::getDeviceId));
         return devices;
     }
 
     // Enumeration uses the same ordering as usbStep. Never request permission here.
-    public synchronized String usbNames() {
+    public synchronized String usbNames(int family) {
         UsbManager manager = getSystemService(UsbManager.class);
         org.json.JSONArray names = new org.json.JSONArray();
         if (manager != null && !destroyed) {
-            for (UsbDevice dev : radios(manager)) {
+            for (UsbDevice dev : radios(manager, family)) {
                 String label = dev.getProductName();
-                names.put(names.length() + " · " + (label == null ? "RTL-SDR" : label));
+                names.put(names.length() + " · " + (label == null ? "USB receiver" : label));
             }
         }
         return names.toString();
@@ -115,7 +127,7 @@ public final class UsbActivity extends NativeActivity {
 
     // Nonnegative index starts a request. -1 polls it. -2 cancels it.
     // Never block the Android UI thread waiting for a permission dialog.
-    public synchronized int usbStep(int index) {
+    public synchronized int usbStep(int index, int family) {
         try {
             if (index < -1 || destroyed) return finishRequest(DETACHED);
             UsbManager manager = getSystemService(UsbManager.class);
@@ -123,7 +135,7 @@ public final class UsbActivity extends NativeActivity {
                 return finishRequest(NO_HOST);
             if (index >= 0) {
                 clearRequest();
-                ArrayList<UsbDevice> devices = radios(manager);
+                ArrayList<UsbDevice> devices = radios(manager, family);
                 if (index >= devices.size()) return NO_DEVICE;
                 target = devices.get(index);
                 if (!manager.hasPermission(target)) {
@@ -133,7 +145,7 @@ public final class UsbActivity extends NativeActivity {
             }
             if (target == null) return DETACHED;
             UsbDevice present = manager.getDeviceList().get(target.getDeviceName());
-            if (present == null || present.getDeviceId() != target.getDeviceId()
+            if (present == null || !matchesFamily(present, family) || present.getDeviceId() != target.getDeviceId()
                     || present.getVendorId() != target.getVendorId()
                     || present.getProductId() != target.getProductId()) return finishRequest(DETACHED);
             if (!manager.hasPermission(present)) return answered ? finishRequest(DENIED) : WAIT;

@@ -45,38 +45,29 @@ impl Source for Hosted {
     }
 }
 pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
-    let name = match cfg.address.as_str() {
-        "sdrplay-module" => "SDRplay",
+    let custom = std::env::var("SDR_RS_SOURCE_NAME").unwrap_or_default();
+    let name = match cfg.address.trim_end_matches("-module") {
+        "custom" if !custom.is_empty() => &custom,
+        "sdrplay" => "SDRplay",
         "rfnm" => "RFNM",
         "hydrasdr" => "HydraSDR",
         "fobossdr" => "FobosSDR",
         "rfspace" => "RFspace",
         _ => bail!("Unknown source module"),
     };
-    let (bin, plugins) = if cfg!(target_os = "macos") {
-        (
-            "/Applications/SDR++.app/Contents/MacOS/sdrpp",
-            "/Applications/SDR++.app/Contents/Plugins",
-        )
-    } else if cfg!(windows) {
-        (
-            r"C:\Program Files\SDR++\sdrpp.exe",
-            r"C:\Program Files\SDR++\modules",
-        )
+    let (bin, plugins) = paths()?;
+    let module = if cfg.address == "custom-module" {
+        std::env::var("SDR_RS_SOURCE_MODULE").context("Set SDR_RS_SOURCE_MODULE")?
     } else {
-        ("/usr/bin/sdrpp", "/usr/lib/sdrpp/plugins")
+        format!("{}_source", cfg.address.trim_end_matches("-module"))
     };
-    let trusted = |key: &str, default: &str| -> Result<PathBuf> {
-        let p = std::env::var_os(key).map_or_else(|| PathBuf::from(default), PathBuf::from);
-        ensure!(
-            p.is_absolute() && p.exists(),
-            "Install SDR++ or set {key} to its absolute path"
-        );
-        Ok(p)
-    };
-    let bin = trusted("SDR_RS_SDRPP", bin)?;
-    let plugins = trusted("SDR_RS_MODULES", plugins)?;
-    let module = format!("{}_source", cfg.address.trim_end_matches("-module"));
+    ensure!(
+        !module.is_empty()
+            && module
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "Invalid module name"
+    );
     let file = plugins.join(format!("{module}.{}", std::env::consts::DLL_EXTENSION));
     ensure!(file.is_file(), "Missing {}", file.display());
     let addr = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
@@ -124,4 +115,113 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         std::thread::sleep(Duration::from_millis(50));
     }
     bail!("SDR++ {name} host did not start")
+}
+
+fn paths() -> Result<(PathBuf, PathBuf)> {
+    let (bin, plugins) = if cfg!(target_os = "macos") {
+        (
+            "/Applications/SDR++.app/Contents/MacOS/sdrpp",
+            "/Applications/SDR++.app/Contents/Plugins",
+        )
+    } else if cfg!(windows) {
+        (
+            r"C:\Program Files\SDR++\sdrpp.exe",
+            r"C:\Program Files\SDR++\modules",
+        )
+    } else {
+        ("/usr/bin/sdrpp", "/usr/lib/sdrpp/plugins")
+    };
+    let trusted = |key: &str, default: &str| -> Result<PathBuf> {
+        let p = std::env::var_os(key).map_or_else(|| PathBuf::from(default), PathBuf::from);
+        ensure!(
+            p.is_absolute() && p.exists(),
+            "Install SDR++ or set {key} to its absolute path"
+        );
+        Ok(p)
+    };
+    let bin = trusted("SDR_RS_SDRPP", bin)?;
+    let plugins = trusted("SDR_RS_MODULES", plugins)?;
+    Ok((bin, plugins))
+}
+/// C++ decoder/sink modules use the original host ABI. The child gets a
+/// disposable profile and a loopback CF32 stream, never the user's SDR++ root.
+pub(crate) struct Companion {
+    host: Host,
+    sink: crate::stream::Sink,
+}
+impl Companion {
+    pub fn open(list: &[String], rate: u32, hz: u64) -> Result<Option<Self>> {
+        if list.is_empty() {
+            return Ok(None);
+        }
+        ensure!(
+            list.len() <= 16 && !cfg!(target_os = "android"),
+            "Use at most 16 desktop modules"
+        );
+        let (bin, dir) = paths()?;
+        let mut modules = Vec::new();
+        let mut instances = serde_json::Map::new();
+        for spec in
+            std::iter::once("network_source=Network Source").chain(list.iter().map(String::as_str))
+        {
+            let (id, label) = spec.split_once('=').context("Use module=instance")?;
+            ensure!(
+                !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && !label.trim().is_empty()
+                    && !instances.contains_key(label),
+                "Invalid or duplicate module instance"
+            );
+            let file = dir.join(format!("{id}.{}", std::env::consts::DLL_EXTENSION));
+            ensure!(file.is_file(), "Missing {}", file.display());
+            if !modules.contains(&file) {
+                modules.push(file);
+            }
+            instances.insert(
+                label.to_string(),
+                serde_json::json!({"module":id,"enabled":true}),
+            );
+        }
+        let sink = crate::stream::Sink::open(&crate::stream::Config {
+            address: "127.0.0.1:0".into(),
+            sample: crate::stream::Sample::F32,
+            ..Default::default()
+        })?
+        .context("Missing loopback output")?;
+        let port = sink.port.context("Not listening")?;
+        let dir =
+            std::env::temp_dir().join(format!("sdr-rs-plugins-{}-{port}", std::process::id()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&dir)?;
+        let mut host = Host { child: None, dir };
+        let main = serde_json::json!({"modulesDirectory":host.dir,"modules":modules,"moduleInstances":instances,"source":"Network","frequency":hz});
+        let network = serde_json::json!({"Network Source":{"host":"127.0.0.1","protocol":"TCP (Client)","port":port,"samplerate":rate,"sampleType":"Float32"}});
+        fs::write(host.dir.join("config.json"), serde_json::to_vec(&main)?)?;
+        fs::write(
+            host.dir.join("network_source_config.json"),
+            serde_json::to_vec(&network)?,
+        )?;
+        host.child = Some(
+            Command::new(&bin)
+                .current_dir(bin.parent().context("Missing binary directory")?)
+                .arg("--autostart")
+                .arg("-r")
+                .arg(&host.dir)
+                .stdin(Stdio::null())
+                .spawn()?,
+        );
+        Ok(Some(Self { host, sink }))
+    }
+    pub fn push(&mut self, iq: &[C]) -> Result<bool> {
+        ensure!(
+            self.host.child.as_mut().unwrap().try_wait()?.is_none(),
+            "SDR++ companion closed"
+        );
+        Ok(self.sink.iq(iq))
+    }
 }

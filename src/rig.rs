@@ -9,7 +9,25 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 
+#[derive(Default)]
+struct Locks {
+    freq: bool,
+    center: bool,
+    mode: bool,
+    power: bool,
+}
+impl Locks {
+    fn denies(&self, cmd: &str) -> bool {
+        match cmd.split_whitespace().next().unwrap_or("") {
+            "F" | "\\set_freq" => self.freq,
+            "M" | "\\set_mode" | "N" | "\\set_ts" => self.mode && !cmd.ends_with(" ?"),
+            "\\start" | "\\stop" | "\\set_powerstat" => self.power,
+            _ => false,
+        }
+    }
+}
 pub struct Rig {
+    locks: Locks,
     listener: TcpListener,
     client: Option<TcpStream>,
     input: Vec<u8>,
@@ -25,11 +43,20 @@ impl Rig {
         listener.set_nonblocking(true)?;
         Ok(Some(Self {
             listener,
+            locks: Locks::default(),
             client: None,
             input: vec![],
             selected: 0,
             remote_file: false,
         }))
+    }
+    pub fn permissions(&mut self, o: &crate::options::Options) {
+        self.locks = Locks {
+            freq: o.rig_lock_frequency,
+            center: o.rig_lock_center,
+            mode: o.rig_lock_mode,
+            power: o.rig_lock_power,
+        };
     }
     pub fn poll(
         &mut self,
@@ -77,6 +104,35 @@ impl Rig {
                 }
             };
             let reply = match cmd {
+                _ if self.locks.denies(cmd) => report(false),
+                "M ?" | "\\set_mode ?" => "FM WFM AM USB LSB DSB CW RAW\n".into(),
+                "V ?" | "\\set_vfo ?" => {
+                    let names = (0..t.vfos.len())
+                        .map(|i| answer("v", t, rate, false, i).trim().to_owned())
+                        .collect::<Vec<_>>();
+                    format!("{}\n", names.join(" "))
+                }
+                "\\set_powerstat 1" | "\\set_powerstat 0" => {
+                    *paused = cmd.ends_with('0');
+                    report(true)
+                }
+                "s" | "\\get_split_vfo" => {
+                    format!("0\n{}", answer("v", t, rate, false, self.selected))
+                }
+                "t" | "\\get_ptt" => "0\n".into(),
+                "_" | "\\get_info" => format!("sdr-rs {}\n", env!("CARGO_PKG_VERSION")),
+                "n" | "\\get_ts" => format!("{}\n", t.vfos[self.selected].snap_hz),
+                _ if cmd.starts_with("N ") || cmd.starts_with("\\set_ts ") => {
+                    if let Some(step @ 0..=1_000_000) =
+                        cmd.split_whitespace().nth(1).and_then(|n| n.parse().ok())
+                    {
+                        t.vfos[self.selected].snap_hz = step;
+                        report(true)
+                    } else {
+                        report(false)
+                    }
+                }
+
                 "\\get_powerstat" => format!("{}\n", u8::from(!*paused)),
                 "\\start" | "\\stop" => {
                     *paused = cmd == "\\stop";
@@ -114,7 +170,7 @@ impl Rig {
                         report(false)
                     }
                 }
-                _ => answer(cmd, t, rate, can_tune, self.selected),
+                _ => answer(cmd, t, rate, can_tune && !self.locks.center, self.selected),
             };
             if matches!(cmd, "q" | "\\quit") || c.write_all(reply.as_bytes()).is_err() {
                 self.disconnect(recorder, rate, paused);
@@ -187,6 +243,16 @@ fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool, index: usize
     "RPRT -1\n".into()
 }
 
+#[test]
+fn separate_locks() {
+    let l = Locks {
+        freq: true,
+        power: true,
+        ..Default::default()
+    };
+    assert!(l.denies("F 1") && l.denies("\\set_freq 100000") && l.denies("\\start"));
+    assert!(!l.denies("M USB 2300") && !l.denies("f"));
+}
 #[test]
 fn tune_inside_band() {
     let mut t = Tuning::default();

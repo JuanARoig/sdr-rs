@@ -421,3 +421,105 @@ fn fixed_if_follows_rig_and_sends_dial_changes() -> Result<()> {
     session.commands.send(Control::Stop)?;
     Ok(())
 }
+#[test]
+fn independent_module_files_and_network_rate() -> Result<()> {
+    use sdr_rs::decoder::Kind;
+    use sdr_rs::options::{DecoderProfile, RecorderProfile};
+    let rx = UdpSocket::bind("127.0.0.1:0")?;
+    rx.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut s = Settings {
+        audio: false,
+        udp_audio: rx.local_addr()?.to_string(),
+        ..Default::default()
+    };
+    let dir = std::env::temp_dir().join(format!("sdr-rs-modules-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    s.extra.udp_packet = 81;
+    s.extra.udp_mono = true;
+    s.extra.network_rate = 8000;
+    s.extra.udp_audio_format = sdr_rs::stream::Sample::I8;
+    s.tuning.vfos.push(sdr_rs::dsp::Vfo {
+        offset: -60000,
+        mode: Mode::AM,
+        ..Default::default()
+    });
+    for id in 0..2 {
+        s.extra.recorders.push(RecorderProfile {
+            enabled: true,
+            audio: dir.join(format!("{id}.wav")).to_string_lossy().into_owned(),
+            options: sdr_rs::sink::RecordOptions {
+                vfo: Some(id),
+                mono: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        s.extra.decoders.push(DecoderProfile {
+            decoder: Kind::Meteor,
+            decoder_vfo: id + 1,
+            decoder_out: dir.join(format!("{id}.s")).to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+    }
+    let r = run(
+        s,
+        RunOptions {
+            seconds: Some(0.02),
+            ..Default::default()
+        },
+    )?;
+    let mut buf = [0; 128];
+    let mut count = 0;
+    while count < 160 {
+        let n = rx.recv(&mut buf)?;
+        assert!((1..=81).contains(&n));
+        count += n;
+    }
+    assert_eq!(count, 160);
+    for id in 0..2 {
+        assert_eq!(
+            hound::WavReader::open(dir.join(format!("{id}.wav")))?.duration(),
+            r.frames as u32
+        );
+        assert!(fs::metadata(dir.join(format!("{id}.s")))?.len() > 2000);
+    }
+    assert_ne!(fs::read(dir.join("0.wav"))?, fs::read(dir.join("1.wav"))?);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+#[test]
+fn hermes_loopback() -> Result<()> {
+    let u = UdpSocket::bind("127.0.0.1:0")?;
+    u.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut c = SourceConfig {
+        kind: Input::Native,
+        address: "hermes".into(),
+        rate: 192000,
+        center: 7100000,
+        ..Default::default()
+    };
+    c.hardware.endpoint = u.local_addr()?.to_string();
+    let mut src = c.open()?;
+    let mut data = [0; 1032];
+    for id in [0, 1, 2] {
+        assert_eq!(u.recv(&mut data)?, 1032);
+        assert_eq!(data[11], id << 1);
+    }
+    let (n, a) = u.recv_from(&mut data)?;
+    assert_eq!(n, 64);
+    assert_eq!(&data[..4], &[239, 254, 4, 129]);
+    data.fill(0);
+    data[..4].copy_from_slice(&[239, 254, 1, 6]);
+    data[8..11].fill(127);
+    data[520..523].fill(127);
+    data[19] = 64;
+    u.send_to(&data, a)?;
+    let mut b = [C::ZERO; 128];
+    assert_eq!(src.read(&mut b[..3])?, 3);
+    assert_eq!(b[0].re, 0.5);
+    assert_eq!(src.read(&mut b)?, 123);
+    drop(src);
+    assert_eq!(u.recv(&mut data)?, 64);
+    assert_eq!(data[3], 0);
+    Ok(())
+}

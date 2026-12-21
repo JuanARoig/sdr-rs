@@ -26,7 +26,7 @@ Leave **Bias tee** off unless your equipment is designed to receive DC power thr
 
 ### Pixel 6 Pro test
 
-We tested a v0.5.0 build on Android 16 with a Nooelec NESDR SMArt v5 connected by USB. **99.9 FM** came through clearly on the phone’s speaker. The app delivered 7,944,000 audio frames in 165.5 seconds with none missing or dropped. [Test details](android/README.md#pixel-6-pro-with-android-16)
+We tested v0.6.0 on Android 16 with a Nooelec NESDR SMArt v5 connected by USB. **99.9 FM** sounded clear and smooth on the phone’s speaker. The app reported no missing or dropped audio frames during the 125-second test, including time on mute. [Test details](android/README.md#pixel-6-pro-with-android-16)
 
 ## What you can do
 
@@ -36,7 +36,7 @@ We tested a v0.5.0 build on Android 16 with a Nooelec NESDR SMArt v5 connected b
 - Record audio and raw I/Q together, then replay the I/Q to tune a different station in the recording.
 - Connect to an SDR++ server, rtl_tcp or SpyServer. Stream audio or I/Q over TCP or UDP on a trusted network.
 
-[What’s new in v0.5.0](docs/v0.5.0.md) covers desktop drivers, decoders, DSP plugins, rig control and SDR++ profile import.
+[Changes in v0.6.0](docs/v0.6.0.md) · [Write a Rust DSP plugin](docs/plugins.md) · [v0.5.0 guide](docs/v0.5.0.md)
 
 ## Build from source
 

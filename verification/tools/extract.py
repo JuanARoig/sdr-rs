@@ -121,6 +121,7 @@ profiles = [
     "headless",
     "dsp",
     "io",
+    "plugin",
     "unit",
     "desktop_driver",
     "usb_driver",
@@ -155,6 +156,36 @@ for profile in ("desktop", "android"):
         r"Vfo::in_capture\(", r"Osc::tick\(",
     ))
 checks += [
+    ("usbFamilyBeforeDriver", "android", r"^fn usb\(",
+     r" = family\(", r" = callback::open\("),
+    ("usbRateBeforeVendor", "android", r"^fn (?:engine::)?run\(",
+     r" = validate_rate\(", r" = usb\("),
+    ("usbFdBeforeTune", "android", r"^fn callback::open\(",
+     r" as AsRawFd>::as_raw_fd\(", r" as source::Source>::tune\("),
+
+    ("metisLength", "desktop", r"^fn metis\(",
+     r" = Eq\(.*const 1032_usize", r"::as_chunks::<512>"),
+    ("rfspaceLength", "desktop", r"^fn rfspace\(",
+     r" = Ge\(.*const 8_usize", r"::as_chunks::<4>"),
+    ("spectranLength", "desktop", r"^fn chunk\(",
+     r"RangeInclusive::<usize>::contains", r"::read_exact\("),
+    ("modeSaveBeforeRecall", "desktop", r"^fn dsp::.*::set_mode\(",
+     r"ModeSettings::capture\(", r"ModeSettings::apply\("),
+    ("portRate", "desktop", r"^fn playback::.*::open\(",
+     r"AudioRate::new\(", r"libloading::Library::get::"),
+    ("udpLimit", "desktop", r"^fn sink::.*::send\(_1: &UdpSink,",
+     r"RangeInclusive::<usize>::contains", r"UdpSocket::send\("),
+    ("remoteSourceIndex", "desktop", r"^fn remote::.*::apply\(_1: &mut Server,",
+     r"SourceConfig\]>::get::<usize>", r"SourceConfig as Clone>::clone\("),
+    ("companionBeforeSpawn", "desktop", r"^fn host::<impl .*::open\(",
+     r"stream::Sink::open\(", r"Command::spawn\("),
+    ("meteorCorrection", "desktop", r"^fn decoder::.*::push\(_1: &mut Meteor,",
+     r"Meteor::correct\(", r"::extend::<\[u8; 2\]>"),
+    ("vendorContext", "desktop", r"^fn receivers::open\(",
+     r"CString::new::", r"libloading::Library::get::"),
+    ("validateCompanionModules", "desktop", r"^fn (?:engine::)?run\(",
+     r"Settings::validate\(", r"Companion::open\("),
+
     ("rspVersionBeforeEnumeration", "desktop", r"^fn sdrplay::open\(",
      r" = compatible\(", r' = const "sdrplay_api_GetDevices";'),
     ("vendorLibraryFile", "desktop", r"^fn native::load\(",
@@ -383,7 +414,7 @@ checks += [
         "cli",
         r"^fn main\(",
         r"Parser>::parse\(",
-        r" = (Session::start|serve)\(",
+        r" = (Session::start|serve_list)\(",
     ),
     (
         "spyRate",
@@ -404,7 +435,7 @@ checks += [
         "desktop",
         r"^fn (?:engine::)?run\(",
         r" as source::Source>::read\(",
-        r"(Recorders::write|Speaker::write|UdpSink::audio|UdpSink::iq)\(",
+        r"(Recorders::write|Speaker::write|UdpSink::send)\(",
     ),
     (
         "firstRead",
@@ -459,7 +490,7 @@ def lookup(profile, method, names):
         x for x in allMir[profile] if re.search("(?:^fn |::)" + method + r"\(", x[0])
     ]
     m = re.fullmatch(
-        r"_2 = discriminant\((?:_1|\(\(\*_1\)\.0: source::Input\))\);\s+switchInt\(move _2\) -> \[(.*)\];",
+        r"_2 = discriminant\((?:_1|\(\(\*_1\)\.1: source::Input\))\);\s+switchInt\(move _2\) -> \[(.*)\];",
         bs[0][4].strip(),
     )
     assert m, title
@@ -577,6 +608,20 @@ for key, val in statuses:
     out += f"def USB_{key} : Int := {int(val)}\n"
 [vendor] = re.findall(r"device\.getVendorId\(\) == (0x[0-9a-f]+)", bridge)
 products = re.findall(r"device\.getProductId\(\) == (0x[0-9a-f]+)", bridge)
+family_ids = re.findall(r'"([a-z0-9]+)" => Some\((\d+)\)', native)
+assert [name for name, _ in family_ids] == ["hackrf", "airspy", "airspyhf", "hydrasdr"]
+out += f"def familyIds : List Nat := {[int(i) for _, i in family_ids]}\n"
+patterns = re.findall(r"case ([1-4]): return (.*);", bridge)
+assert len(patterns) == 4 and "matchesFamily(dev, 2)" in patterns[-1][1]
+entries = []
+for family, expr in patterns:
+    [vid] = re.findall(r"vendor == (0x[0-9a-f]+)", expr)
+    for pid in re.findall(r"product == (0x[0-9a-f]+)", expr):
+        entries.append(f"({family}, {vid}, {pid})")
+out += "def vendorUsb : List (Nat × Nat × Nat) := [" + ", ".join(entries) + "]\n"
+for constant in ["W","H"]:
+    [n] = re.findall(r"const " + constant + r": usize = (\d+);", (repo/"src/gui/scope.rs").read_text())
+    out += f"def waterfall{constant} : Nat := {n}\n"
 out += f"def usbVendor : Nat := {vendor}\n"
 out += "def usbProducts : List Nat := [" + ", ".join(products) + "]\n"
 (dst / "Tables.lean").write_text(out + "end Radio.Tables\n")

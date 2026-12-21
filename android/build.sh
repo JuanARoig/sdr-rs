@@ -39,12 +39,17 @@ for abi in "${targets[@]}"; do
   cargo build --locked --lib --release --target "$target"
   mkdir -p "$out/lib/$abi"
   cp "target/$target/release/libsdr_rs.so" "$out/lib/$abi/"
-  libs+=("lib/$abi/libsdr_rs.so")
+  bash android/drivers.sh "$llvm/${triple}28-clang" "$out/lib/$abi"
+  for driver in sdr_rs usb1.0 airspy airspyhf hackrf hydrasdr; do
+    libs+=("lib/$abi/lib$driver.so")
+  done
 done
 "$tools/aapt2" link -I "$sdk/platforms/android-35/android.jar" \
     --manifest android/app/src/main/AndroidManifest.xml -o "$out/raw.apk"
+mkdir -p "$out/assets"
+cp android/USB-NOTICES.txt "$out/assets/"
 cd "$out"
-zip -q -0 raw.apk classes.dex "${libs[@]}"
+zip -q -0 raw.apk assets/USB-NOTICES.txt classes.dex "${libs[@]}"
 "$tools/zipalign" -f -P 16 4 raw.apk aligned.apk
 if [[ ! -f debug.keystore ]]; then
     keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \

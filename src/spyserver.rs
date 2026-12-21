@@ -56,13 +56,18 @@ impl Client {
         let first = word(&info, 10);
         let last = word(&info, 4).min(31);
         let decimation = (first..=last)
-            .filter(|d| max >> d >= 8000)
+            .filter(|d| max >> d >= 8000 && cfg.hardware.spy_decimation.is_none_or(|n| n == *d))
             .min_by_key(|d| (max >> d).abs_diff(cfg.rate))
             .context("No usable SpyServer sample rate")?;
         let rate = max >> decimation;
         validate_rate(rate)?;
         let format = match word(&info, 11) {
-            0 => 2,
+            0 => match cfg.hardware.spy_format {
+                None | Some(Format::Cs16) => 2,
+                Some(Format::Cu8) => 1,
+                Some(Format::Cf32) => 4,
+                _ => anyhow::bail!("Use cu8, cs16 or cf32 for SpyServer"),
+            },
             forced => forced,
         };
         ensure!((1..=4).contains(&format), "Unsupported SpyServer encoding");

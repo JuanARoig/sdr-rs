@@ -22,11 +22,13 @@ pub enum Kind {
     M17,
 }
 pub struct Update {
+    pub instance: usize,
     pub message: String,
     pub image: Option<([usize; 2], Vec<u8>)>,
 }
 fn decoded_message(s: String) -> Update {
     Update {
+        instance: 0,
         message: s,
         image: None,
     }
@@ -106,6 +108,9 @@ impl Decoder {
                     4 * opt.meteor_baud,
                     Receiver::Satellite(Meteor {
                         oqpsk: opt.oqpsk,
+                        turns: opt.meteor_turns % 4,
+                        conjugate: opt.meteor_conjugate,
+                        coarse: TAU * opt.meteor_offset as f32 / (4 * opt.meteor_baud) as f32,
                         ..Default::default()
                     }),
                 )
@@ -118,7 +123,18 @@ impl Decoder {
                     rate >= 1_000_000,
                     "ATV requires at least 1 MS/s around the video carrier"
                 );
-                (rate, Receiver::Tv(Video::new(rate, opt.ntsc)))
+                ensure!(
+                    (0.01..=0.8).contains(&opt.atv_level)
+                        && (0.0..=0.2).contains(&opt.atv_horizontal)
+                        && opt.atv_vertical <= 64,
+                    "Invalid ATV sync settings"
+                );
+                let mut tv = Video::new(rate, opt.ntsc);
+                tv.threshold = opt.atv_level;
+                tv.left = opt.atv_horizontal;
+                tv.extra = opt.atv_vertical;
+                tv.invert = opt.atv_invert;
+                (rate, Receiver::Tv(tv))
             }
         };
         Ok((Tap::new(input, rate, off)?, rx))
@@ -145,11 +161,16 @@ impl Decoder {
                 }
                 if m.count >= 18000 {
                     m.count = 0;
-                    update = Some(decoded_message(format!(
-                        "Meteor {} kBd, {} soft symbols",
-                        self.opt.meteor_baud / 1000,
-                        m.total
-                    )));
+                    let carrier = (m.freq + m.coarse) * 4. * self.opt.meteor_baud as f32 / TAU;
+                    update = Some(Update {
+                        instance: 0,
+                        message: format!(
+                            "Meteor {} kBd, {} soft symbols, carrier {carrier:+.0} Hz",
+                            self.opt.meteor_baud / 1000,
+                            m.total
+                        ),
+                        image: Some(([160, 160], m.constellation())),
+                    });
                 }
             }
             Receiver::Tv(tv) => {
@@ -162,8 +183,17 @@ impl Decoder {
                         }
                         if tv.fields.is_multiple_of(4) {
                             update = Some(Update {
-                                message: format!("ATV {w}×{h}, field {}", tv.fields),
-                                image: Some((tv.size, pixels)),
+                                instance: 0,
+                                message: format!(
+                                    "ATV {w}×{h}, field {}, sync {:.0}%",
+                                    tv.fields,
+                                    tv.threshold * 100.
+                                ),
+                                image: Some(if self.opt.atv_scope {
+                                    ([384, 128], tv.scope())
+                                } else {
+                                    (tv.size, pixels)
+                                }),
                             });
                         }
                     }
@@ -203,6 +233,9 @@ impl Decoder {
 }
 
 struct Speech {
+    previous: Option<u16>,
+    missed: u64,
+    power: f32,
     demod: SoftDemodulator,
     codec: codec2::Codec2,
     audio: VecDeque<f32>,
@@ -214,6 +247,9 @@ struct Speech {
 impl Speech {
     fn new() -> Self {
         Self {
+            previous: None,
+            missed: 0,
+            power: 0.,
             demod: SoftDemodulator::new(),
             codec: codec2::Codec2::new(codec2::Codec2Mode::MODE_3200),
             audio: VecDeque::new(),
@@ -233,11 +269,25 @@ impl Speech {
         {
             return None;
         }
-        let msg = format!("M17 {:?} → {:?}", lsf.source(), lsf.destination());
+        let meta = lsf
+            .meta()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let msg = format!(
+            "M17 {:?} → {:?} · CAN {} · META {meta} · deviation {:.0} Hz",
+            lsf.source(),
+            lsf.destination(),
+            lsf.channel_access_number(),
+            self.power.sqrt()
+        );
+        self.previous = None;
+        self.missed = 0;
         self.active = Some(lsf);
         Some(msg)
     }
     fn push(&mut self, d: f32) -> Option<String> {
+        self.power += 0.001 * (d * d - self.power);
         self.gap += 1;
         if self.gap == 9600 {
             self.active = None;
@@ -271,12 +321,30 @@ impl Speech {
             self.lich = m17::LichCollection::new();
         }
         self.lich.set_segment(f.lich_idx, f.lich_part);
-        let status = if self.active.is_none() {
+        let mut status = if self.active.is_none() {
             self.link(m17::LsfFrame(self.lich.try_assemble()?))
         } else {
             None
         };
-        self.active.as_ref()?;
+        let link = self.active.as_ref()?;
+        if let Some(last) = self.previous {
+            let skipped = f.frame_number.wrapping_sub(last.wrapping_add(1)) & 0x7fff;
+            if skipped < 0x4000 {
+                self.missed += u64::from(skipped);
+            }
+        }
+        self.previous = Some(f.frame_number);
+        if status.is_none() && (f.frame_number.is_multiple_of(25) || f.end_of_stream) {
+            status = Some(format!(
+                "M17 {:?} → {:?} · CAN {} · frame {} · {} missed · RMS deviation {:.0} Hz",
+                link.source(),
+                link.destination(),
+                link.channel_access_number(),
+                f.frame_number,
+                self.missed,
+                self.power.sqrt()
+            ));
+        }
         if self.audio.len() > 4800 {
             self.audio.clear()
         }
@@ -303,6 +371,11 @@ impl Speech {
 // Negative-modulation AM. Detect the long vertical pulse and short horizontal
 // sync tips, then resample each active line to a constant width.
 struct Video {
+    threshold: f32,
+    left: f32,
+    extra: usize,
+    invert: bool,
+    last_line: Vec<f32>,
     line: f32,
     size: [usize; 2],
     peak: f32,
@@ -317,6 +390,11 @@ struct Video {
 impl Video {
     fn new(rate: u32, ntsc: bool) -> Self {
         Self {
+            threshold: 0.15,
+            left: 0.09,
+            extra: 0,
+            invert: false,
+            last_line: vec![],
             line: rate as f32 / if ntsc { 15734.26 } else { 15625. },
             size: [384, if ntsc { 240 } else { 288 }],
             peak: 0.,
@@ -329,31 +407,48 @@ impl Video {
             locked: false,
         }
     }
+    fn scope(&self) -> Vec<u8> {
+        let mut plot = vec![0; 384 * 128];
+        for x in 0..384 {
+            plot[((1. - self.threshold) * 127.) as usize * 384 + x] = 90;
+            if let Some(&v) = self.last_line.get(x * self.last_line.len() / 384) {
+                plot[((1. - v) * 127.).clamp(0., 127.) as usize * 384 + x] = 255;
+            }
+        }
+        plot
+    }
     fn push(&mut self, a: f32) -> Option<Vec<u8>> {
         self.peak = (self.peak * 0.99999).max(a);
         self.floor = (self.floor + self.peak * 0.00001).min(a);
         let span = (self.peak - self.floor).max(1e-6);
-        let y = (self.peak - a) / span;
+        let y = if self.invert {
+            (a - self.floor) / span
+        } else {
+            (self.peak - a) / span
+        };
         if self.row.len() < (self.line * 1.25) as usize {
             self.row.push(y);
         }
-        if y < 0.15 {
+        if y < self.threshold {
             self.sync = self.sync.saturating_add(1);
             return None;
         }
         let pulse = std::mem::take(&mut self.sync) as f32 / self.line;
         if pulse > 0.24 {
             self.locked = true;
-            self.skip = if self.size[1] == 240 { 15 } else { 17 };
+            self.skip = self.extra + if self.size[1] == 240 { 15 } else { 17 };
             self.pixels.clear();
             self.row.clear();
         } else if self.locked && (0.04..0.12).contains(&pulse) {
             if self.skip != 0 {
                 self.skip -= 1;
             } else if self.row.len() as f32 > self.line * 0.9 {
+                self.last_line.clone_from(&self.row);
                 for i in 0..self.size[0] {
-                    let j = ((0.09 + 0.80 * i as f32 / self.size[0] as f32) * self.line) as usize;
-                    self.pixels.push(((self.row[j] - 0.27) * 350.) as u8);
+                    let j =
+                        ((self.left + 0.80 * i as f32 / self.size[0] as f32) * self.line) as usize;
+                    self.pixels
+                        .push(((self.row[j.min(self.row.len() - 1)] - 0.27) * 350.) as u8);
                 }
                 if self.pixels.len() == self.size[0] * self.size[1] {
                     self.fields += 1;
@@ -372,6 +467,10 @@ impl Video {
 // carrier loop. Preserve the inherent QPSK quadrant ambiguity in soft output.
 #[derive(Default)]
 struct Meteor {
+    coarse: f32,
+    turns: u8,
+    conjugate: bool,
+    points: VecDeque<C>,
     phase: f32,
     freq: f32,
     time: f32,
@@ -386,11 +485,34 @@ struct Meteor {
     total: u64,
 }
 impl Meteor {
+    fn constellation(&self) -> Vec<u8> {
+        let mut plot = vec![0u8; 160 * 160];
+        for i in 0..160 {
+            plot[80 * 160 + i] = 45;
+            plot[i * 160 + 80] = 45;
+        }
+        for p in &self.points {
+            let x = (80. + 48. * p.re).clamp(0., 159.) as usize;
+            let y = (80. - 48. * p.im).clamp(0., 159.) as usize;
+            let px = &mut plot[y * 160 + x];
+            *px = px.saturating_add(90);
+        }
+        plot
+    }
+    fn correct(&self, v: C) -> C {
+        let z = if self.conjugate { v.conj() } else { v };
+        match self.turns {
+            1 => C::new(-z.im, z.re),
+            2 => -z,
+            3 => C::new(z.im, -z.re),
+            _ => z,
+        }
+    }
     fn push(&mut self, input: &[C]) -> Vec<u8> {
         let mut bytes = vec![];
         for &s in input {
             let mut x = s * C::from_polar(1., -self.phase);
-            self.phase = (self.phase + self.freq).rem_euclid(TAU);
+            self.phase = (self.phase + self.freq + self.coarse).rem_euclid(TAU);
             if self.oqpsk {
                 self.delay.push_back(x.re);
                 if self.delay.len() < 3 {
@@ -414,6 +536,11 @@ impl Meteor {
                 let angle = (v.im * v.re.signum() - v.re * v.im.signum()).clamp(-1., 1.);
                 self.freq = (self.freq + 0.0006 * angle).clamp(-0.18, 0.18);
                 self.phase += 0.06 * angle;
+                let v = self.correct(v);
+                if self.points.len() == 2048 {
+                    self.points.pop_front();
+                }
+                self.points.push_back(v);
                 bytes.extend([v.re, v.im].map(|y| (y * 100.).clamp(-127., 127.) as i8 as u8));
                 self.count += 1;
                 self.total += 1;
@@ -577,6 +704,20 @@ mod tests {
                 assert_eq!(pages, ["POCSAG 128/3 HI"]);
             }
         }
+    }
+    #[test]
+    fn quadrant_corrections_and_scope() {
+        let mut m = Meteor {
+            turns: 1,
+            conjugate: true,
+            ..Default::default()
+        };
+        assert_eq!(m.correct(C::new(1., 2.)), C::new(2., 1.));
+        m.push(&[C::ONE; 10000]);
+        assert_eq!(m.points.len(), 2048);
+        assert_eq!(m.constellation().len(), 160 * 160);
+        let tv = Video::new(2000000, false);
+        assert_eq!(tv.scope().len(), 384 * 128);
     }
     #[test]
     fn meteor_stays_aligned_across_reads() {

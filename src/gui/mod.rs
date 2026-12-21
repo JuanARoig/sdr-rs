@@ -83,6 +83,10 @@ struct Bookmark {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
+    theme: u8,
+    colors: [[u8; 3]; MAX_VFOS],
+    center_mode: bool,
+    detect_center: bool,
     converters: std::collections::BTreeMap<String, i64>,
     scale: f32,
     decay: f32,
@@ -115,6 +119,10 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            theme: 0,
+            colors: std::array::from_fn(|i| color(i).to_array()[..3].try_into().unwrap()),
+            center_mode: false,
+            detect_center: true,
             converters: Default::default(),
             scale: 1.,
             decay: 8.,
@@ -146,11 +154,13 @@ impl Default for Preferences {
     }
 }
 struct Radio {
+    #[cfg(feature = "audio")]
+    pa_devices: Vec<(i32, String)>,
     #[cfg(all(target_os = "android", feature = "rtl"))]
     usb: crate::android_usb::Access,
     layout_epoch: u64,
-    decoded: String,
-    preview: Option<egui::TextureHandle>,
+    decoded: std::collections::BTreeMap<usize, String>,
+    preview: std::collections::BTreeMap<usize, egui::TextureHandle>,
     profile_path: String,
     plugin_path: String,
     converter_name: String,
@@ -184,29 +194,42 @@ struct Radio {
     show_controls: bool,
     stopping: bool,
 }
+fn style(ctx: &egui::Context, theme: u8) {
+    let mut style = (*ctx.style()).clone();
+    style.visuals = egui::Visuals::dark();
+    style.visuals.panel_fill = PANEL;
+    style.visuals.window_fill = PANEL;
+    style.visuals.extreme_bg_color = BG;
+    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(35, 51, 68);
+    style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(35, 51, 68);
+    style.visuals.selection.bg_fill = Color32::from_rgb(20, 95, 97);
+    style.visuals.override_text_color = Some(Color32::from_rgb(212, 224, 236));
+    style.spacing.item_spacing = vec2(7., 7.);
+    style.spacing.button_padding = vec2(9., 5.);
+    style.spacing.interact_size.y = if cfg!(target_os = "android") {
+        32.
+    } else {
+        25.
+    };
+    match theme {
+        1 => style.visuals = egui::Visuals::light(),
+        2 => style.visuals = egui::Visuals::dark(),
+        3 => {
+            style.visuals.panel_fill = Color32::BLACK;
+            style.visuals.window_fill = Color32::BLACK;
+            style.visuals.override_text_color = Some(Color32::WHITE);
+            style.visuals.selection.bg_fill = Color32::from_rgb(90, 52, 0);
+        }
+        _ => {}
+    }
+    ctx.set_style(style);
+}
 impl Radio {
     fn new(
         ctx: &egui::Context,
         dir: PathBuf,
         #[cfg(all(target_os = "android", feature = "rtl"))] activity: android_activity::AndroidApp,
     ) -> Self {
-        let mut style = (*ctx.style()).clone();
-        style.visuals = egui::Visuals::dark();
-        style.visuals.panel_fill = PANEL;
-        style.visuals.window_fill = PANEL;
-        style.visuals.extreme_bg_color = BG;
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(35, 51, 68);
-        style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(35, 51, 68);
-        style.visuals.selection.bg_fill = Color32::from_rgb(20, 95, 97);
-        style.visuals.override_text_color = Some(Color32::from_rgb(212, 224, 236));
-        style.spacing.item_spacing = vec2(7., 7.);
-        style.spacing.button_padding = vec2(9., 5.);
-        style.spacing.interact_size.y = if cfg!(target_os = "android") {
-            32.
-        } else {
-            25.
-        };
-        ctx.set_style(style);
         let (plans, palettes) = assets::load();
         let prefs_file = dir.join("receiver.json");
         #[cfg(not(target_os = "android"))]
@@ -232,6 +255,7 @@ impl Radio {
         prefs.plan = prefs.plan.min(plans.len() - 1);
         prefs.palette = prefs.palette.min(palettes.len() - 1);
         prefs.zoom = prefs.zoom.clamp(1., 128.);
+        style(ctx, prefs.theme);
         prefs.step = prefs.step.clamp(1, 1000000);
         let dir_has_config = prefs_file.is_file();
         let demo = prefs.settings.source.kind == Input::Demo;
@@ -239,8 +263,8 @@ impl Radio {
             #[cfg(all(target_os = "android", feature = "rtl"))]
             usb: crate::android_usb::Access::new(activity),
             layout_epoch: 0,
-            decoded: String::new(),
-            preview: None,
+            decoded: Default::default(),
+            preview: Default::default(),
             profile_path: String::new(),
             plugin_path: String::new(),
             converter_name: String::new(),
@@ -262,6 +286,8 @@ impl Radio {
             confirm_bias: false,
             #[cfg(all(feature = "audio", not(target_os = "android")))]
             outputs: vec![],
+            #[cfg(feature = "audio")]
+            pa_devices: vec![],
             samples: 0,
             note: String::new(),
             scope: Default::default(),
@@ -316,18 +342,24 @@ impl Radio {
             self.scope = Default::default();
             self.samples = 0;
             self.decoded.clear();
-            self.preview = None;
+            self.preview.clear();
             self.levels.clear();
             self.details.clear();
             self.stations.clear();
             self.tones.clear();
         }
         #[cfg(all(target_os = "android", feature = "rtl"))]
-        let usb = if self.prefs.settings.source.kind == Input::Rtl {
-            match self.usb.step(self.prefs.settings.source.device) {
+        let source = &self.prefs.settings.source;
+        #[cfg(all(target_os = "android", feature = "rtl"))]
+        let usb = if let Some(family) = match source.kind {
+            Input::Rtl => Some(0),
+            Input::Native => crate::native::family(&source.address),
+            _ => None,
+        } {
+            match self.usb.step(source.device, family) {
                 Ok(Some(fd)) => Some(fd),
                 Ok(None) => {
-                    self.note = "Waiting for RTL-SDR USB permission…".into();
+                    self.note = "Waiting for USB permission…".into();
                     return;
                 }
                 Err(e) => {
@@ -394,13 +426,17 @@ impl Radio {
         for e in s.events.try_iter() {
             match e {
                 Event::Decoded(u) => {
-                    self.decoded = u.message;
+                    let id = u.instance;
+                    self.decoded.insert(id, u.message);
                     if let Some((size, data)) = u.image {
-                        self.preview = Some(ctx.load_texture(
-                            "ATV",
-                            egui::ColorImage::from_gray(size, &data),
-                            egui::TextureOptions::LINEAR,
-                        ));
+                        self.preview.insert(
+                            id,
+                            ctx.load_texture(
+                                format!("decoder {id}"),
+                                egui::ColorImage::from_gray(size, &data),
+                                egui::TextureOptions::LINEAR,
+                            ),
+                        );
                     }
                 }
                 Event::Menu(menu) => {
@@ -462,6 +498,13 @@ impl Radio {
     fn recall(&mut self, i: usize) {
         let p = &mut self.prefs;
         let b = &p.library.current().items[i];
+        if p.center_mode
+            && (tunable(p.settings.source.kind)
+                || p.settings.extra.rig_if != 0
+                || self.session.is_none())
+        {
+            p.settings.tuning.center = b.hz;
+        }
         if select_frequency(
             &mut p.settings.tuning,
             self.active,
@@ -472,7 +515,7 @@ impl Radio {
                 || self.session.is_none(),
         ) {
             let v = &mut p.settings.tuning.vfos[self.active];
-            v.mode = b.mode;
+            v.set_mode(b.mode);
             v.bandwidth = b.bw;
         } else {
             self.note = "Bookmark is outside this input's passband".into();
@@ -561,7 +604,7 @@ impl eframe::App for Radio {
                 if compact && self.show_controls {
                     egui::Frame::new()
                         .inner_margin(10)
-                        .fill(PANEL)
+                        .fill(ctx.style().visuals.panel_fill)
                         .show(ui, |ui| {
                             egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
                         });
@@ -583,6 +626,11 @@ impl eframe::App for Radio {
                 Input::Raw
             };
             src.address = file.to_string_lossy().into_owned();
+            if self.prefs.detect_center
+                && let Some(hz) = crate::source::recording_center(&src.address)
+            {
+                self.prefs.settings.tuning.center = hz;
+            }
             self.show_controls = true;
         }
         if old.center != self.prefs.settings.tuning.center {
