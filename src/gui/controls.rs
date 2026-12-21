@@ -109,8 +109,19 @@ impl Radio {
             }
             if t.vfos.len() > 1
                 && self.recording == Paths::default()
-                && s.extra.decoders.is_empty()
-                && s.extra.recorders.is_empty()
+                && !s
+                    .extra
+                    .decoders
+                    .iter()
+                    .any(|j| live || j.decoder_vfo == self.active + 1)
+                && !s
+                    .extra
+                    .recorders
+                    .iter()
+                    .any(|j| live || j.options.vfo == Some(self.active))
+                && s.extra.iq_vfo != Some(self.active + 1)
+                && (s.extra.decoder == crate::decoder::Kind::Off
+                    || s.extra.decoder_vfo != self.active + 1)
                 && !s
                     .extra
                     .streams
@@ -125,6 +136,18 @@ impl Radio {
                     .clicked()
             {
                 t.vfos.remove(self.active);
+                for j in &mut s.extra.decoders {
+                    if j.decoder_vfo > self.active + 1 {
+                        j.decoder_vfo -= 1;
+                    }
+                }
+                for j in &mut s.extra.recorders {
+                    if let Some(v) = &mut j.options.vfo
+                        && *v > self.active
+                    {
+                        *v -= 1;
+                    }
+                }
                 self.prefs.colors.remove(self.active);
                 for r in &mut s.extra.streams {
                     if r.vfo > self.active + 1 {
@@ -214,6 +237,7 @@ impl Radio {
         });
         ui.horizontal_wrapped(|ui| {
             let v = &mut self.prefs.settings.tuning.vfos[self.active];
+            ui.checkbox(&mut v.auxiliary, "Exclude from mixed audio");
             for mode in Mode::ALL {
                 if ui
                     .selectable_label(v.mode == mode, format!("{mode:?}"))
@@ -272,6 +296,27 @@ impl Radio {
         }
         ui.add_space(14.);
     }
+    fn auxiliary(
+        ui: &mut Ui,
+        t: &mut crate::engine::Tuning,
+        colors: &mut Vec<[u8; 3]>,
+        index: &mut usize,
+    ) {
+        if ui.button("New independent VFO").clicked() {
+            let off = t.vfos.get(index.saturating_sub(1)).map_or(0, |v| v.offset);
+            *index = t.auxiliary(off);
+            sync_colors(colors, t.vfos.len());
+        }
+        if let Some(v) = index.checked_sub(1).and_then(|i| t.vfos.get_mut(i))
+            && v.auxiliary
+        {
+            ui.add(
+                DragValue::new(&mut v.offset)
+                    .prefix("Offset ")
+                    .suffix(" Hz"),
+            );
+        }
+    }
     fn network_controls(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(self.session.is_none(), |ui| {
             let s = &mut self.prefs.settings;
@@ -321,56 +366,110 @@ impl Radio {
                     });
                 });
             }
+        });
+        let live = self.session.is_some();
+        ui.add_enabled_ui(
+            !self.waiting_usb() && (!live || (self.samples > 0 && !self.stopping)),
+            |ui| {
+                use crate::stream::Sample;
+                let s = &mut self.prefs.settings;
+                let x = &mut s.extra;
+                ui.separator();
+                if ui.button("Add channel stream").clicked() {
+                    let new_route = crate::stream::Route {
+                        paused: live,
+                        vfo: self.active + 1,
+                        ..Default::default()
+                    };
+                    if live {
+                        self.stream_drafts.push(new_route.clone());
+                    }
+                    x.streams.push(new_route);
+                }
+                let mut remove = None;
+                let routes = if live {
+                    &mut self.stream_drafts
+                } else {
+                    &mut x.streams
+                };
+                for (i, r) in routes.iter_mut().enumerate() {
+                    ui.push_id(("stream", i), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                DragValue::new(&mut r.vfo)
+                                    .range(1..=s.tuning.vfos.len())
+                                    .prefix("VFO "),
+                            );
+                            ui.selectable_value(&mut r.iq, false, "Audio");
+                            if ui.selectable_value(&mut r.iq, true, "I/Q").clicked() {
+                                r.output.mono = false;
+                            }
+                            if !live && ui.button("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                        if r.iq && !live {
+                            Self::auxiliary(ui, &mut s.tuning, &mut self.prefs.colors, &mut r.vfo);
+                        }
+                        field(ui, "Host:port (empty disables)", &mut r.output.address);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut r.udp, true, "UDP");
+                            ui.selectable_value(&mut r.udp, false, "TCP");
+                            if !r.udp {
+                                ui.checkbox(&mut r.output.connect, "Connect as client");
+                            }
+                            if !r.iq {
+                                ui.checkbox(&mut r.output.mono, "Mono");
+                            }
+                            ui.add(
+                                DragValue::new(&mut r.rate)
+                                    .range(8000..=if r.iq { 50000000 } else { 192000 })
+                                    .suffix(" Hz"),
+                            );
+                            for kind in [Sample::I8, Sample::I16, Sample::I32, Sample::F32] {
+                                ui.selectable_value(
+                                    &mut r.output.sample,
+                                    kind,
+                                    format!("{kind:?}"),
+                                );
+                            }
+                        });
+                        if let Some(session) = &self.session {
+                            let active = self.live_streams.contains(&i);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        !r.output.address.trim().is_empty(),
+                                        Button::new(if active { "Apply" } else { "Start stream" }),
+                                    )
+                                    .clicked()
+                                {
+                                    r.paused = false;
+                                    let _ =
+                                        session.commands.send(Control::Stream(i, Some(r.clone())));
+                                }
+                                if ui.button("Stop stream").clicked() {
+                                    r.paused = true;
+                                    let _ = session.commands.send(Control::Stream(i, None));
+                                }
+                            });
+                        } else {
+                            let mut enabled = !r.paused;
+                            if ui.checkbox(&mut enabled, "Start with receiver").changed() {
+                                r.paused = !enabled;
+                            }
+                        }
+                        ui.separator();
+                    });
+                }
+                if let Some(i) = remove {
+                    x.streams.remove(i);
+                }
+            },
+        );
+        ui.add_enabled_ui(!live, |ui| {
+            let s = &mut self.prefs.settings;
             let x = &mut s.extra;
-            ui.separator();
-            if ui.button("Add channel stream").clicked() {
-                x.streams.push(crate::stream::Route {
-                    vfo: self.active + 1,
-                    ..Default::default()
-                });
-            }
-            let mut remove = None;
-            for (i, r) in x.streams.iter_mut().enumerate() {
-                ui.push_id(("stream", i), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            DragValue::new(&mut r.vfo)
-                                .range(1..=s.tuning.vfos.len())
-                                .prefix("VFO "),
-                        );
-                        ui.selectable_value(&mut r.iq, false, "Audio");
-                        if ui.selectable_value(&mut r.iq, true, "I/Q").clicked() {
-                            r.output.mono = false;
-                        }
-                        if ui.button("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                    field(ui, "Host:port (empty disables)", &mut r.output.address);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut r.udp, true, "UDP");
-                        ui.selectable_value(&mut r.udp, false, "TCP");
-                        if !r.udp {
-                            ui.checkbox(&mut r.output.connect, "Connect as client");
-                        }
-                        if !r.iq {
-                            ui.checkbox(&mut r.output.mono, "Mono");
-                        }
-                        ui.add(
-                            DragValue::new(&mut r.rate)
-                                .range(8000..=if r.iq { 50000000 } else { 192000 })
-                                .suffix(" Hz"),
-                        );
-                        for kind in [Sample::I8, Sample::I16, Sample::I32, Sample::F32] {
-                            ui.selectable_value(&mut r.output.sample, kind, format!("{kind:?}"));
-                        }
-                    });
-                    ui.separator();
-                });
-            }
-            if let Some(i) = remove {
-                x.streams.remove(i);
-            }
             let mut single = x.iq_vfo.is_some();
             if ui.checkbox(&mut single, "Export one VFO").changed() {
                 x.iq_vfo = single.then_some(self.active + 1);
@@ -381,6 +480,7 @@ impl Radio {
                         .range(1..=s.tuning.vfos.len())
                         .prefix("VFO "),
                 );
+                Self::auxiliary(ui, &mut s.tuning, &mut self.prefs.colors, v);
                 ui.add(
                     DragValue::new(&mut x.iq_rate)
                         .range(8000..=50000000)
@@ -398,6 +498,18 @@ impl Radio {
                 "Remote recording folder (optional)",
                 &mut x.rig_record_dir,
             );
+            ComboBox::from_label("Rigctl recorder")
+                .selected_text(if x.rig_recorder == 0 {
+                    "Main".into()
+                } else {
+                    format!("Recorder {}", x.rig_recorder)
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut x.rig_recorder, 0, "Main");
+                    for i in 1..=x.recorders.len() {
+                        ui.selectable_value(&mut x.rig_recorder, i, format!("Recorder {i}"));
+                    }
+                });
             field(ui, "Rigctl bind address", &mut s.rigctl);
             ui.collapsing("Rigctl permissions", |ui| {
                 ui.checkbox(&mut x.rig_lock_frequency, "Lock VFO frequency");
@@ -412,6 +524,8 @@ impl Radio {
         let live = self.session.is_some() || self.waiting_usb();
         let s = &mut self.prefs.settings;
         let src = &mut s.source;
+        let previous = src.clone();
+        let old_key = devices::key(src, &self.devices);
         ui.add_enabled_ui(!live, |ui| {
             let prev = src.kind;
             ComboBox::from_id_salt("source")
@@ -551,7 +665,9 @@ impl Radio {
                                 {
                                     continue;
                                 }
-                                if ui.selectable_label(src.address == key, label).clicked() {
+                                if ui.selectable_label(src.address == key, label).clicked()
+                                    && src.address != key
+                                {
                                     src.hardware = Default::default();
                                     src.device = 0;
                                     src.bias_tee = false;
@@ -586,6 +702,9 @@ impl Radio {
                         hardware_controls(ui, src);
                     }
                 }
+                #[cfg(feature = "soapy")]
+                Input::Soapy => self.soapy.show(ui, src),
+                #[cfg(not(feature = "soapy"))]
                 Input::Soapy => field(ui, "Device arguments", &mut src.address),
                 Input::Soundcard => {}
                 _ => field(
@@ -597,6 +716,15 @@ impl Radio {
                     },
                     &mut src.address,
                 ),
+            }
+            if !live
+                && self
+                    .prefs
+                    .receivers
+                    .select(&previous, old_key, src, &self.devices)
+            {
+                self.confirm_bias = false;
+                self.note = "Restored receiver settings".into();
             }
             if matches!(src.kind, Input::Tcp | Input::Udp | Input::Raw) {
                 ui.horizontal(|ui| {
@@ -649,7 +777,9 @@ impl Radio {
                 }
             });
             if !matches!(src.kind, Input::Wav | Input::Sdrpp)
-                && !(src.kind == Input::Native && crate::native::hosted(&src.address))
+                && !(src.kind == Input::Native
+                    && (crate::native::hosted(&src.address)
+                        || (src.address == "sdrplay" && src.hardware.if_mode != 0)))
             {
                 ui.horizontal(|ui| {
                     ui.label("Rate");
@@ -703,12 +833,15 @@ impl Radio {
                 src.kind,
                 Input::Rtl | Input::RtlTcp | Input::Soapy | Input::Spyserver
             ) {
+                let stages=src.kind==Input::Soapy && !src.hardware.stages.is_empty();
                 let mut auto = src.gain.is_none();
                 if ui
                     .checkbox(
                         &mut auto,
                         if src.kind == Input::Spyserver {
                             "Keep server gain"
+                        } else if stages {
+                            "Use only individual gains"
                         } else {
                             "Automatic tuner gain"
                         },
@@ -963,6 +1096,7 @@ impl Radio {
             #[cfg(not(target_os = "android"))]
             {
                 if ui.button("Refresh audio outputs").clicked() {
+                    self.rates = None;
                     match crate::audio::output_names() {
                         Ok(names) => self.outputs = names,
                         Err(e) => self.note = e.to_string(),
@@ -981,6 +1115,36 @@ impl Radio {
                             ui.selectable_value(&mut v.output, name.clone(), name);
                         }
                     });
+                ui.add_enabled_ui(self.session.is_none(), |ui| {
+                    if self
+                        .rates
+                        .as_ref()
+                        .is_none_or(|(name, _)| name != &v.output)
+                    {
+                        let rates = crate::audio::output_rates(&v.output).unwrap_or_else(|e| {
+                            self.note = e.to_string();
+                            vec![]
+                        });
+                        self.rates = Some((v.output.clone(), rates));
+                    }
+                    let saved = &mut self.prefs.settings.extra.speaker_rates;
+                    let mut choice = saved.get(&v.output).copied();
+                    ComboBox::from_label("Output rate")
+                        .selected_text(choice.map_or("Auto".into(), |n| format!("{n} Hz")))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut choice, None, "Auto");
+                            if let Some((_, rates)) = &self.rates {
+                                for &hz in rates {
+                                    ui.selectable_value(&mut choice, Some(hz), format!("{hz} Hz"));
+                                }
+                            }
+                        });
+                    if let Some(hz) = choice {
+                        saved.insert(v.output.clone(), hz);
+                    } else {
+                        saved.remove(&v.output);
+                    }
+                });
             }
         });
         if v.mode == Mode::CW {
@@ -999,9 +1163,18 @@ impl Radio {
             let mut remove = None;
             for (i, job) in s.extra.recorders.iter_mut().enumerate() {
                 ui.collapsing(format!("Recorder {}", i + 1), |ui| {
+                    if s.extra.rig_recorder==i+1 && !s.rigctl.is_empty() && !s.extra.rig_record_dir.is_empty(){
+                        ui.label("Rigctl controls this recorder. File names are generated in the remote folder.");
+                        for (label,path) in [("Audio",&mut job.audio),("I/Q",&mut job.iq)]{
+                            let mut enabled=!path.is_empty();
+                            if ui.checkbox(&mut enabled,label).changed(){*path=if enabled{format!("recorder-{}-{label}.wav",i+1).replace('/',"")}else{String::new()};}
+                        }
+                        if job.audio.is_empty() && job.iq.is_empty(){ui.small("Defaults to audio");}
+                    }else{
                     ui.checkbox(&mut job.enabled, "Record on Start");
                     field(ui, "New audio WAV", &mut job.audio);
                     field(ui, "New I/Q WAV", &mut job.iq);
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut job.options.vfo, None, "Mix");
                         for j in 0..s.tuning.vfos.len() {
@@ -1032,6 +1205,8 @@ impl Radio {
             }
             if let Some(i) = remove {
                 s.extra.recorders.remove(i);
+                let target=&mut s.extra.rig_recorder;
+                if *target==i+1{*target=0;} else if *target>i+1{*target-=1;}
             }
         });
         ui.add_enabled_ui(self.recording == Paths::default(), |ui| {
@@ -1332,9 +1507,10 @@ impl Radio {
 impl Radio {
     fn decoder_controls(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(self.session.is_none() && !self.waiting_usb(), |ui| {
-            let channels = self.prefs.settings.tuning.vfos.len();
+            let t = &mut self.prefs.settings.tuning;
+            let colors = &mut self.prefs.colors;
             let x = &mut self.prefs.settings.extra;
-            Self::decoder_settings(ui, x, channels);
+            Self::decoder_settings(ui, x, t, colors);
             if x.decoders.len() < 16 && ui.button("Add decoder").clicked() {
                 let mut job = crate::options::DecoderProfile::capture(x);
                 job.decoder_out.clear();
@@ -1352,7 +1528,7 @@ impl Radio {
                     |ui| {
                         ui.checkbox(&mut job.enabled, "Enabled");
                         let mut opt = job.options();
-                        Self::decoder_settings(ui, &mut opt, channels);
+                        Self::decoder_settings(ui, &mut opt, t, colors);
                         let enabled = job.enabled;
                         *job = crate::options::DecoderProfile::capture(&opt);
                         job.enabled = enabled;
@@ -1373,7 +1549,13 @@ impl Radio {
             }
         }
     }
-    fn decoder_settings(ui: &mut Ui, x: &mut crate::options::Options, channels: usize) {
+    fn decoder_settings(
+        ui: &mut Ui,
+        x: &mut crate::options::Options,
+        t: &mut crate::engine::Tuning,
+        colors: &mut Vec<[u8; 3]>,
+    ) {
+        let channels = t.vfos.len();
         use crate::decoder::Kind;
         ui.horizontal_wrapped(|ui| {
             for (id, label) in [
@@ -1396,6 +1578,7 @@ impl Radio {
                 .range(1..=channels)
                 .prefix("VFO "),
         );
+        Self::auxiliary(ui, t, colors, &mut x.decoder_vfo);
         match x.decoder {
             Kind::Atv => {
                 ui.checkbox(&mut x.ntsc, "NTSC timing (default PAL)");
@@ -1516,21 +1699,9 @@ impl Radio {
             field(ui, "Discord application ID", &mut x.discord_id);
             ui.small("Shares mode and channel count with Discord. Clear to disable.");
             ui.separator();
-            ui.strong("SDR++ plugins");
-            ui.small("Enter module=instance for a trusted plugin. It opens in a separate window.");
-            x.sdrpp_plugins.retain_mut(|p| {
-                ui.horizontal(|ui| {
-                    let keep = !ui.small_button("Remove").clicked();
-                    ui.text_edit_singleline(p);
-                    keep
-                })
-                .inner
-            });
-            if x.sdrpp_plugins.len() < 16 && ui.button("Add SDR++ module").clicked() {
-                x.sdrpp_plugins.push(String::new());
-            }
-            ui.strong("DSP plugins");
-            ui.small("Only load trusted native code. Instances last until the app closes.");
+            ui.strong("Plugin instances");
+            self.prefs.instances.show(ui, &mut self.note);
+            ui.strong("DSP library");
             field(ui, "Absolute library path", &mut self.plugin_path);
             picker::browse(ui, &mut self.plugin_path, false);
             ui.horizontal_wrapped(|ui| {
@@ -1545,36 +1716,14 @@ impl Radio {
                 }
                 if ui
                     .add_enabled(
-                        !self.plugin_path.is_empty() && x.plugins.len() < 16,
+                        !self.plugin_path.is_empty() && self.prefs.instances.can_add(),
                         Button::new("Add instance"),
                     )
                     .clicked()
                 {
-                    x.plugins.push(self.plugin_path.clone());
+                    self.prefs.instances.add(self.plugin_path.clone());
                 }
             });
-            let mut remove = None;
-            for (i, path) in x.plugins.clone().iter().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            std::path::Path::new(path)
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy(),
-                        );
-                        if i > 0 && ui.small_button("↑").clicked() {
-                            x.plugins.swap(i, i - 1);
-                        }
-                        if ui.small_button("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                    })
-                });
-            }
-            if let Some(i) = remove {
-                x.plugins.remove(i);
-            }
         }
         ui.separator();
         field(ui, "SDR++ settings folder", &mut self.profile_path);
@@ -1598,6 +1747,13 @@ impl Radio {
                         p.settings.source.kind
                     );
                     style(ui.ctx(), p.theme, &self.themes);
+                    self.prefs
+                        .receivers
+                        .remember(&self.prefs.settings.source, &self.devices);
+                    p.receivers = std::mem::take(&mut self.prefs.receivers);
+                    p.instances = std::mem::take(&mut self.prefs.instances);
+                    p.settings.extra.speaker_rates =
+                        std::mem::take(&mut self.prefs.settings.extra.speaker_rates);
                     self.prefs = p;
                 }
                 Err(e) => self.note = format!("{e:#}"),
@@ -1647,6 +1803,43 @@ fn digit_control(ui: &mut Ui, hz: &mut u64) -> bool {
 fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
     let h = &mut src.hardware;
     let key = src.address.as_str();
+    if key == "usrp" {
+        field(ui, "RX antenna", &mut h.rx_antenna);
+    }
+    if key == "bladerf" {
+        use crate::source::ClockSource::*;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Clock");
+            ui.selectable_value(&mut h.clock_source, None, "Default");
+            ui.selectable_value(&mut h.clock_source, Some(Onboard), "Onboard");
+            ui.selectable_value(&mut h.clock_source, Some(External), "External");
+        });
+    }
+    if key == "sdrplay" {
+        let old = h.if_mode;
+        let label = |n: u8| {
+            if n == 0 {
+                "Zero IF".to_owned()
+            } else {
+                let (freq, bw, _, _) = crate::source::LOW_IF[usize::from(n - 1)];
+                format!("IF {freq} kHz, BW {bw} kHz")
+            }
+        };
+        ComboBox::from_id_salt("rsp-if")
+            .selected_text(label(old.min(6)))
+            .show_ui(ui, |ui| {
+                for n in 0..=6 {
+                    ui.selectable_value(&mut h.if_mode, n, label(n));
+                }
+            });
+        if let Some((_, _, _, rate)) = h.low_if() {
+            src.rate = rate;
+            ui.label(format!("{rate} S/s"));
+        } else if old != 0 {
+            src.rate = 2000000;
+        }
+    }
+
     if matches!(key, "rfspace" | "hermes" | "spectran" | "pluto-ip") {
         if key == "pluto-ip" {
             ui.small("IIOD default 192.168.2.1:30431");

@@ -78,8 +78,20 @@ impl List {
         Ok(json!({"showOnWaterfall":self.visible,"bookmarks":items}))
     }
 }
+#[derive(Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub(super) enum Labels {
+    Off = 0,
+    #[default]
+    Top = 1,
+    Bottom = 2,
+}
 #[derive(Serialize, Deserialize)]
 pub(super) struct Library {
+    #[serde(default)]
+    pub labels: Labels,
+    #[serde(skip)]
+    selected: std::collections::BTreeSet<usize>,
     pub lists: Vec<List>,
     active: usize,
 }
@@ -88,6 +100,8 @@ impl Default for Library {
         Self {
             lists: vec![List::new("Favorites")],
             active: 0,
+            labels: Labels::Top,
+            selected: Default::default(),
         }
     }
 }
@@ -129,6 +143,13 @@ impl Library {
             self.lists.push(list);
         }
         self.active = selected;
+        self.selected.clear();
+        self.labels = match value["bookmarkDisplayMode"].as_u64() {
+            Some(0) => Labels::Off,
+            Some(1) => Labels::Top,
+            Some(2) => Labels::Bottom,
+            _ => self.labels,
+        };
         Ok(count)
     }
     fn export(&self, all: bool) -> Result<Value> {
@@ -143,7 +164,41 @@ impl Library {
             );
             lists.insert(l.name.clone(), l.export()?);
         }
-        Ok(json!({"lists":lists,"selectedList":self.current().name}))
+        Ok(
+            json!({"lists":lists,"selectedList":self.current().name,"bookmarkDisplayMode":self.labels as u8}),
+        )
+    }
+    fn bulk(&mut self, destination: Option<usize>, remove: bool) {
+        if let Some(to) = destination {
+            if to == self.active || to >= self.lists.len() {
+                return;
+            }
+            let items: Vec<_> = self
+                .selected
+                .iter()
+                .filter_map(|&i| self.current().items.get(i).cloned())
+                .collect();
+            let dst = &mut self.lists[to].items;
+            let mut used: HashSet<_> = dst.iter().map(|b| b.name.clone()).collect();
+            for mut item in items {
+                let base = item.name.clone();
+                let mut n = 2;
+                while !used.insert(item.name.clone()) {
+                    item.name = format!("{base} ({n})");
+                    n += 1;
+                }
+                dst.push(item);
+            }
+        }
+        if remove {
+            let mut i = 0;
+            self.lists[self.active].items.retain(|_| {
+                let keep = !self.selected.contains(&i);
+                i += 1;
+                keep
+            });
+        }
+        self.selected.clear();
     }
     fn file(&mut self, path: PathBuf, export: Option<bool>) -> Result<String> {
         if let Some(all) = export {
@@ -194,6 +249,7 @@ impl Radio {
             }
         });
         if old != lib.active {
+            lib.selected.clear();
             self.scan = None;
             self.deleting = false;
         }
@@ -202,6 +258,7 @@ impl Radio {
                 if ui.button("Confirm deletion").clicked() {
                     lib.lists.remove(lib.active);
                     lib.active = 0;
+                    lib.selected.clear();
                     self.scan = None;
                     self.deleting = false;
                 }
@@ -209,6 +266,50 @@ impl Radio {
                     self.deleting = false;
                 }
             });
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Labels");
+            ui.selectable_value(&mut lib.labels, Labels::Off, "Off");
+            ui.selectable_value(&mut lib.labels, Labels::Top, "Top");
+            ui.selectable_value(&mut lib.labels, Labels::Bottom, "Bottom");
+        });
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Select all").clicked() {
+                lib.selected = (0..lib.current().items.len()).collect();
+            }
+            if !lib.selected.is_empty() {
+                if ui.button("Clear").clicked() {
+                    lib.selected.clear();
+                }
+                for (label, remove) in [("Copy to", false), ("Move to", true)] {
+                    if lib.lists.len() > 1 {
+                        ui.menu_button(label, |ui| {
+                            for (i, l) in lib.lists.iter().enumerate() {
+                                if i != lib.active && ui.button(&l.name).clicked() {
+                                    action = Some((Some(i), remove));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                }
+                ui.menu_button("Delete selected", |ui| {
+                    if ui
+                        .button(format!("Delete {} stations", lib.selected.len()))
+                        .clicked()
+                    {
+                        action = Some((None, true));
+                        ui.close();
+                    }
+                });
+            }
+        });
+        if let Some((to, remove)) = action {
+            lib.bulk(to, remove);
+            if remove {
+                self.scan = None;
+            }
         }
         let list = &mut lib.lists[lib.active];
         ui.text_edit_singleline(&mut list.name);
@@ -235,6 +336,14 @@ impl Radio {
         for (i, b) in list.items.iter_mut().enumerate() {
             ui.push_id((lib.active, i), |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    let mut checked = lib.selected.contains(&i);
+                    if ui.checkbox(&mut checked, "").changed() {
+                        if checked {
+                            lib.selected.insert(i);
+                        } else {
+                            lib.selected.remove(&i);
+                        }
+                    }
                     if ui
                         .link(format!(
                             "{} · {:.6} {:?}",
@@ -280,6 +389,7 @@ impl Radio {
         }
         if let Some(i) = remove {
             list.items.remove(i);
+            lib.selected.clear();
             self.scan = None;
             recall = None;
         }
@@ -332,6 +442,37 @@ impl Radio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn move_preserves_order_and_resolves_collisions() {
+        let mut l = Library::default();
+        l.import(
+            &json!({"bookmarkDisplayMode":2,"bookmarks":{
+            "A":{"frequency":1,"mode":0,"bandwidth":1},
+            "B":{"frequency":2,"mode":0,"bandwidth":1},
+            "C":{"frequency":3,"mode":0,"bandwidth":1}}}),
+            "test",
+        )
+        .unwrap();
+        l.selected.extend([2, 0]);
+        l.bulk(Some(0), false);
+        assert_eq!(l.current().items.len(), 3);
+        l.selected.extend([0, 2]);
+        l.bulk(Some(0), true);
+        assert_eq!(l.current().items[0].name, "B");
+        assert_eq!(
+            l.lists[0]
+                .items
+                .iter()
+                .map(|i| i.name.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "C", "A (2)", "C (2)"]
+        );
+        assert_eq!(l.export(true).unwrap()["bookmarkDisplayMode"], 2);
+        assert!(l.selected.is_empty());
+        l.selected.insert(0);
+        l.bulk(None, true);
+        assert!(l.current().items.is_empty());
+    }
     #[test]
     fn import_is_atomic_and_preserves_lists_and_wire_modes() {
         let mut lib = Library::default();

@@ -126,22 +126,47 @@ impl Source for Radio {
                         "RF port",
                     )?;
                 }
-                status(
-                    api!(lib,format!("{name}_set_linearity_gain"),(Handle,u8)->i32)(
-                        dev,
-                        c.gain.unwrap_or(10.) as u8,
-                    ),
-                    "Gain",
-                )?;
-                for (stage, value) in [("lna", h.lna), ("mixer", h.mixer), ("vga", h.vga)] {
-                    if let Some(value) = value {
+                use crate::source::{MANUAL, SENSITIVE};
+                let mode = h.air_mode();
+                for (stage, on) in [("lna", h.lna_agc), ("mixer", h.mixer_agc)] {
+                    if on || self.started {
                         status(
-                            api!(lib,format!("{name}_set_{stage}_gain"),(Handle,u8)->i32)(
-                                dev, value,
+                            api!(lib,format!("{name}_set_{stage}_agc"),(Handle,u8)->i32)(
+                                dev,
+                                u8::from(mode == MANUAL && on),
                             ),
                             stage,
                         )?;
                     }
+                }
+                if mode == MANUAL {
+                    for (stage, value, auto) in [
+                        ("lna", h.lna, h.lna_agc),
+                        ("mixer", h.mixer, h.mixer_agc),
+                        ("vga", h.vga, false),
+                    ] {
+                        if !auto {
+                            let gain = value.unwrap_or(0);
+                            ensure!(gain <= 15, "Invalid {stage} gain");
+                            status(
+                                api!(lib,format!("{name}_set_{stage}_gain"),(Handle,u8)->i32)(
+                                    dev, gain,
+                                ),
+                                stage,
+                            )?;
+                        }
+                    }
+                } else {
+                    let (symbol, gain) = if mode == SENSITIVE {
+                        ("sensitivity", h.sensitivity.unwrap_or_default())
+                    } else {
+                        ("linearity", c.gain.unwrap_or(10.) as u8)
+                    };
+                    ensure!(gain <= 21, "Invalid {symbol} gain");
+                    status(
+                        api!(lib,format!("{name}_set_{symbol}_gain"),(Handle,u8)->i32)(dev, gain),
+                        "Gain",
+                    )?;
                 }
             } else {
                 if h.amp || self.started {

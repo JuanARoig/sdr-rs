@@ -4,9 +4,13 @@ pub use profile::import_profile;
 mod assets;
 mod bookmarks;
 mod controls;
+mod devices;
+mod instances;
 mod picker;
 mod remote;
 mod scope;
+#[cfg(feature = "soapy")]
+mod soapy;
 use crate::{
     dsp::{Mode, Vfo},
     engine::{Control, Event, RunOptions, Session, Settings, select_frequency, tunable},
@@ -92,6 +96,8 @@ struct Bookmark {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
+    instances: instances::Manager,
+    receivers: devices::Profiles,
     theme: u8,
     resource_dir: String,
     digit_tuning: bool,
@@ -131,6 +137,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: 0,
+            instances: Default::default(),
+            receivers: Default::default(),
             resource_dir: String::new(),
             digit_tuning: false,
             colors: vec![channel_color(0)],
@@ -167,6 +175,10 @@ impl Default for Preferences {
     }
 }
 struct Radio {
+    live_streams: std::collections::BTreeSet<usize>,
+    stream_drafts: Vec<crate::stream::Route>,
+    #[cfg(feature = "soapy")]
+    soapy: soapy::Picker,
     #[cfg(feature = "audio")]
     pa_devices: Vec<(i32, String)>,
     #[cfg(all(target_os = "android", feature = "rtl"))]
@@ -196,6 +208,8 @@ struct Radio {
     confirm_bias: bool,
     #[cfg(all(feature = "audio", not(target_os = "android")))]
     outputs: Vec<String>,
+    #[cfg(all(feature = "audio", not(target_os = "android")))]
+    rates: Option<(String, Vec<u32>)>,
     samples: u64,
     note: String,
     scope: scope::Scope,
@@ -311,6 +325,10 @@ impl Radio {
             menu: None,
             preparing: false,
             devices: vec![],
+            live_streams: Default::default(),
+            stream_drafts: Vec::new(),
+            #[cfg(feature = "soapy")]
+            soapy: Default::default(),
             device_refresh: None,
             discover: Default::default(),
             details: vec![],
@@ -322,6 +340,8 @@ impl Radio {
             confirm_bias: false,
             #[cfg(all(feature = "audio", not(target_os = "android")))]
             outputs: vec![],
+            #[cfg(all(feature = "audio", not(target_os = "android")))]
+            rates: None,
             #[cfg(feature = "audio")]
             pa_devices: vec![],
             samples: 0,
@@ -347,6 +367,7 @@ impl Radio {
                 && s.tcp_iq.address.is_empty()
                 && s.rigctl.is_empty()
                 && s.extra.idle_safe()
+                && radio.prefs.instances.empty()
                 && (!dir_has_config || !s.audio)
             {
                 radio.prefs.settings.audio = false;
@@ -356,6 +377,9 @@ impl Radio {
         radio
     }
     fn store(&mut self) {
+        self.prefs
+            .receivers
+            .remember(&self.prefs.settings.source, &self.devices);
         let path = self.dir.join("receiver.json");
         let result = (|| -> anyhow::Result<()> {
             fs::create_dir_all(&self.dir)?;
@@ -376,6 +400,11 @@ impl Radio {
     }
     fn start(&mut self) {
         let config = &self.prefs.settings.source;
+        #[cfg(feature = "soapy")]
+        if config.kind == Input::Soapy && self.soapy.busy() {
+            self.note = "Wait for SoapySDR discovery".into();
+            return;
+        }
         if config.kind == Input::Native && self.discover.busy(&config.address) {
             self.note = "Receiver detection in progress. Press Start when it finishes.".into();
             return;
@@ -425,8 +454,10 @@ impl Radio {
             || (self.prefs.settings.source.kind == Input::Native
                 && crate::native::hosted(&self.prefs.settings.source.address)))
             && self.prefs.settings.source.remote_setup;
+        let mut settings = self.prefs.settings.clone();
+        self.prefs.instances.apply(&mut settings.extra);
         self.session = Some(Session::start(
-            self.prefs.settings.clone(),
+            settings,
             RunOptions {
                 realtime: true,
                 #[cfg(all(target_os = "android", feature = "rtl"))]
@@ -485,7 +516,32 @@ impl Radio {
                     self.menu = Some(menu);
                 }
                 Event::RspModel(model) => self.rsp_model = Some(model),
+                Event::Stream(id, applied) => {
+                    // A rejected change reports the still-active configuration.
+                    if let Some(saved) = self.prefs.settings.extra.streams.get_mut(id) {
+                        if let Some(route) = applied {
+                            *saved = route;
+                            self.live_streams.insert(id);
+                        } else {
+                            saved.paused = true;
+                            self.live_streams.remove(&id);
+                        }
+                    }
+                }
                 Event::Started(rate) => {
+                    self.stream_drafts
+                        .clone_from(&self.prefs.settings.extra.streams);
+                    self.live_streams = self
+                        .prefs
+                        .settings
+                        .extra
+                        .streams
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, r)| {
+                            (!r.paused && !r.output.address.trim().is_empty()).then_some(i)
+                        })
+                        .collect();
                     self.preparing = false;
                     self.rate = rate;
                     self.prefs.settings.source.rate = rate * self.prefs.settings.extra.decimate;
@@ -501,6 +557,8 @@ impl Radio {
                     self.prefs.settings.tuning = t;
                 }
                 Event::Ended(res) => {
+                    self.live_streams.clear();
+                    self.stream_drafts.clear();
                     self.rsp_model = None;
                     self.note = match res {
                         Ok(report) => format!("Stopped · {} samples", report.samples),

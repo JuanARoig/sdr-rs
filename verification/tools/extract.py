@@ -188,7 +188,7 @@ checks += [
      r"Settings::validate\(", r"Companion::open\("),
 
     ("rspVersionBeforeEnumeration", "desktop", r"^fn sdrplay::open\(",
-     r" = compatible\(", r' = const "sdrplay_api_GetDevices";'),
+     r" = sdrplay::compatible\(", r' = const "sdrplay_api_GetDevices";'),
     ("vendorLibraryFile", "desktop", r"^fn native::load\(",
      r"Path::is_file\(", r"libloading::Library::new::"),
     ("moduleBeforeHost", "desktop", r"^fn host::open\(",
@@ -485,6 +485,41 @@ checks += [
     ("iqBeforeUdp", "desktop", r"^fn stream::.*::send\(_1: &mut ChannelOutput,",
      r"Tap::process\(", r"UdpSink::send::<std::iter::Map"),
 ]
+for profile in ("desktop", "android"):
+    checks += [
+        (profile + "AirMode", profile, r"^fn (?:gui::profile::)?import_source\(",
+         r'= const "gainMode"', r'const "(sensitiveGain|lnaAgc|mixerAgc)"'),
+        (profile + "LowIfIndex", profile, r"^fn source::.*::low_if\(",
+         r"::checked_sub\(", r"::get::<usize>"),
+        (profile + "RspIf", profile, r"^fn (?:native::)?sdrplay::open\(",
+         r" = Le\(.*const 6_u8", r"Hardware::low_if\("),
+        (profile + "RspAgc", profile, r"^fn (?:native::)?sdrplay::.*::configure_hardware\(",
+         r"Agc::valid\(", r" = move _\d+\(move _\d+, const 1_i32, move _\d+, move _\d+\)"),
+        (profile + "ProfileRate", profile, r"^fn (?:gui::)?devices::.*::select\(_1: &mut Profiles,",
+         r"validate_rate\(", r"\(\(\*_4\)\.3: u32\) ="),
+        (profile + "AuxIndex", profile, r"^fn engine::.*::auxiliary\(",
+         r"Vfo>::push\(", r"Vfo>::len\("),
+        (profile + "LiveStream", profile, r"^fn stream::.*::change\(_1: &mut Streams,",
+         r"Route::validate\(", r"SubWithOverflow\(|Builder::spawn::<|Conversion::new\("),
+        (profile + "StreamCommit", profile, r"^fn stream::.*::poll::\{closure#\d+\}\(.*_2: ChannelOutput\)",
+         r"ChannelOutput::tune\(", r"ChannelOutput>::insert\("),
+        (profile + "RigRecorder", profile, r"^fn rig::.*::permissions\(",
+         r"::checked_sub\(", r"::and_then::<&RecorderProfile"),
+        (profile + "BulkCopy", profile, r"^fn (?:gui::)?bookmarks::.*::bulk\(",
+         r"HashSet.*::insert\(", r"Bookmark>::push\("),
+    ]
+checks += [
+    ("soapyReceiver", "desktop", r"^fn source::soapy::open\(",
+     r" = receiver\(", r"Device::set_sample_rate\("),
+    ("soapyGain", "desktop", r"^fn source::soapy::open\(",
+     r"RangeInclusive::<f64>::contains", r"Device::set_gain_element::<"),
+    ("soapyRate", "desktop", r"^fn source::soapy::open\(",
+     r"validate_rate\(", r"Device::rx_stream::<"),
+    ("speakerRate", "desktop", r"^fn audio::.*::open_for_source\(",
+     r"RangeInclusive::<u32>::contains", r"::supported_output_configs\("),
+    ("instanceConsent", "desktop", r"^fn (?:gui::)?instances::.*::apply\(_1: &Manager,",
+     r" = copy \(\(\*_1\)\.1: bool\)", r"String>::push\("),
+]
 out = header()
 audit = []
 for name, profile, fn, match, protected in checks:
@@ -636,6 +671,16 @@ drivers = re.findall(r'\("([a-z0-9-]+)", "[^"]+", ([\d_]+)\)', driver_table)
 assert drivers and len(set(d[0] for d in drivers)) == len(drivers) == driver_table.count('("')
 out += f"def vendorRates : List Nat := {[int(d[1]) for d in drivers]}\n"
 out += f"def driverNames : List String := {json.dumps([d[0] for d in drivers])}\n"
+receiver = (repo / "src/source.rs").read_text()
+[mode_table] = re.findall(r"pub const AIR_MODES: \[u8; 3\] = \[([0-9, ]+)\];", receiver)
+modes = [int(v) for v in mode_table.split(",")]
+for name in ["SENSITIVE", "LINEAR", "MANUAL"]:
+    [slot] = re.findall(r"pub const " + name + r": u8 = AIR_MODES\[(\d+)\];", receiver)
+    out += f"def {name} : Nat := {modes[int(slot)]}\n"
+[if_table] = re.findall(r"pub const LOW_IF: [^\n]+ = \[\n(.*?)\n\];", receiver, re.S)
+presets = re.findall(r"\((\d+), (\d+), (\d+), (\d+)\)", if_table)
+assert len(presets) == 6
+out += f"def lowIf : List (Nat × Nat × Nat × Nat) := {[tuple(map(int, x)) for x in presets]}\n"
 panel = (repo / "src/native/panel.rs").read_text()
 fields = re.findall(r'field!\(\w+, "[^"]+", (\d+), (\d+), (\d+), (\d+)\)', panel)
 assert fields and len(fields) == panel.count("field!(")

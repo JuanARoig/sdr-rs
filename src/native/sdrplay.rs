@@ -54,7 +54,12 @@ struct ChannelPrefix {
     frequency: f64,
     _reserved: [u8; 32],
     agc: i32,
-    _other: [u8; 20],
+    set_point: i32,
+    attack: u16,
+    decay: u16,
+    delay: u16,
+    threshold: u16,
+    _other: [u8; 8],
     a_bias: u8,
     _pad: [u8; 3],
     two_bias: u8,
@@ -178,8 +183,14 @@ fn compatible(version: f32) -> Result<()> {
     Ok(())
 }
 pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
+    let h = &cfg.hardware;
     ensure!(
-        (2000000..=10000000).contains(&cfg.rate),
+        h.if_mode <= 6 && h.agc.valid(),
+        "Invalid SDRplay IF or AGC parameters"
+    );
+    let (if_khz, bw, adc, output) = h.low_if().unwrap_or((0, 0, cfg.rate, cfg.rate));
+    ensure!(
+        (2000000..=10000000).contains(&adc),
         "SDRplay requires 2–10 MS/s"
     );
     let lib = load(&[
@@ -205,7 +216,7 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
             channel: null_mut(),
             params: null_mut(),
             applied: SourceConfig::default(),
-            rate: cfg.rate,
+            rate: output,
             locked: false,
             selected: false,
             running: false,
@@ -280,16 +291,21 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
             !params.is_null() && !(*params).device.is_null() && !(*params).a.is_null(),
             "Missing SDRplay tuner parameters"
         );
-        (*(*params).device).rate = f64::from(cfg.rate);
+        (*(*params).device).rate = f64::from(adc);
         rsp.channel = (*params).a;
         rsp.params = (*params).device;
-        (*rsp.channel).if_khz = 0;
-        (*rsp.channel).bandwidth = match cfg.rate {
-            8000000.. => 8000,
-            7000000.. => 7000,
-            6000000.. => 6000,
-            5000000.. => 5000,
-            _ => 1536,
+        (*rsp.channel).if_khz = if_khz;
+        (*rsp.channel).agc = 0;
+        (*rsp.channel).bandwidth = if bw != 0 {
+            bw
+        } else {
+            match cfg.rate {
+                8000000.. => 8000,
+                7000000.. => 7000,
+                6000000.. => 6000,
+                5000000.. => 5000,
+                _ => 1536,
+            }
         };
         (*rsp.channel).frequency = cfg.center as f64;
         status(
@@ -314,6 +330,7 @@ impl Source for Rsp {
     }
     fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
         let h = &c.hardware;
+        ensure!(h.agc.valid(), "Invalid SDRplay AGC parameters");
         let old = &self.applied.hardware;
         let model = self.device.model;
         ensure!(
@@ -364,8 +381,16 @@ impl Source for Rsp {
                 }
                 mask |= 0x8000;
             }
-            if h.if_agc != old.if_agc || (h.vga != old.vga && !h.if_agc) {
-                (*t).agc = i32::from(h.if_agc);
+            if h.if_agc != old.if_agc
+                || (h.if_agc && h.agc != old.agc)
+                || (h.vga != old.vga && !h.if_agc)
+            {
+                (*t).agc = if h.if_agc { 4 } else { 0 };
+                (*t).set_point = h.agc.set_point;
+                (*t).attack = h.agc.attack;
+                (*t).decay = h.agc.decay;
+                (*t).delay = h.agc.delay;
+                (*t).threshold = h.agc.threshold;
                 mask |= 0x01000000;
             }
             match model {
@@ -502,6 +527,9 @@ fn api_layout_and_split_iq() {
     assert_eq!(std::mem::offset_of!(ChannelPrefix, frequency), 40);
     use std::mem::offset_of;
     assert_eq!(offset_of!(ChannelPrefix, agc), 80);
+    assert_eq!(offset_of!(ChannelPrefix, set_point), 84);
+    assert_eq!(offset_of!(ChannelPrefix, attack), 88);
+    assert_eq!(offset_of!(ChannelPrefix, threshold), 94);
     assert_eq!(offset_of!(ChannelPrefix, a_bias), 104);
     assert_eq!(offset_of!(ChannelPrefix, two_antenna), 116);
     assert_eq!(offset_of!(ChannelPrefix, duo_dab), 134);

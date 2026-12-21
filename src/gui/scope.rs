@@ -270,7 +270,7 @@ impl Radio {
                 c,
             );
         }
-        if p.waterfall {
+        if p.waterfall && p.library.labels != bookmarks::Labels::Off {
             let mut lanes = [rect.left(); 3];
             let mut marks: Vec<_> = p
                 .library
@@ -291,8 +291,21 @@ impl Radio {
                 else {
                     continue;
                 };
-                let yy = wf.top() + 6. + lane as f32 * 20.;
-                line(pos2(xx, wf.top()), pos2(xx, yy + 9.), AMBER);
+                let bottom = p.library.labels == bookmarks::Labels::Bottom;
+                let pad = 6. + lane as f32 * 20.;
+                let yy = if bottom {
+                    wf.bottom() - pad - 18.
+                } else {
+                    wf.top() + pad
+                };
+                if yy < wf.top() || yy + 18. > wf.bottom() {
+                    continue;
+                }
+                line(
+                    pos2(xx, if bottom { wf.bottom() } else { wf.top() }),
+                    pos2(xx, yy + 9.),
+                    AMBER,
+                );
                 // Use egui's contrasting text backdrop over changing waterfall colors.
                 let area = paint.debug_text(
                     pos2(xx + 4., yy),

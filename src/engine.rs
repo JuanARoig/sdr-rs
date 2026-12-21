@@ -24,6 +24,18 @@ pub struct Tuning {
     pub swap: bool,
     pub dc_block: bool,
 }
+impl Tuning {
+    /// Append a dedicated channel. Bindings outside the DSP use one-based indices.
+    pub fn auxiliary(&mut self, offset: i32) -> usize {
+        self.vfos.push(Vfo {
+            offset,
+            route: crate::dsp::Route::Silent,
+            auxiliary: true,
+            ..Default::default()
+        });
+        self.vfos.len()
+    }
+}
 impl Default for Tuning {
     fn default() -> Self {
         Self {
@@ -86,6 +98,7 @@ impl Settings {
             "Expected at least one VFO"
         );
         let x = &self.extra;
+        ensure!(x.rig_recorder <= x.recorders.len(), "Missing rig recorder");
         for route in &x.streams {
             route.validate(self.tuning.vfos.len())?;
         }
@@ -171,6 +184,7 @@ pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tu
     true
 }
 pub enum Control {
+    Stream(usize, Option<crate::stream::Route>),
     Stop,
     Action(crate::remote::Action),
     Begin,
@@ -185,6 +199,7 @@ pub enum Control {
     Playback(bool),
 }
 pub enum Event {
+    Stream(usize, Option<crate::stream::Route>),
     Decoded(crate::decoder::Update),
     RspModel(u8),
     Started(u32),
@@ -336,18 +351,30 @@ fn run(
         }
     }
     let mut recorders = vec![];
-    for job in x.recorders.iter().filter(|p| p.enabled) {
-        ensure!(
-            job.options.vfo.is_none_or(|i| i < tuning.vfos.len()),
-            "Missing recorder channel"
-        );
+    for (index, job) in x.recorders.iter().enumerate() {
+        let remote = x.rig_recorder == index + 1
+            && !settings.rigctl.is_empty()
+            && !x.rig_record_dir.is_empty();
         let mut writer = Recorders::default();
-        let paths = Paths {
-            audio: (!job.audio.is_empty()).then(|| job.audio.clone().into()),
-            iq: (!job.iq.is_empty()).then(|| job.iq.clone().into()),
-        };
-        ensure!(paths != Paths::default(), "Specify a recorder output file");
-        writer.configure(paths, rate, job.options)?;
+        if remote || job.enabled {
+            ensure!(
+                job.options.vfo.is_none_or(|i| i < tuning.vfos.len()),
+                "Missing recorder channel"
+            );
+            let paths = if remote {
+                Paths::default()
+            } else {
+                ensure!(
+                    !job.audio.is_empty() || !job.iq.is_empty(),
+                    "Specify a recorder output file"
+                );
+                Paths {
+                    audio: (!job.audio.is_empty()).then(|| job.audio.clone().into()),
+                    iq: (!job.iq.is_empty()).then(|| job.iq.clone().into()),
+                }
+            };
+            writer.configure(paths, rate, job.options)?;
+        }
         recorders.push(writer);
     }
     let mut iq_tap: Option<crate::dsp::Tap> = None;
@@ -372,13 +399,17 @@ fn run(
     let mut tcp_audio = crate::stream::Sink::open(&settings.tcp_audio)?;
     let mut tcp_iq = crate::stream::Sink::open(&settings.tcp_iq)?;
     let mut net_rate = crate::dsp::AudioRate::new(x.network_rate)?;
-    let mut channel_outputs = x
-        .streams
-        .iter()
-        .filter(|r| !r.output.address.trim().is_empty())
-        .map(|r| crate::stream::ChannelOutput::open(r, rate, &tuning.vfos))
-        .collect::<Result<Vec<_>>>()?;
-
+    let mut streams = crate::stream::Streams::start(&x.streams, rate, &tuning.vfos)?;
+    let notify_stream = |id: usize,
+                         active: Option<crate::stream::Route>,
+                         err: Option<anyhow::Error>|
+     -> Result<()> {
+        events.send(Event::Stream(id, active))?;
+        if let Some(e) = err {
+            events.send(Event::Warning(format!("Stream {}: {e:#}", id + 1)))?;
+        }
+        Ok(())
+    };
     let mut rig = Rig::bind(&settings.rigctl)?;
     if let Some(r) = &mut rig {
         r.permissions(x);
@@ -424,8 +455,22 @@ fn run(
     'rx: while report.samples < limit {
         let old_center = tuning.center;
         let mut rtl = None;
+        while let Some((id, result)) = streams.poll(rate, &tuning.vfos) {
+            notify_stream(id, streams.current(id), result.err())?;
+        }
         for cmd in commands.try_iter() {
             match cmd {
+                Control::Stream(id, None) => {
+                    streams.stop(id);
+                    notify_stream(id, None, None)?;
+                }
+                Control::Stream(id, Some(route)) => {
+                    match streams.change(id, route, rate, &tuning.vfos) {
+                        Ok(true) => notify_stream(id, streams.current(id), None)?,
+                        Ok(false) => {}
+                        Err(e) => notify_stream(id, streams.current(id), Some(e))?,
+                    }
+                }
                 Control::Begin => {}
                 Control::Action(action) => src.action(action)?,
                 Control::Stop => break 'rx,
@@ -447,7 +492,9 @@ fn run(
                 }
                 Control::Record(paths, opts) => {
                     recorder.configure(paths, rate, opts)?;
-                    if let Some(r) = &mut rig {
+                    if x.rig_recorder == 0
+                        && let Some(r) = &mut rig
+                    {
                         r.detach_recorder();
                     }
                 }
@@ -501,7 +548,10 @@ fn run(
                 &mut tuning,
                 rate,
                 can_tune,
-                &mut recorder,
+                match x.rig_recorder.checked_sub(1) {
+                    Some(i) => recorders.get_mut(i).context("Missing rig recorder")?,
+                    None => &mut recorder,
+                },
                 &x.rig_record_dir,
                 &mut paused,
             )
@@ -549,9 +599,15 @@ fn run(
                         .all(|r| r.selected().is_none_or(|i| i < tuning.vfos.len())),
                 "Decoder channel removed"
             );
-            for ch in &mut channel_outputs {
-                ch.tune(rate, &tuning.vfos)?;
-            }
+            streams
+                .active
+                .retain(|&id, ch| match ch.tune(rate, &tuning.vfos) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        let _ = notify_stream(id, None, Some(e));
+                        false
+                    }
+                });
             if let Some(p) = &mut presence {
                 p.update(&tuning);
             }
@@ -593,6 +649,7 @@ fn run(
                         let speaker = match crate::audio::Speaker::open_for_source(
                             !settings.source.paced(),
                             &v.output,
+                            x.speaker_rates.get(&v.output).copied(),
                         ) {
                             Ok(s) => Some(s),
                             Err(e) => {
@@ -706,13 +763,22 @@ fn run(
                     .center
                     .saturating_add_signed(tuning.vfos[i].offset as i64),
             )?;
-            for ch in channel_outputs.iter_mut().filter(|ch| ch.index == i) {
-                if ch.send(iq, &scratch, x.udp_packet)? {
-                    events.send(Event::Warning(format!(
+            let mut failed = None;
+            for (&id, ch) in streams.active.iter_mut().filter(|(_, ch)| ch.index == i) {
+                match ch.send(iq, &scratch, x.udp_packet) {
+                    Ok(true) => events.send(Event::Warning(format!(
                         "VFO {} TCP output queue full",
                         i + 1
-                    )))?;
+                    )))?,
+                    Ok(false) => {}
+                    Err(e) => {
+                        notify_stream(id, None, Some(e))?;
+                        failed.get_or_insert_with(Vec::new).push(id);
+                    }
                 }
+            }
+            for id in failed.into_iter().flatten() {
+                streams.stop(id);
             }
             if record_vfo == Some(i) {
                 selected.clone_from(&scratch);
@@ -731,6 +797,9 @@ fn run(
                         a[1] += frame[1];
                     }
                 }
+            }
+            if tuning.vfos[i].auxiliary {
+                continue;
             }
             for (a, b) in mix.iter_mut().zip(&scratch) {
                 a[0] += b[0];

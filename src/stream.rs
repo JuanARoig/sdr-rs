@@ -33,7 +33,7 @@ impl Sample {
         }
     }
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub address: String,
@@ -226,9 +226,10 @@ mod tests {
 }
 
 // Per-channel outputs keep separate resampling clocks and transport queues.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Route {
+    pub paused: bool,
     pub vfo: usize,
     pub iq: bool,
     pub udp: bool,
@@ -239,6 +240,7 @@ pub struct Route {
 impl Default for Route {
     fn default() -> Self {
         Self {
+            paused: false,
             vfo: 1,
             iq: false,
             udp: true,
@@ -274,6 +276,18 @@ enum Conversion {
         buffer: Vec<C>,
     },
 }
+impl Conversion {
+    fn new(route: &Route, rate: u32, offset: i32) -> Result<Self> {
+        if route.iq {
+            Ok(Self::Iq {
+                tap: crate::dsp::Tap::new(rate, route.rate, offset)?,
+                buffer: Vec::new(),
+            })
+        } else {
+            Ok(Self::Audio(crate::dsp::AudioRate::new(route.rate)?))
+        }
+    }
+}
 pub(crate) struct ChannelOutput {
     pub index: usize,
     route: Route,
@@ -285,14 +299,7 @@ impl ChannelOutput {
     pub fn open(route: &Route, rate: u32, channels: &[crate::dsp::Vfo]) -> Result<Self> {
         route.validate(channels.len())?;
         let index = route.vfo - 1;
-        let conv = if route.iq {
-            Conversion::Iq {
-                tap: crate::dsp::Tap::new(rate, route.rate, channels[index].offset)?,
-                buffer: Vec::new(),
-            }
-        } else {
-            Conversion::Audio(crate::dsp::AudioRate::new(route.rate)?)
-        };
+        let conv = Conversion::new(route, rate, channels[index].offset)?;
         let (udp, tcp) = if route.udp {
             (crate::sink::UdpSink::open(&route.output.address)?, None)
         } else {
@@ -339,5 +346,95 @@ impl ChannelOutput {
                 !buffer.is_empty() && self.tcp.as_mut().is_some_and(|s| s.iq(buffer))
             }
         })
+    }
+}
+
+// Build replacements away from the DSP thread. The old output remains active
+// until the new transport is ready and its VFO still fits the current capture.
+#[derive(Default)]
+pub(crate) struct Streams {
+    pub active: std::collections::BTreeMap<usize, ChannelOutput>,
+    pending: std::collections::BTreeMap<usize, thread::JoinHandle<Result<ChannelOutput>>>,
+}
+impl Streams {
+    pub fn start(routes: &[Route], rate: u32, channels: &[crate::dsp::Vfo]) -> Result<Self> {
+        let mut streams = Self::default();
+        for (id, r) in routes.iter().enumerate() {
+            if !r.paused && !r.output.address.trim().is_empty() {
+                streams
+                    .active
+                    .insert(id, ChannelOutput::open(r, rate, channels)?);
+            }
+        }
+        Ok(streams)
+    }
+    pub fn current(&self, id: usize) -> Option<Route> {
+        self.active.get(&id).map(|ch| ch.route.clone())
+    }
+    pub fn stop(&mut self, id: usize) {
+        self.pending.remove(&id);
+        if let Some(old) = self.active.remove(&id) {
+            old.retire();
+        }
+    }
+    /// True means the change took effect immediately.
+    pub fn change(
+        &mut self,
+        id: usize,
+        route: Route,
+        rate: u32,
+        channels: &[crate::dsp::Vfo],
+    ) -> Result<bool> {
+        route.validate(channels.len())?;
+        anyhow::ensure!(!self.pending.contains_key(&id), "Stream is opening");
+        if let Some(old) = self.active.get_mut(&id)
+            && old.route.udp == route.udp
+            && old.route.output.address == route.output.address
+            && (route.udp || route.output.connect == old.route.output.connect)
+        {
+            // Reuse the socket for a format/rate change, including TCP listeners.
+            let index = route.vfo - 1;
+            let conv = Conversion::new(&route, rate, channels[index].offset)?;
+            if let Some(tcp) = &mut old.tcp {
+                tcp.sample = route.output.sample;
+                tcp.mono = route.output.mono;
+            }
+            old.index = index;
+            old.conv = conv;
+            old.route = route;
+            return Ok(true);
+        }
+        let vfos = channels.to_vec();
+        self.pending.insert(
+            id,
+            thread::Builder::new().spawn(move || ChannelOutput::open(&route, rate, &vfos))?,
+        );
+        Ok(false)
+    }
+    pub fn poll(&mut self, rate: u32, channels: &[crate::dsp::Vfo]) -> Option<(usize, Result<()>)> {
+        let id = self
+            .pending
+            .iter()
+            .find_map(|(&id, t)| t.is_finished().then_some(id))?;
+        let task = self.pending.remove(&id)?;
+        let result = task
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Stream worker failed")))
+            .and_then(|mut out| {
+                out.tune(rate, channels)?;
+                if let Some(old) = self.active.insert(id, out) {
+                    old.retire();
+                }
+                Ok(())
+            });
+        Some((id, result))
+    }
+}
+impl ChannelOutput {
+    fn retire(mut self) {
+        // Do not wait for pending writes to a slow peer on the receiver thread.
+        if let Some(tcp) = self.tcp.as_mut() {
+            tcp.worker.take();
+        }
     }
 }

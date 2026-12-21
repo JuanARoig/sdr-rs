@@ -132,20 +132,48 @@ pub fn output_names() -> Result<Vec<String>> {
     names.dedup();
     Ok(names)
 }
+fn output_device(name: &str) -> Result<cpal::Device> {
+    let host = cpal::default_host();
+    if name.is_empty() {
+        host.default_output_device()
+            .context("No default audio output")
+    } else {
+        host.output_devices()?
+            .find(|d| d.name().as_deref().ok() == Some(name))
+            .with_context(|| format!("Audio output unavailable ({name})"))
+    }
+}
+fn compatible(c: &cpal::SupportedStreamConfigRange) -> bool {
+    c.channels() > 0
+        && matches!(
+            c.sample_format(),
+            SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16 | SampleFormat::I32
+        )
+}
+pub fn output_rates(name: &str) -> Result<Vec<u32>> {
+    let d = output_device(name)?;
+    let mut rates = std::collections::BTreeSet::new();
+    let default = d.default_output_config()?.sample_rate().0;
+    for c in d.supported_output_configs()?.filter(compatible) {
+        let lo = c.min_sample_rate().0.max(8000);
+        let hi = c.max_sample_rate().0.min(768000);
+        for n in [
+            lo, hi, default, 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000,
+            176400, 192000, 352800, 384000,
+        ] {
+            if (lo..=hi).contains(&n) {
+                rates.insert(n);
+            }
+        }
+    }
+    Ok(rates.into_iter().collect())
+}
 impl Speaker {
     pub fn open() -> Result<Self> {
-        Self::open_for_source(false, "")
+        Self::open_for_source(false, "", None)
     }
-    pub(crate) fn open_for_source(live: bool, name: &str) -> Result<Self> {
-        let host = cpal::default_host();
-        let device = if name.is_empty() {
-            host.default_output_device()
-                .context("No default audio output")?
-        } else {
-            host.output_devices()?
-                .find(|d| d.name().as_deref().ok() == Some(name))
-                .with_context(|| format!("Audio output unavailable ({name})"))?
-        };
+    pub(crate) fn open_for_source(live: bool, name: &str, preferred: Option<u32>) -> Result<Self> {
+        let device = output_device(name)?;
         let default = device.default_output_config()?;
         // Prefer the DSP's native rate where supported by Android's mixer.
         #[cfg(target_os = "android")]
@@ -164,6 +192,23 @@ impl Speaker {
                 })
             })
             .unwrap_or(default);
+        let default = if let Some(hz) = preferred {
+            ensure!((8000..=768000).contains(&hz), "Invalid output rate");
+            device
+                .supported_output_configs()?
+                .filter(compatible)
+                .filter_map(|r| r.try_with_sample_rate(cpal::SampleRate(hz)))
+                .max_by_key(|c| {
+                    (
+                        c.channels() == default.channels(),
+                        c.sample_format() == default.sample_format(),
+                        c.channels() == 2,
+                    )
+                })
+                .with_context(|| format!("Output does not support {hz} Hz"))?
+        } else {
+            default
+        };
         let cfg = default.config();
         ensure!(
             cfg.channels > 0 && (4..=u32::MAX - (AUDIO_RATE - 1)).contains(&cfg.sample_rate.0),

@@ -1,10 +1,16 @@
 use crate::decoder::Kind;
 use serde::{Deserialize, Serialize};
 
-/// Persistent, opt-in receiver functions. Executable paths are session-only.
+/// Persistent, opt-in receiver functions. Executable paths are supplied separately after approval.
 #[derive(Debug, Clone, Serialize, Deserialize, clap::Args)]
 #[serde(default)]
 pub struct Options {
+    /// Preferred speaker rates keyed by CPAL device name (empty for default).
+    #[arg(skip)]
+    pub speaker_rates: std::collections::BTreeMap<String, u32>,
+    /// Rigctl recording target, 0 for main, 1 and up for extra recorders.
+    #[arg(long, default_value_t = 0)]
+    pub rig_recorder: usize,
     /// Per-channel output JSON with vfo (1-based), address, udp, iq, sample, rate and mono. Repeatable.
     #[arg(long="channel-stream",value_parser=parse_route)]
     pub streams: Vec<crate::stream::Route>,
@@ -111,6 +117,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             streams: vec![],
+            speaker_rates: Default::default(),
+            rig_recorder: 0,
             meteor_turns: 0,
             meteor_conjugate: false,
             meteor_offset: 0,
@@ -158,6 +166,7 @@ impl Default for Options {
 impl Options {
     pub fn idle_safe(&self) -> bool {
         self.rig_client.is_empty()
+            && self.streams.iter().all(|r| r.output.address.is_empty())
             && self.plugins.is_empty()
             && self.sdrpp_plugins.is_empty()
             && self.discord_id.is_empty()

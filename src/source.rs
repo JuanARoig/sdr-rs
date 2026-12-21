@@ -63,9 +63,90 @@ pub enum Direct {
     Q = 2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum ClockSource {
+    Onboard,
+    External,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, clap::Args)]
+#[serde(default)]
+pub struct Agc {
+    #[arg(long="agc-set-point",default_value_t=-30,allow_negative_numbers=true)]
+    pub set_point: i32,
+    #[arg(long = "agc-attack", default_value_t = 500)]
+    pub attack: u16,
+    #[arg(long = "agc-decay", default_value_t = 500)]
+    pub decay: u16,
+    #[arg(long = "agc-delay", default_value_t = 200)]
+    pub delay: u16,
+    #[arg(long = "agc-threshold", default_value_t = 5)]
+    pub threshold: u16,
+}
+impl Default for Agc {
+    fn default() -> Self {
+        Self {
+            set_point: -30,
+            attack: 500,
+            decay: 500,
+            delay: 200,
+            threshold: 5,
+        }
+    }
+}
+impl Agc {
+    pub fn valid(&self) -> bool {
+        (-60..=-20).contains(&self.set_point) && self.threshold <= 100
+    }
+}
+
+// SDR++ gainMode order. Keep the importer and shared source menu in sync.
+pub const AIR_MODES: [u8; 3] = [0, 1, 2];
+pub const SENSITIVE: u8 = AIR_MODES[0];
+pub const LINEAR: u8 = AIR_MODES[1];
+pub const MANUAL: u8 = AIR_MODES[2];
+
+// Low IF kHz, filter kHz, ADC Hz, output Hz. Zero IF uses the requested rate.
+pub const LOW_IF: [(i32, i32, u32, u32); 6] = [
+    (2048, 1536, 8000000, 2000000),
+    (2048, 5000, 8000000, 2000000),
+    (1620, 1536, 6000000, 2000000),
+    (450, 600, 2000000, 1000000),
+    (450, 300, 2000000, 500000),
+    (450, 200, 2000000, 500000),
+];
+
+fn stage_gain(s: &str) -> Result<(String, f64), String> {
+    let (key, value) = s.split_once('=').ok_or("Expected NAME=DB")?;
+    let db = value.parse::<f64>().map_err(|_| "Invalid gain")?;
+    if key.trim().is_empty() || key.contains('\0') || !db.is_finite() {
+        return Err("Invalid gain element".into());
+    }
+    Ok((key.trim().into(), db))
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, clap::Args)]
 #[serde(default)]
 pub struct Hardware {
+    #[command(flatten)]
+    pub agc: Agc,
+    /// SDRplay IF preset (0 zero IF, 1-6 low IF).
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=6))]
+    pub if_mode: u8,
+    #[arg(long)]
+    pub clock_source: Option<ClockSource>,
+    /// USRP or SoapySDR receive antenna name.
+    #[arg(long, default_value = "")]
+    pub rx_antenna: String,
+    #[arg(long="soapy-gain",value_parser=stage_gain,value_name="NAME=DB")]
+    pub stages: Vec<(String, f64)>,
+    #[arg(long, conflicts_with_all=["lna","vga","mixer","lna_agc","mixer_agc"],value_parser=clap::value_parser!(u8).range(0..=21))]
+    pub sensitivity: Option<u8>,
+    #[arg(long)]
+    pub lna_agc: bool,
+    #[arg(long)]
+    pub mixer_agc: bool,
+
     /// DAB broadcast rejection on supported SDRplay models.
     #[arg(long)]
     pub dab_notch: bool,
@@ -149,6 +230,27 @@ impl Default for SourceConfig {
             compression: false,
             remote_format: Default::default(),
             remote_setup: false,
+        }
+    }
+}
+impl Hardware {
+    pub fn low_if(&self) -> Option<(i32, i32, u32, u32)> {
+        LOW_IF
+            .get(usize::from(self.if_mode.checked_sub(1)?))
+            .copied()
+    }
+    pub fn air_mode(&self) -> u8 {
+        if self.sensitivity.is_some() {
+            SENSITIVE
+        } else if self.lna_agc
+            || self.mixer_agc
+            || self.lna.is_some()
+            || self.mixer.is_some()
+            || self.vga.is_some()
+        {
+            MANUAL
+        } else {
+            LINEAR
         }
     }
 }
@@ -265,10 +367,11 @@ pub fn devices() -> Result<Vec<String>> {
             .into_iter()
             .map(|d| {
                 format!(
-                    "{} · {} {}",
+                    "{} · {} {} {}",
                     d.index,
                     d.manufacturer.as_deref().unwrap_or("RTL-SDR"),
-                    d.product.as_deref().unwrap_or("RTL2832U")
+                    d.product.as_deref().unwrap_or("RTL2832U"),
+                    d.serial.as_deref().unwrap_or("")
                 )
             })
             .collect())
@@ -618,29 +721,88 @@ pub(crate) mod rtl {
     }
 }
 #[cfg(feature = "soapy")]
-mod soapy {
+pub mod soapy {
     use super::*;
     use soapysdr::{Device, Direction::Rx, RxStream};
+    pub fn discover() -> Result<Vec<String>> {
+        Ok(soapysdr::enumerate(())?
+            .into_iter()
+            .map(|a| a.to_string())
+            .collect())
+    }
+    fn receiver(args: &str, ch: usize) -> Result<Device> {
+        ensure!(!args.contains('\0'), "Invalid device arguments");
+        let d = Device::new(args)?;
+        ensure!(ch < d.num_channels(Rx)?, "Missing RX channel {ch}");
+        Ok(d)
+    }
+    pub struct Capabilities {
+        pub antennas: Vec<String>,
+        pub bandwidths: Vec<soapysdr::Range>,
+        pub gains: Vec<(String, soapysdr::Range, f64)>,
+    }
+    pub fn inspect(args: &str, ch: usize) -> Result<Capabilities> {
+        let d = receiver(args, ch)?;
+        let mut gains = vec![];
+        for name in d.list_gains(Rx, ch)? {
+            let range = d.gain_element_range(Rx, ch, name.as_str())?;
+            let value = d.gain_element(Rx, ch, name.as_str())?;
+            gains.push((name, range, value));
+        }
+        Ok(Capabilities {
+            antennas: d.antennas(Rx, ch)?,
+            bandwidths: d.bandwidth_range(Rx, ch)?,
+            gains,
+        })
+    }
     struct Soapy {
         rx: RxStream<C>,
         device: Device,
+        channel: usize,
         rate: u32,
     }
     pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
-        let device = Device::new(cfg.address.as_str())?;
-        device.set_sample_rate(Rx, 0, cfg.rate as f64)?;
-        device.set_frequency(Rx, 0, cfg.center as f64, ())?;
-        if device.has_gain_mode(Rx, 0)? {
-            device.set_gain_mode(Rx, 0, cfg.gain.is_none())?;
+        let h = &cfg.hardware;
+        let channel = usize::from(h.channel);
+        let device = receiver(&cfg.address, channel)?;
+        device.set_sample_rate(Rx, channel, cfg.rate as f64)?;
+        if !h.rx_antenna.is_empty() {
+            ensure!(!h.rx_antenna.contains('\0'), "Invalid antenna");
+            device.set_antenna(Rx, channel, h.rx_antenna.as_str())?;
+        }
+        if let Some(bw) = h.rf_filter {
+            ensure!(bw > 0, "Invalid bandwidth");
+            device.set_bandwidth(Rx, channel, f64::from(bw))?;
+        }
+        device.set_frequency(Rx, channel, cfg.center as f64, ())?;
+        if device.has_gain_mode(Rx, channel)? {
+            device.set_gain_mode(Rx, channel, cfg.gain.is_none() && h.stages.is_empty())?;
         }
         if let Some(db) = cfg.gain {
-            device.set_gain(Rx, 0, db as f64)?;
+            device.set_gain(Rx, channel, db as f64)?;
         }
-        let rate = device.sample_rate(Rx, 0)?.round() as u32;
+        for (name, db) in &h.stages {
+            ensure!(
+                !name.is_empty() && !name.contains('\0') && db.is_finite(),
+                "Invalid gain element"
+            );
+            let range = device.gain_element_range(Rx, channel, name.as_str())?;
+            ensure!(
+                (range.minimum..=range.maximum).contains(db),
+                "Gain outside {name} range"
+            );
+            device.set_gain_element(Rx, channel, name.as_str(), *db)?;
+        }
+        let rate = device.sample_rate(Rx, channel)?.round() as u32;
         validate_rate(rate)?;
-        let mut rx = device.rx_stream::<C>(&[0])?;
+        let mut rx = device.rx_stream::<C>(&[channel])?;
         rx.activate(None)?;
-        Ok(Box::new(Soapy { rx, device, rate }))
+        Ok(Box::new(Soapy {
+            rx,
+            device,
+            rate,
+            channel,
+        }))
     }
     impl Source for Soapy {
         fn rate(&self) -> u32 {
@@ -650,7 +812,7 @@ mod soapy {
             Ok(self.rx.read(&mut [dst], 1_000_000)?)
         }
         fn tune(&mut self, hz: u64) -> Result<()> {
-            self.device.set_frequency(Rx, 0, hz as f64, ())?;
+            self.device.set_frequency(Rx, self.channel, hz as f64, ())?;
             Ok(())
         }
     }
@@ -692,4 +854,46 @@ fn recording_frequencies() {
     );
     assert_eq!(recording_center("test_99.9MHz.wav"), Some(99900000));
     assert_eq!(recording_center("20260101_234510.wav"), None);
+}
+
+#[test]
+fn gain_names_and_if_presets_are_bounded() {
+    assert_eq!(stage_gain("LNA=12.5").unwrap(), ("LNA".into(), 12.5));
+    for invalid in ["=4", "LNA=NaN", "LNA=inf", "MIXER", "a\0b=1"] {
+        assert!(stage_gain(invalid).is_err())
+    }
+    for mode in 0..=7 {
+        let h = Hardware {
+            if_mode: mode,
+            ..Default::default()
+        };
+        assert_eq!(
+            h.low_if().map(|v| v.3),
+            [
+                None,
+                Some(2000000),
+                Some(2000000),
+                Some(2000000),
+                Some(1000000),
+                Some(500000),
+                Some(500000),
+                None
+            ][mode as usize]
+        );
+    }
+    assert!(Agc::default().valid());
+    assert!(
+        !Agc {
+            set_point: -19,
+            ..Default::default()
+        }
+        .valid()
+    );
+    assert!(
+        !Agc {
+            threshold: 101,
+            ..Default::default()
+        }
+        .valid()
+    );
 }

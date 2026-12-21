@@ -1,0 +1,144 @@
+//! Persist the user's instance list, but require a local trust decision each launch.
+use super::*;
+use crate::options::Options;
+#[derive(Serialize, Deserialize)]
+struct Instance {
+    module: String,
+    name: String,
+    enabled: bool,
+    companion: bool,
+}
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Manager {
+    items: Vec<Instance>,
+    #[serde(skip)]
+    approved: bool,
+    #[serde(skip)]
+    available: Vec<String>,
+}
+impl Manager {
+    pub fn empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    pub fn can_add(&self) -> bool {
+        self.items.iter().filter(|i| !i.companion).count() < 16
+    }
+    pub fn add(&mut self, path: String) {
+        let name = std::path::Path::new(&path)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.items.push(Instance {
+            module: path,
+            name,
+            enabled: true,
+            companion: false,
+        });
+        self.approved = false;
+    }
+    pub fn apply(&self, x: &mut Options) {
+        if self.approved {
+            for i in self.items.iter().filter(|i| i.enabled) {
+                if i.companion {
+                    x.sdrpp_plugins.push(format!("{}={}", i.module, i.name));
+                } else {
+                    x.plugins.push(i.module.clone());
+                }
+            }
+        }
+    }
+    pub fn show(&mut self, ui: &mut egui::Ui, note: &mut String) {
+        ui.small("SDR++ modules run together in a separate window.");
+        if ui.button("Find SDR++ modules").clicked() {
+            match crate::native::host::installed() {
+                Ok(ids) => self.available = ids,
+                Err(e) => *note = e.to_string(),
+            }
+        }
+        if self.items.iter().filter(|i| i.companion).count() < 16 {
+            ui.menu_button("Add SDR++ module", |ui| {
+                for id in std::iter::once(&String::new()).chain(self.available.iter()) {
+                    if ui
+                        .button(if id.is_empty() { "Enter module ID" } else { id })
+                        .clicked()
+                    {
+                        let mut n = 1;
+                        while self.items.iter().any(|i| i.name == format!("{id} {n}")) {
+                            n += 1;
+                        }
+                        self.items.push(Instance {
+                            module: id.clone(),
+                            name: format!("{id} {n}"),
+                            enabled: true,
+                            companion: true,
+                        });
+                        self.approved = false;
+                        ui.close();
+                    }
+                }
+            });
+        }
+        let mut remove = None;
+        let mut up = None;
+        for (index, i) in self.items.iter_mut().enumerate() {
+            ui.push_id(("plugin", index), |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut i.enabled, if i.companion { "SDR++" } else { "DSP" })
+                        .changed()
+                        && i.enabled
+                    {
+                        self.approved = false;
+                    }
+                    if index > 0 && ui.small_button("Move up").clicked() {
+                        up = Some(index);
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(index);
+                    }
+                });
+                if i.companion {
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut i.module).hint_text("Module ID"))
+                        .changed()
+                    {
+                        self.approved = false;
+                    }
+                } else {
+                    ui.label(&i.module);
+                }
+                ui.add(egui::TextEdit::singleline(&mut i.name).hint_text("Instance name"));
+            });
+        }
+        if let Some(n) = remove {
+            self.items.remove(n);
+        } else if let Some(n) = up {
+            self.items.swap(n - 1, n);
+        }
+        if !self.empty() {
+            ui.checkbox(&mut self.approved, "Trust enabled plugins for this session");
+        }
+    }
+}
+#[test]
+fn persistence_does_not_authorize_code() {
+    let mut m = Manager::default();
+    m.add("/tmp/example.so".into());
+    m.items.push(Instance {
+        module: "radio".into(),
+        name: "Voice".into(),
+        enabled: true,
+        companion: true,
+    });
+    m.approved = true;
+    let mut restored: Manager = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    let mut o = Options::default();
+    restored.apply(&mut o);
+    assert!(o.plugins.is_empty() && o.sdrpp_plugins.is_empty());
+    restored.approved = true;
+    restored.items[0].enabled = false;
+    restored.apply(&mut o);
+    assert_eq!(o.sdrpp_plugins, ["radio=Voice"]);
+    assert!(o.plugins.is_empty());
+}

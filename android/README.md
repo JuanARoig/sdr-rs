@@ -66,6 +66,12 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 
 ### Pixel 6 Pro with Android 16
 
+**v0.8.0** received 99.9 FM through a Nooelec NESDR SMArt v5 connected by USB-C adapter. The listener confirmed clear audio from the phone's speaker. The RDS station ID did not appear during the test.
+
+The receiver used automatic gain at 1.024 MS/s, a 99.655 MHz center frequency and a +245 kHz offset. The stereo WFM channel used 180 kHz bandwidth and 75 microseconds of de-emphasis.
+
+In 125.3 seconds, the app delivered 6,014,424 stereo frames at 48 kHz with none missing or dropped. Android reported zero speaker underruns. These counters measure audio playback. We did not measure RF sample loss.
+
 **v0.7.0** received KISS99.9 at 99.9 MHz from a Nooelec NESDR SMArt v5 connected through a USB-C adapter. RDS showed PI `6FF2`. The listener confirmed clear audio from the phone’s speaker.
 
 The receiver used automatic gain at 1.024 MS/s, a 99.655 MHz center frequency and a +245 kHz offset. The stereo WFM channel used 180 kHz bandwidth and 75 µs de-emphasis.

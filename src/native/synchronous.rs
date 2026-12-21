@@ -98,10 +98,10 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         rx: Rx::Starting,
     };
     match c.address.as_str() {
-        "bladerf" => d.blade(c.center)?,
+        "bladerf" => d.blade(c.center, c.hardware.clock_source)?,
         "limesdr" => d.lime(c.center)?,
         "plutosdr" => d.pluto(c.center)?,
-        _ => d.usrp(c.center)?,
+        _ => d.usrp(c.center, &c.hardware.rx_antenna)?,
     }
     crate::source::validate_rate(d.rate)?;
     if c.address != "plutosdr" {
@@ -110,7 +110,7 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
     Ok(Box::new(d))
 }
 impl Device {
-    fn blade(&mut self, hz: u64) -> Result<()> {
+    fn blade(&mut self, hz: u64, clock: Option<crate::source::ClockSource>) -> Result<()> {
         // SAFETY: libbladeRF 2.x, RX X1, SC16_Q11. RX channel 0.
         unsafe {
             let lib = &self.lib;
@@ -121,6 +121,21 @@ impl Device {
             )?;
             let dev = self.dev;
             self.cleanup.push(Box::new(move || close(dev)));
+            if let Some(clock) = clock {
+                let name = api!(lib,"bladerf_get_board_name",(Handle)->Str)(dev);
+                ensure!(!name.is_null(), "Missing bladeRF board name");
+                let external = i32::from(clock == crate::source::ClockSource::External);
+                let code = match std::ffi::CStr::from_ptr(name).to_bytes() {
+                    b"bladerf1" => {
+                        api!(lib,"bladerf_set_smb_mode",(Handle,i32)->i32)(dev, external * 2)
+                    }
+                    b"bladerf2" => {
+                        api!(lib,"bladerf_set_clock_select",(Handle,i32)->i32)(dev, external)
+                    }
+                    _ => anyhow::bail!("Unknown bladeRF clock hardware"),
+                };
+                status(code, "bladeRF clock")?;
+            }
             status(
                 api!(lib,"bladerf_set_sample_rate",(Handle,i32,u32,*mut u32)->i32)(
                     dev,
@@ -275,7 +290,7 @@ impl Device {
         }
         Ok(())
     }
-    fn usrp(&mut self, hz: u64) -> Result<()> {
+    fn usrp(&mut self, hz: u64, antenna: &str) -> Result<()> {
         // SAFETY: UHD C API, one fc32 host channel over sc16 transport.
         unsafe {
             let lib = &self.lib;
@@ -289,6 +304,17 @@ impl Device {
                 let mut h = dev;
                 free(&mut h);
             }));
+            if !antenna.is_empty() {
+                let name = std::ffi::CString::new(antenna)?;
+                status(
+                    api!(lib,"uhd_usrp_set_rx_antenna",(Handle,Str,usize)->i32)(
+                        dev,
+                        name.as_ptr(),
+                        0,
+                    ),
+                    "USRP antenna",
+                )?;
+            }
             status(
                 api!(lib,"uhd_usrp_set_rx_rate",(Handle,f64,usize)->i32)(dev, self.rate as f64, 0),
                 "USRP rate",

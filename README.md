@@ -15,13 +15,13 @@ A software-defined radio receiver written in Rust, based on [SDR++](https://gith
 
 Leave **Bias tee** off unless your equipment accepts DC power through the antenna cable.
 
-On a Pixel 6 Pro with a Nooelec NESDR SMArt v5, v0.7.0 played KISS99.9 clearly through the phone's speaker. The app reported no missing or dropped audio frames in [125 seconds of playback](android/README.md#pixel-6-pro-with-android-16).
+On a Pixel 6 Pro with a Nooelec NESDR SMArt v5, v0.8.0 played 99.9 FM clearly through the phone's speaker. The app reported no missing or dropped audio frames in [125 seconds of playback](android/README.md#pixel-6-pro-with-android-16).
 
 ## Build from source
 
-Install stable Rust and the [desktop dependencies](docs/v0.7.0.md#desktop-builds), then run `cargo run --locked --release`. [Build for Android](android/README.md).
+Install stable Rust and the [desktop dependencies](docs/v0.8.0.md#desktop-builds), then run `cargo run --locked --release`. [Build for Android](android/README.md).
 
-[Receiver guide](docs/v0.7.0.md)
+[Receiver guide](docs/v0.8.0.md)
 
 [Plugins](docs/plugins.md)
 
@@ -29,4 +29,4 @@ Install stable Rust and the [desktop dependencies](docs/v0.7.0.md#desktop-builds
 
 [GPL-3.0-only](LICENSE)
 
-[Credits](docs/v0.7.0.md#credits)
+[Credits](docs/v0.8.0.md#credits)

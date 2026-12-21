@@ -11,3 +11,4 @@ import Radio.Expansion
 import Radio.Release
 import Radio.Upgrade
 import Radio.Channels
+import Radio.Controls

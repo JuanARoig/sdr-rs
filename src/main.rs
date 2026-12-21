@@ -14,6 +14,12 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
+    /// Create a separate decoder VFO at this offset in Hz.
+    #[arg(long, allow_negative_numbers = true, conflicts_with = "decoder_vfo")]
+    decoder_offset: Option<i32>,
+    /// Create a separate I/Q export VFO at this offset in Hz.
+    #[arg(long, allow_negative_numbers = true, conflicts_with = "iq_vfo")]
+    iq_offset: Option<i32>,
     #[command(flatten)]
     extra: sdr_rs::options::Options,
     /// High-pass and low-pass audio cutoffs in Hz. Zero bypasses the filter.
@@ -234,6 +240,13 @@ fn main() -> Result<()> {
     if a.list_devices {
         let devices = if a.source == Input::Native {
             sdr_rs::source::enumerate(&a.address)?
+        } else if a.source == Input::Soapy {
+            #[cfg(feature = "soapy")]
+            {
+                sdr_rs::source::soapy::discover()?
+            }
+            #[cfg(not(feature = "soapy"))]
+            anyhow::bail!("Rebuild with --features soapy");
         } else {
             sdr_rs::source::devices()?
         };
@@ -380,6 +393,16 @@ fn main() -> Result<()> {
     settings.extra.plugins = plugin_paths;
     settings.extra.sdrpp_plugins = companion_paths;
     settings.source.bias_tee = a.bias_tee;
+    if let Some(offset) = a.decoder_offset {
+        ensure!(
+            settings.extra.decoder != sdr_rs::decoder::Kind::Off,
+            "Select a decoder"
+        );
+        settings.extra.decoder_vfo = settings.tuning.auxiliary(offset);
+    }
+    if let Some(offset) = a.iq_offset {
+        settings.extra.iq_vfo = Some(settings.tuning.auxiliary(offset));
+    }
     if let Some(bind) = a.server {
         let mut choices = vec![settings.source];
         for file in a.server_source {
@@ -430,6 +453,7 @@ fn main() -> Result<()> {
     })?;
     loop {
         match session.events.recv()? {
+            Event::Stream(_, _) => {}
             Event::RspModel(_) => {}
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),
             Event::Warning(msg) => eprintln!("{msg}"),

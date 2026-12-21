@@ -27,6 +27,8 @@ impl Locks {
     }
 }
 pub struct Rig {
+    record_iq: bool,
+    record_audio: bool,
     locks: Locks,
     listener: TcpListener,
     client: Option<TcpStream>,
@@ -48,9 +50,17 @@ impl Rig {
             input: vec![],
             selected: 0,
             remote_file: false,
+            record_iq: false,
+            record_audio: true,
         }))
     }
     pub fn permissions(&mut self, o: &crate::options::Options) {
+        let job = o
+            .rig_recorder
+            .checked_sub(1)
+            .and_then(|i| o.recorders.get(i));
+        self.record_iq = job.is_some_and(|j| !j.iq.is_empty());
+        self.record_audio = !self.record_iq || job.is_some_and(|j| !j.audio.is_empty());
         self.locks = Locks {
             freq: o.rig_lock_frequency,
             center: o.rig_lock_center,
@@ -140,12 +150,15 @@ impl Rig {
                 }
                 "\\chk_vfo" => "0\n".into(),
                 "AOS" | "\\recorder_start" if !dir.is_empty() && !recorder.active() => {
+                    let now = chrono::Utc::now().format("%Y%m%d-%H%M%S-%f").to_string();
+                    let folder = std::path::Path::new(dir);
                     let paths = crate::sink::Paths {
-                        audio: Some(std::path::Path::new(dir).join(format!(
-                            "rig-{}.wav",
-                            chrono::Utc::now().format("%Y%m%d-%H%M%S-%f")
-                        ))),
-                        iq: None,
+                        audio: self
+                            .record_audio
+                            .then(|| folder.join(format!("rig-{now}.wav"))),
+                        iq: self
+                            .record_iq
+                            .then(|| folder.join(format!("rig-iq-{now}.wav"))),
                     };
                     self.remote_file = recorder.set(paths, rate).is_ok();
                     report(self.remote_file)

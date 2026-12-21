@@ -229,6 +229,24 @@ fn paths() -> Result<(PathBuf, PathBuf)> {
     let plugins = trusted("SDR_RS_MODULES", plugins)?;
     Ok((bin, plugins))
 }
+#[cfg(feature = "gui")]
+pub(crate) fn installed() -> Result<Vec<String>> {
+    let (_, root) = paths()?;
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) == Some(std::env::consts::DLL_EXTENSION)
+            && path.is_file()
+            && let Some(id) = path.file_stem().and_then(|s| s.to_str())
+            && !id.ends_with("_source")
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
 /// C++ decoder/sink modules use the original host ABI. The child gets a
 /// disposable profile and a loopback CF32 stream, never the user's SDR++ root.
 pub(crate) struct Companion {

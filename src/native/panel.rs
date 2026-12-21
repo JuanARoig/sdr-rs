@@ -72,17 +72,46 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
                 field!(antenna, "RF port", 0, 0, 2, 1);
             }
             if c.address != "dlcr" {
-                gain!("Linearity", 10, 0, 21);
-                k.last_mut().unwrap().apply = |c, n| {
-                    c.gain = Some(n as f32);
-                    let h = &mut c.hardware;
-                    h.lna = None;
-                    h.mixer = None;
-                    h.vga = None;
-                };
+                use crate::source::{LINEAR, MANUAL, SENSITIVE};
+                k.push(Knob {
+                    name: "Gain mode (0 sensitive, 1 linear, 2 manual)",
+                    value: h.air_mode().into(),
+                    min: 0,
+                    max: 2,
+                    step: 1,
+                    toggle: false,
+                    apply: |c, n| {
+                        let h = &mut c.hardware;
+                        h.sensitivity = (n == i32::from(SENSITIVE)).then_some(10);
+                        h.lna = None;
+                        h.mixer = None;
+                        h.lna_agc = false;
+                        h.mixer_agc = false;
+                        h.vga = (n == i32::from(MANUAL)).then_some(0);
+                        c.gain = (n == i32::from(LINEAR)).then_some(10.);
+                    },
+                });
+                match h.air_mode() {
+                    SENSITIVE => {
+                        field!(sensitivity, "Sensitivity", 10, 0, 21, 1);
+                        return k;
+                    }
+                    LINEAR => {
+                        gain!("Linearity", 10, 0, 21);
+                        return k;
+                    }
+                    _ => {
+                        switch!(lna_agc, "LNA AGC");
+                        switch!(mixer_agc, "Mixer AGC");
+                    }
+                }
             }
-            field!(lna, "LNA", 0, 0, 15, 1);
-            field!(mixer, "Mixer", 0, 0, 15, 1);
+            if !h.lna_agc {
+                field!(lna, "LNA", 0, 0, 15, 1);
+            }
+            if !h.mixer_agc {
+                field!(mixer, "Mixer", 0, 0, 15, 1);
+            }
             field!(vga, "VGA", 0, 0, 15, 1);
         }
         "airspyhf" => {
@@ -105,6 +134,25 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
             switch!(if_agc, "IF AGC");
             if !h.if_agc {
                 field!(vga, "IF reduction (dB)", 40, 20, 59, 1);
+            } else {
+                macro_rules! agc {
+                    ($id:ident,$label:literal,$min:expr,$max:expr) => {
+                        k.push(Knob {
+                            name: $label,
+                            value: i32::from(h.agc.$id),
+                            min: $min,
+                            max: $max,
+                            step: 1,
+                            toggle: false,
+                            apply: |c, n| c.hardware.agc.$id = n as _,
+                        })
+                    };
+                }
+                agc!(attack, "Attack (ms)", 0, 65535);
+                agc!(decay, "Decay (ms)", 0, 65535);
+                agc!(delay, "Decay delay (ms)", 0, 65535);
+                agc!(threshold, "Decay threshold (dB)", 0, 100);
+                agc!(set_point, "Set point (dBFS)", -60, -20);
             }
             if rsp == Some(2) {
                 field!(antenna, "Antenna A/B (0/1)", 0, 0, 1, 1);
@@ -187,4 +235,30 @@ fn rsp_panel_tracks_model_and_antenna_power() {
     assert!(has(&cfg, 3, "High impedance input"));
     cfg.bias_tee = true;
     assert!(!has(&cfg, 3, "High impedance input"));
+}
+
+#[test]
+fn changing_air_modes_clears_manual_and_agc_settings() {
+    let mut c = SourceConfig {
+        address: "airspy".into(),
+        ..Default::default()
+    };
+    let set = |c: &mut SourceConfig, name: &str, n| {
+        controls(c, None)
+            .into_iter()
+            .find(|k| k.name.starts_with(name))
+            .unwrap()
+            .set(c, n)
+    };
+    assert!(set(&mut c, "Gain mode", 2));
+    assert!(set(&mut c, "LNA AGC", 1));
+    assert!(!c.hardware.mixer_agc && c.hardware.lna_agc);
+    assert!(set(&mut c, "Mixer AGC", 1));
+    assert!(set(&mut c, "Gain mode", 0));
+    assert!(!c.hardware.mixer_agc && !c.hardware.lna_agc);
+    assert!(!set(&mut c, "Sensitivity", 22));
+    assert!(set(&mut c, "Sensitivity", 21));
+    assert_eq!(c.hardware.sensitivity, Some(21));
+    assert!(set(&mut c, "Gain mode", 1));
+    assert_eq!((c.hardware.sensitivity, c.gain), (None, Some(10.)));
 }

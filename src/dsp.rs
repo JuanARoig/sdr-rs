@@ -74,6 +74,9 @@ impl Route {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vfo {
+    /// Decoder and I/Q-only receivers stay out of the mixed audio bus.
+    #[serde(default)]
+    pub auxiliary: bool,
     #[serde(default)]
     pub modes: std::collections::BTreeMap<String, ModeSettings>,
     pub offset: i32,
@@ -176,6 +179,7 @@ impl ModeSettings {
 impl Default for Vfo {
     fn default() -> Self {
         Self {
+            auxiliary: false,
             modes: Default::default(),
             offset: 0,
             mode: Mode::NFM,

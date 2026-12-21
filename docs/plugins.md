@@ -12,7 +12,7 @@ sdr-rs --plugin "$PWD/target/release/examples/libchannel_gain.dylib" --seconds 1
 
 Linux and FreeBSD use `libchannel_gain.so`. Windows uses `channel_gain.dll`. Repeat `--plugin` to chain instances.
 
-In **Setup and plugins**, select a trusted library by absolute path and press **Add instance**. **Install copy** copies it to the application's plugins folder without overwriting an existing file. You can reorder or remove instances before starting reception. The list holds up to 16 instances and clears on restart. Libraries run with your account's privileges.
+In **Setup and plugins**, select a trusted library by absolute path and press **Add instance**. **Install copy** copies it to the application's plugins folder without overwriting an existing file. You can name, enable, disable, reorder and remove instances before starting reception. The app saves up to 16 DSP instances and 16 SDR++ instances. Review the saved list and check **Trust enabled plugins for this session** after each launch. Libraries run with your account's privileges.
 
 ### Calling convention
 
@@ -29,7 +29,7 @@ Both processing functions return zero on success. A nonzero result or invalid sa
 
 ## SDR++ C++ modules
 
-Choose **Setup and plugins → Add SDR++ module** or use `--sdrpp-plugin meteor_demodulator=Meteor`. Use the module ID without the file extension and a unique instance name. Repeat for additional instances.
+Under **Setup and plugins**, click **Find SDR++ modules** and then **Add SDR++ module**. Choose an installed module or enter its ID. From the command line use `--sdrpp-plugin meteor_demodulator=Meteor`. Use the module ID without the file extension and a unique instance name. Repeat for additional instances.
 
 The host requires a compatible SDR++ core, resources, modules and their dependencies. Use a matching desktop installation or set `SDR_RS_CPP_RUNTIME` to an absolute directory with the following contents.
 

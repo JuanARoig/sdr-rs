@@ -71,6 +71,7 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                 continue;
             }
             let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
+            let offset = num(&config["vfoOffsets"][name], 0.).round() as i32;
             let x = &mut p.settings.extra;
             match id {
                 "radio" => {
@@ -90,6 +91,7 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                 "iq_exporter" if iq[name]["mode"] == "VFO" => {
                     let r = &iq[name];
                     let mut route = crate::stream::Route {
+                        vfo: p.settings.tuning.auxiliary(offset),
                         iq: true,
                         rate: num(&r["samplerate"], 48000.).clamp(8000., 50000000.) as u32,
                         udp: r["protocol"] == "UDP",
@@ -107,6 +109,12 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                 }
                 "meteor_demodulator" | "atv_decoder" | "pager_decoder" | "pocsag_decoder"
                 | "m17_decoder" => {
+                    let vfo = p.settings.tuning.auxiliary(offset);
+                    if decoder == 0 {
+                        x.decoder_vfo = vfo;
+                    } else if let Some(job) = x.decoders.get_mut(decoder - 1) {
+                        job.decoder_vfo = vfo;
+                    }
                     if id == "meteor_demodulator" {
                         let oq = flag(&meteor[name]["oqpsk"], false);
                         let broken = flag(&meteor[name]["brokenModulation"], false);
@@ -124,6 +132,7 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
             }
         }
     }
+    sync_colors(&mut p.colors, p.settings.tuning.vfos.len());
     p.settings.validate()?;
     Ok(p)
 }
@@ -232,12 +241,23 @@ fn import_source(
                     h.amp = flag(&dev["amp"], false);
                 }
                 "airspy" | "hydrasdr" => {
-                    src.gain = val("linearGain", 21).map(f32::from);
+                    use crate::source::{LINEAR, MANUAL, SENSITIVE};
                     h.antenna = val("port", 2);
-                    if dev["gainMode"] == 0 || src.gain.is_none() {
-                        h.lna = val("lnaGain", 15);
-                        h.mixer = val("mixerGain", 15);
-                        h.vga = val("vgaGain", 15);
+                    match val("gainMode", 2).unwrap_or(if dev["linearGain"].is_number() {
+                        LINEAR
+                    } else {
+                        MANUAL
+                    }) {
+                        SENSITIVE => h.sensitivity = Some(val("sensitiveGain", 21).unwrap_or(0)),
+                        LINEAR => src.gain = val("linearGain", 21).map(f32::from),
+                        MANUAL => {
+                            h.lna = val("lnaGain", 15);
+                            h.mixer = val("mixerGain", 15);
+                            h.vga = Some(val("vgaGain", 15).unwrap_or(0));
+                            h.lna_agc = flag(&dev["lnaAgc"], false);
+                            h.mixer_agc = flag(&dev["mixerAgc"], false);
+                        }
+                        _ => unreachable!(),
                     }
                 }
                 "airspyhf" => {
@@ -248,6 +268,24 @@ fn import_source(
                     h.lna = val("lnaGain", 27);
                     h.vga = val("ifGain", 59).filter(|v| *v >= 20);
                     h.if_agc = flag(&dev["agc"], false);
+                    h.if_mode = val("ifModeId", 6).unwrap_or(0);
+                    if let Some((_, _, _, rate)) = h.low_if() {
+                        src.rate = rate
+                    }
+                    let ms = |key: &str, default: u16| {
+                        dev[key]
+                            .as_u64()
+                            .and_then(|x| u16::try_from(x).ok())
+                            .unwrap_or(default)
+                    };
+                    h.agc.attack = ms("agcAttack", 500);
+                    h.agc.decay = ms("agcDecay", 500);
+                    h.agc.delay = ms("agcDecayDelay", 200);
+                    h.agc.threshold = val("agcDecayThreshold", 100).unwrap_or(5).into();
+                    h.agc.set_point = dev["agcSetPoint"]
+                        .as_i64()
+                        .filter(|n| (-60..=-20).contains(n))
+                        .unwrap_or(-30) as i32;
                     h.notch = flag(&dev["fmmwNotch"], flag(&dev["fmmwnotch"], false));
                     h.dab_notch = flag(&dev["dabNotch"], false);
                     h.antenna = val("antenna", 2);
@@ -261,6 +299,12 @@ fn import_source(
                     src.gain = dev["gain"].as_f64().map(|x| x.clamp(-30., 0.) as f32);
                 }
                 "bladerf" => {
+                    use crate::source::ClockSource;
+                    h.clock_source = match dev["clock"].as_str() {
+                        Some("onboard") => Some(ClockSource::Onboard),
+                        Some("external") => Some(ClockSource::External),
+                        _ => None,
+                    };
                     src.gain = dev["overallGain"]
                         .as_f64()
                         .map(|x| x.clamp(-15., 60.) as f32)
@@ -613,6 +657,12 @@ fn real_profile_names_and_more_than_eight_channels() -> Result<()> {
         c["moduleInstances"][format!("Radio{i:02}")] = json!({"module":"radio"});
     }
     let write = |name: &str, v: Value| fs::write(folder.join(name), v.to_string());
+    c["vfoOffsets"] = json!({"Weather":58000,"Wide":-50000});
+    c["moduleInstances"]["Wide"] = json!({"module":"iq_exporter"});
+    write(
+        "iq_exporter_config.json",
+        json!({"Wide":{"mode":"VFO","samplerate":48000}}),
+    )?;
     write("config.json", c)?;
     write(
         "hackrf_config.json",
@@ -631,8 +681,13 @@ fn real_profile_names_and_more_than_eight_channels() -> Result<()> {
     write("frequency_manager.json", list(95000000))?;
     let p = load(&folder)?;
     assert_eq!(p.library.current().items[0].hz, 99900000);
-    assert_eq!(p.settings.tuning.vfos.len(), 12);
-    assert_eq!(p.colors.len(), 12);
+    assert_eq!(p.settings.tuning.vfos.len(), 14);
+    assert_eq!(p.colors.len(), 14);
+    assert_eq!(p.settings.extra.decoder_vfo, 13);
+    assert_eq!(p.settings.extra.streams[1].vfo, 14);
+    assert!(p.settings.tuning.vfos[12..].iter().all(|v| v.auxiliary));
+    assert_eq!(p.settings.tuning.vfos[12].offset, 58000);
+    assert_eq!(p.settings.tuning.vfos[13].offset, -50000);
     assert_eq!(p.settings.extra.streams[0].vfo, 12);
     assert!(p.settings.extra.streams[0].output.address.is_empty());
     assert!(p.settings.extra.meteor_broken);
@@ -644,4 +699,31 @@ fn real_profile_names_and_more_than_eight_channels() -> Result<()> {
     assert_eq!(load(&folder)?.library.current().items[0].hz, 95000000);
     fs::remove_dir_all(folder)?;
     Ok(())
+}
+
+#[test]
+fn imports_only_active_air_gain_controls() {
+    use serde_json::json;
+    for name in ["Airspy", "HydraSDR"] {
+        for mode in 0..3 {
+            let mut s = Settings::default();
+            import_source(&json!({"source":name}), &mut s, |_| {
+                Ok(json!({
+                    "device":"A","devices":{"A":{"gainMode":mode,"sensitiveGain":13,"linearGain":9,
+                        "lnaGain":5,"mixerGain":7,"vgaGain":11,"lnaAgc":true,"mixerAgc":false}}
+                }))
+            })
+            .unwrap();
+            let h = s.source.hardware;
+            assert_eq!(h.air_mode(), mode);
+            assert_eq!(h.sensitivity, (mode == 0).then_some(13));
+            assert_eq!(s.source.gain, (mode == 1).then_some(9.));
+            assert_eq!(
+                [h.lna, h.mixer, h.vga],
+                [5, 7, 11].map(|g| (mode == 2).then_some(g))
+            );
+            assert_eq!(h.lna_agc, mode == 2);
+            assert!(!h.mixer_agc);
+        }
+    }
 }

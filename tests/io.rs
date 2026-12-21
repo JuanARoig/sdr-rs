@@ -626,3 +626,148 @@ fn pluto_iiod_discovery_tune_and_split_refill() -> Result<()> {
     assert!(src.read(&mut samples).is_err());
     peer.join().unwrap()
 }
+
+#[test]
+fn reconfigure_streams_without_stopping_the_receiver() -> Result<()> {
+    use sdr_rs::{
+        engine::Control,
+        stream::{Config, Route, Sample},
+    };
+    let mut s = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    let aux = s.tuning.auxiliary(-60000);
+    assert_eq!(aux, 2);
+    assert!(s.tuning.vfos[1].auxiliary);
+    assert_eq!(s.tuning.vfos[0].offset, 0);
+    let session = Session::start(
+        s,
+        RunOptions {
+            seconds: Some(6.),
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut route = Route {
+        vfo: aux,
+        iq: true,
+        output: Config {
+            address: socket.local_addr()?.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let apply = |id, on, route| -> Result<()> {
+        session.commands.send(Control::Stream(id, route))?;
+        loop {
+            match session.events.recv_timeout(Duration::from_secs(3))? {
+                Event::Stream(i, live) if i == id => {
+                    assert_eq!(live.is_some(), on);
+                    if id == 3 && on {
+                        assert_eq!(live.unwrap().rate, 48000);
+                    }
+                    return Ok(());
+                }
+                Event::Ended(e) => anyhow::bail!("Premature stop {e:?}"),
+                _ => {}
+            }
+        }
+    };
+    apply(3, true, Some(route.clone()))?;
+    let mut bytes = [0; 2048];
+    assert!(socket.recv(&mut bytes)? > 0);
+    let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let mut tcp = Route {
+        udp: false,
+        output: Config {
+            address: addr.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    apply(6, true, Some(tcp.clone()))?;
+    let mut client = std::net::TcpStream::connect(addr)?;
+    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    client.read_exact(&mut bytes[..32])?;
+    tcp.rate = 24000;
+    tcp.output.sample = Sample::I8;
+    apply(6, true, Some(tcp))?;
+    route.rate = 50_000_000;
+    apply(3, true, Some(route))?;
+    assert!(
+        matches!(session.events.recv_timeout(Duration::from_secs(2))?,Event::Warning(w) if w.contains("passband"))
+    );
+    apply(3, false, None)?;
+    client.read_exact(&mut bytes[..32])?;
+    apply(6, false, None)?;
+    session.commands.send(Control::Stop)?;
+    loop {
+        if let Event::Ended(r) = session.events.recv_timeout(Duration::from_secs(2))? {
+            assert!(r?.samples > 0);
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rig_controls_the_second_recorder_with_first_disabled() -> Result<()> {
+    use sdr_rs::{engine::Control, options::RecorderProfile};
+    let dir = std::env::temp_dir().join(format!("sdr-rs-rig-second-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let mut s = Settings {
+        audio: false,
+        rigctl: addr.to_string(),
+        ..Default::default()
+    };
+    s.extra.rig_record_dir = dir.to_string_lossy().into_owned();
+    s.extra.recorders = vec![
+        RecorderProfile::default(),
+        RecorderProfile {
+            enabled: true,
+            iq: "ignored.wav".into(),
+            ..Default::default()
+        },
+    ];
+    s.extra.rig_recorder = 3;
+    assert!(s.validate().is_err());
+    s.extra.rig_recorder = 2;
+    let session = Session::start(
+        s,
+        RunOptions {
+            seconds: Some(6.),
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        session.events.recv_timeout(Duration::from_secs(3))?,
+        Event::Started(_)
+    ));
+    let mut socket = std::net::TcpStream::connect(addr)?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    for cmd in [b"AOS\n", b"LOS\n"] {
+        socket.write_all(cmd)?;
+        let mut reply = [0; 7];
+        socket.read_exact(&mut reply)?;
+        assert_eq!(&reply, b"RPRT 0\n");
+        thread::sleep(Duration::from_millis(35));
+    }
+    session.commands.send(Control::Stop)?;
+    let files = fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    assert_eq!(files.len(), 1);
+    assert!(
+        files[0]
+            .file_name()
+            .to_string_lossy()
+            .starts_with("rig-iq-")
+    );
+    assert!(hound::WavReader::open(files[0].path())?.duration() > 0);
+    fs::remove_file(files[0].path())?;
+    fs::remove_dir(dir)?;
+    Ok(())
+}
