@@ -1,5 +1,5 @@
 use crate::{
-    dsp::{Channel, Frame, Spectrum, Vfo},
+    dsp::{AUDIO_RATE, Channel, Frame, Spectrum, Vfo},
     rig::Rig,
     sink::{Paths, Recorders, UdpSink},
     source::{Input, SourceConfig},
@@ -76,12 +76,15 @@ pub fn tunable(kind: Input) -> bool {
     )
 }
 pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tune: bool) -> bool {
+    let Some(vfo) = t.vfos.get_mut(index) else {
+        return false;
+    };
     let delta = hz as i128 - t.center as i128;
     if delta.abs() <= rate as i128 / 2 {
-        t.vfos[index].offset = delta as i32;
+        vfo.offset = delta as i32;
     } else if can_tune {
         t.center = hz;
-        t.vfos[index].offset = 0;
+        vfo.offset = 0;
     } else {
         return false;
     }
@@ -195,6 +198,7 @@ fn run(
     let mut channels = Vec::<Channel>::new();
     let mut scratch = Vec::new();
     let mut mix = Vec::<Frame>::new();
+    let mut frame_phase = 0u64;
     let mut buf = vec![C::ZERO; (rate as usize / 100).clamp(64, 32768)];
     let mut fft = Spectrum::new(settings.fft);
     let mut dc = C::ZERO;
@@ -237,7 +241,7 @@ fn run(
                 if let Some(ch) = channels.get_mut(i) {
                     ch.update(cfg, rate);
                 } else {
-                    channels.push(Channel::new(cfg, rate));
+                    channels.push(Channel::with_phase(cfg, rate, frame_phase));
                 }
             }
             changed = false;
@@ -261,12 +265,17 @@ fn run(
             }
         }
         fft.feed(iq);
+        let ticks = frame_phase + n as u64 * AUDIO_RATE as u64;
+        let due = (ticks / rate as u64) as usize;
+        frame_phase = ticks % rate as u64;
         mix.clear();
-        for (i, ch) in channels.iter_mut().enumerate() {
+        mix.resize(due, [0.; 2]);
+        for ch in &mut channels {
             ch.process(iq, &mut scratch);
-            if i == 0 {
-                mix.resize(scratch.len(), [0.; 2]);
-            }
+            ensure!(
+                scratch.len() == due,
+                "Channel audio clock lost synchronization"
+            );
             for (a, b) in mix.iter_mut().zip(&scratch) {
                 a[0] += b[0];
                 a[1] += b[1];

@@ -1,0 +1,335 @@
+"""Parse the pinned rustc textual MIR export. Fail on incomplete coverage, unrecognised
+terminators, missing gates, missing targets or changed enum shapes. No network."""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+if not __debug__:
+    raise RuntimeError(
+        "Run without Python optimization so extraction checks are enabled"
+    )
+
+base = Path(__file__).resolve().parents[1]
+repo = Path(sys.argv[1]).resolve()
+logs, dst = base / "logs", base / "Radio"
+
+
+def parse(text):
+    matches = list(
+        re.finditer(
+            r"^    bb(\d+)( \(cleanup\))?: \{\n(.*?)\n    \}", text, re.M | re.S
+        )
+    )
+    assert len(matches) == len(re.findall(r"^    bb\d+", text, re.M)) > 0
+    blocks = []
+    for index, m in enumerate(matches):
+        assert int(m[1]) == index
+        term = m[3].splitlines()[-1].strip()
+        normal, unwind = [], []
+        if term not in (
+            "return;",
+            "unreachable;",
+            "resume;",
+            "terminate(abi);",
+            "terminate(cleanup);",
+        ):
+            assert " -> " in term, term
+            part = term.rsplit(" -> ", 1)[1]
+            assert re.fullmatch(
+                r"(?:\[.+\]|bb\d+|unwind (?:continue|unreachable|terminate\(cleanup\)|bb\d+));",
+                part,
+            ), part
+            for e in re.finditer(r"(unwind: |unwind )?\bbb(\d+)\b", part):
+                (unwind if e[1] else normal).append(int(e[2]))
+            # A diverging panic call can only unwind. rustc prints its single
+            # target without the "unwind:" label used by two-successor calls.
+            if part.startswith("bb") and not term.startswith("goto -> "):
+                assert re.match(
+                    r"_\d+ = (core::panicking::(panic|assert_failed)|std::rt::panic_fmt)",
+                    term,
+                ), term
+                unwind, normal = normal, []
+            assert len(normal) + len(unwind) == part.count("bb"), part
+            assert normal or unwind or "unwind" in part, term
+        blocks.append(
+            (bool(m[2]), term == "return;", tuple(normal), tuple(unwind), m[3])
+        )
+    return blocks
+
+
+def bodies(name):
+    s = (logs / (name + ".mir")).read_text()
+    # Use single-line headers so constants, promoted values and CTFE copies
+    # cannot swallow a subsequent function definition.
+    items = list(re.finditer(r"^([^ \n/][^\n]* \{)\n(.*?)^\}[ \t]*$", s, re.S | re.M))
+    total = 0
+    for item in items:
+        if not re.search(r"^    bb\d+", item[2], re.M):
+            continue
+        bs = parse(item[2])
+        total += len(bs)
+        yield item[1], bs
+    assert total == len(re.findall(r"^    bb\d+", s, re.M)), (name, total)
+    assert total and "fn " in s
+
+
+def lean(x):
+    if type(x) is bool:
+        return str(x).lower()
+    return str(list(x)).replace(" ", "")
+
+
+def row(b):
+    return "⟨" + ",".join(map(lean, b[:4])) + "⟩"
+
+
+def graph(bs):
+    return "[" + ",\n ".join(row(b) for b in bs) + "]"
+
+
+def header():
+    return """import Radio.Flow
+namespace Radio.Extracted
+open Radio.Flow
+set_option maxRecDepth 12000
+set_option maxHeartbeats 12000000
+"""
+
+
+def cert(name, ty, contents, check):
+    return f"def {name} : {ty} := {contents}\ntheorem {name}_checked : {check} {name} = true := by decide +kernel\n"
+
+
+allMir = {}
+graphs = {}
+inventory = ["profile\tid\tblocks\tedges\tlocal unwind targets\tdefinition"]
+profiles = [
+    "desktop",
+    "default",
+    "android",
+    "core",
+    "cli",
+    "headless",
+    "dsp",
+    "io",
+    "unit",
+]
+stats = {}
+for profile in profiles:
+    items = allMir[profile] = list(bodies(profile))
+    stats[profile] = [len(items), sum(len(bs) for _, bs in items)]
+    for title, bs in items:
+        sig = tuple(b[:4] for b in bs)
+        key = graphs.setdefault(sig, len(graphs))
+        inventory.append(
+            f"{profile}\tcfg{key}\t{len(bs)}\t{sum(len(b[2]+b[3]) for b in bs)}\t{sum(len(b[3]) for b in bs)}\t{title[:-2]}"
+        )
+print(stats, len(graphs), "unique graphs", sum(map(len, graphs)), "unique blocks")
+(base / "inventory.tsv").write_text("\n".join(inventory) + "\n")
+out = header()
+for sig, k in graphs.items():
+    out += cert("cfg" + str(k), "Graph", graph(sig), "valid")
+(dst / "Graphs.lean").write_text(out + "end Radio.Extracted\n")
+checks = [
+    (
+        "androidLaunch",
+        "android",
+        r"^fn android_main\(",
+        r"AndroidApp::external_data_path\(",
+        r" = launch\(",
+    ),
+    (
+        "saveBeforeStart",
+        "desktop",
+        r"^fn gui::.*::start\(",
+        r"Radio::store\(",
+        r"Session::start\(",
+    ),
+    (
+        "indexBeforeTune",
+        "desktop",
+        r"^fn engine::select_frequency\(",
+        r"::get_mut::",
+        r"\(\(\*_\d+\)\.0: (?:i32|u64)\) = ",
+    ),
+    (
+        "runValid",
+        "desktop",
+        r"^fn run\(",
+        r"Settings::validate\(",
+        r"(SourceConfig::open|Rig::bind|UdpSink::open|Spectrum::new|Channel::with_phase|Recorders::write)\(",
+    ),
+    (
+        "receiveLimit",
+        "desktop",
+        r"^fn receive\(",
+        r"RangeInclusive.*::contains::",
+        r"::resize\(",
+    ),
+    ("spyLimit", "desktop", r"^fn message\(", r" = Le\(", r"::resize\("),
+    (
+        "stopBeforeJoin",
+        "desktop",
+        r"::drop\(_1: &mut Session\)",
+        r"::send\(",
+        r"::join\(",
+    ),
+    (
+        "writerCreation",
+        "desktop",
+        r"^fn wav\(",
+        r"File::create_new::",
+        r"WavWriter.*::new\(",
+    ),
+    (
+        "persistOrder",
+        "desktop",
+        r"::store::\{closure#0\}\(",
+        r"std::fs::write::",
+        r" = rename::",
+    ),
+    (
+        "cliParse",
+        "cli",
+        r"^fn main\(",
+        r"Parser>::parse\(",
+        r" = (Session::start|serve)\(",
+    ),
+    (
+        "spyRate",
+        "desktop",
+        r"^fn spyserver::.*::open\(",
+        r"validate_rate\(",
+        r" = setting\(",
+    ),
+    (
+        "serverRate",
+        "desktop",
+        r"^fn protocol::.*::open\(",
+        r"parse_rate\(",
+        r" = protocol::command::",
+    ),
+    (
+        "samplesBeforeOutput",
+        "desktop",
+        r"^fn run\(",
+        r" as source::Source>::read\(",
+        r"(Recorders::write|Speaker::write|UdpSink::audio|UdpSink::iq)\(",
+    ),
+    (
+        "firstRead",
+        "desktop",
+        r"^fn run\(",
+        r" = Spectrum::new\(",
+        r" as source::Source>::read\(",
+    ),
+]
+out = header()
+audit = []
+for name, profile, fn, match, protected in checks:
+    [(title, bs)] = [x for x in allMir[profile] if re.search(fn, x[0])]
+    gates = {i for i, b in enumerate(bs) if re.search(match, b[4])}
+    ops = {i for i, b in enumerate(bs) if re.search(protected, b[4])}
+    assert gates and ops and not gates & ops, (name, gates, ops)
+
+    def reach(stop):
+        seen = set()
+        todo = [0]
+        while todo:
+            p = todo.pop()
+            if p in seen:
+                continue
+            seen.add(p)
+            if p not in stop:
+                todo.extend(bs[p][2] + bs[p][3])
+        return seen
+
+    before = reach(gates)
+    assert ops <= reach(set()) and not ops & before, (name, ops & before)
+    sites = [(i in gates, i in ops, i in before, b[2] + b[3]) for i, b in enumerate(bs)]
+    out += cert(name, "Sites", graph(sites), "guarded")
+    audit.append((name, profile, title, sorted(gates), sorted(ops)))
+(dst / "Guards.lean").write_text(out + "end Radio.Extracted\n")
+(base / "guard-sites.json").write_text(json.dumps(audit, indent=2) + "\n")
+
+
+def variants(source, name):
+    data = (repo / "src" / source).read_text()
+    body = re.search("pub enum " + name + r" \{([^}]+)\}", data)[1]
+    fields = [i.strip() for i in body.split(",") if i.strip()]
+    assert all(re.fullmatch(r"[A-Za-z0-9]+", v) for v in fields)
+    return fields
+
+
+def lookup(profile, method, names):
+    """Evaluate only MIR functions matching this switch/constant/goto/return grammar."""
+    [(title, bs)] = [
+        x for x in allMir[profile] if re.search("(?:^fn |::)" + method + r"\(", x[0])
+    ]
+    m = re.fullmatch(
+        r"_2 = discriminant\((?:_1|\(\(\*_1\)\.0: source::Input\))\);\s+switchInt\(move _2\) -> \[(.*)\];",
+        bs[0][4].strip(),
+    )
+    assert m, title
+    cases = dict(pair.split(": bb") for pair in m[1].split(", "))
+    assert set(cases) <= set(map(str, range(len(names)))) | {"otherwise"}
+    values = []
+    for i in range(len(names)):
+        body = bs[int(cases.get(str(i), cases["otherwise"]))][4].strip()
+        m = re.fullmatch(
+            r"_0 = const (true|false|[0-9]+)(?:_usize|_u32)?;\s+goto -> bb(\d+);", body
+        )
+        assert m and bs[int(m[2])][4].strip() == "return;", body
+        values.append(m[1])
+    return values
+
+
+out = "import Std\nnamespace Radio.Tables\n"
+for enumName, filename, methods in [
+    ("Mode", "dsp.rs", ["bandwidth"]),
+    ("Encoding", "source.rs", ["width"]),
+    ("Input", "source.rs", ["paced", "tunable"]),
+]:
+    names = variants(filename, "Format" if enumName == "Encoding" else enumName)
+    out += (
+        "inductive "
+        + enumName
+        + " where\n  | "
+        + " | ".join(names)
+        + "\n  deriving DecidableEq\n"
+    )
+    for method in methods:
+        vals = lookup("desktop", method, names)
+        for prof in ["default", "core", "android", "unit"]:
+            assert lookup(prof, method, names) == vals
+        ty = "Bool" if vals[0] in ("true", "false") else "Nat"
+        out += "def " + method + " : " + enumName + " → " + ty + "\n"
+        for name, value in zip(names, vals):
+            out += f"  | .{name} => {value}\n"
+gui = (repo / "src/gui/assets.rs").read_text()
+paths = [repo / "src/gui" / s for s in re.findall(r'include_str!\("(.+?)"\)', gui)]
+plans = [json.loads(f.read_text()) for f in paths if "bandplans" in f.parts]
+palettes = [json.loads(f.read_text()) for f in paths if "colormaps" in f.parts]
+assert len(plans) + len(palettes) == len(paths)
+assert all(re.fullmatch("#[0-9a-fA-F]{6}", c) for pal in palettes for c in pal["map"])
+assert all(
+    isinstance(b["name"], str)
+    and isinstance(b["start"], (int, float))
+    and isinstance(b["end"], (int, float))
+    for plan in plans
+    for b in plan["bands"]
+)
+out += f"def planCount : Nat := {len(plans)}\n"
+out += "def stops : List Nat := " + lean([len(pal["map"]) for pal in palettes]) + "\n"
+for var, path in [
+    ("W", "gui/scope.rs"),
+    ("H", "gui/scope.rs"),
+    ("AUDIO_RATE", "dsp.rs"),
+    ("MAX_VFOS", "engine.rs"),
+]:
+    raw = (repo / "src" / path).read_text()
+    val = re.search("const " + var + r": (?:usize|u32) = ([0-9_]+);", raw)[1]
+    out += f"def {var} : Nat := {int(val)}\n"
+(dst / "Tables.lean").write_text(out + "end Radio.Tables\n")

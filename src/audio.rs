@@ -34,6 +34,10 @@ impl Speaker {
             .context("No default audio output")?;
         let default = device.default_output_config()?;
         let cfg = default.config();
+        ensure!(
+            cfg.channels > 0 && (4..=u32::MAX - (AUDIO_RATE - 1)).contains(&cfg.sample_rate.0),
+            "Invalid audio device channel count or sample rate"
+        );
         let (queue, cons) = HeapRb::new(cfg.sample_rate.0 as usize / 4).split();
         let failed = Arc::new(AtomicBool::new(false));
         let stream = match default.sample_format() {

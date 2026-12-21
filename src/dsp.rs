@@ -133,7 +133,9 @@ impl HalfBand {
         let i = self.next;
         self.ring[i] = x;
         self.next = (i + 1) & 31;
-        if i & 1 == 0 {
+        // Emit on the first sample of each pair. The channel holds any frame
+        // computed ahead of its actual 48 kHz deadline.
+        if i & 1 != 0 {
             return None;
         }
         let at = |d: usize| self.ring[(i + 32 - d) & 31];
@@ -304,9 +306,15 @@ pub struct Channel {
     detector: Detector,
     audio: Option<Resampler>,
     rate: u32,
+    frame_phase: u64,
+    pending: Option<Frame>,
 }
 impl Channel {
     pub fn new(config: &Vfo, sample_rate: u32) -> Self {
+        Self::with_phase(config, sample_rate, 0)
+    }
+    pub(crate) fn with_phase(config: &Vfo, sample_rate: u32, frame_phase: u64) -> Self {
+        assert!(frame_phase < sample_rate as u64);
         let bw = config.bandwidth.clamp(100, 350000);
         let shift = config.mode.shift(bw);
         let rate = if config.mode == Mode::WFM {
@@ -326,6 +334,20 @@ impl Channel {
             Mode::WFM => 79,
             _ => 127,
         };
+        // A newly added or retuned VFO must join the session's audio clock.
+        // WFM has five intermediate samples per frame. Split the fractional
+        // frame between the channel and audio stages without rounding.
+        let mut channel = Resampler::new(sample_rate, div, rate, bw as f32 * 0.5, taps);
+        let intermediate = frame_phase * (rate / AUDIO_RATE) as u64;
+        channel.clock = intermediate % channel.input;
+        let mut audio = match config.mode {
+            Mode::WFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 15000., 161)),
+            Mode::NFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 3600., 63)),
+            _ => None,
+        };
+        if let Some(filter) = &mut audio {
+            filter.clock = (intermediate / channel.input) * AUDIO_RATE as u64;
+        }
         Self {
             config: config.clone(),
             mixer: Osc::new(-(config.offset as f32 + shift), sample_rate as f32),
@@ -338,27 +360,30 @@ impl Channel {
                 rate as f32,
             ),
             coarse,
-            channel: Resampler::new(sample_rate, div, rate, bw as f32 * 0.5, taps),
+            channel,
             detector: Detector {
                 rds: (config.mode == Mode::WFM).then(Box::default),
                 ..Default::default()
             },
             rate,
-            audio: match config.mode {
-                Mode::WFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 15000., 161)),
-                Mode::NFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 3600., 63)),
-                _ => None,
-            },
+            audio,
+            frame_phase,
+            pending: None,
         }
     }
     pub fn update(&mut self, config: &Vfo, rate: u32) {
         let c = &self.config;
-        if (config.offset, config.mode, config.bandwidth, config.pitch)
+        if self.channel.input != rate as u64 {
+            *self = Self::new(config, rate);
+        } else if (config.offset, config.mode, config.bandwidth, config.pitch)
             != (c.offset, c.mode, c.bandwidth, c.pitch)
         {
-            *self = Self::new(config, rate)
+            *self = Self::with_phase(config, rate, self.frame_phase)
         } else {
             self.config = config.clone();
+            if config.muted && self.pending.is_some() {
+                self.pending = Some([0.; 2]);
+            }
         }
     }
     pub fn station(&self) -> Option<String> {
@@ -369,6 +394,10 @@ impl Channel {
     }
     pub fn process(&mut self, input: &[C], out: &mut Vec<Frame>) {
         out.clear();
+        let ticks = self.frame_phase as u128 + input.len() as u128 * AUDIO_RATE as u128;
+        let due = (ticks / self.channel.input as u128) as usize;
+        self.frame_phase = (ticks % self.channel.input as u128) as u64;
+        out.extend(self.pending.take());
         let Self {
             mixer,
             coarse,
@@ -378,6 +407,7 @@ impl Channel {
             config,
             rate,
             audio,
+            ..
         } = self;
         'samples: for &sample in input {
             let mut x = sample * mixer.tick();
@@ -396,6 +426,12 @@ impl Channel {
                 }
             });
         }
+        // At most div - 1 extra input ticks have been processed. Decimation
+        // runs only when div * AUDIO_RATE <= sample_rate, so one slot suffices.
+        if out.len() > due {
+            self.pending = out.pop();
+        }
+        debug_assert_eq!(out.len(), due);
     }
 }
 
@@ -442,5 +478,30 @@ impl Spectrum {
             .iter()
             .map(|x| 10. * x.norm_sqr().max(1e-16).log10())
             .collect()
+    }
+}
+
+#[test]
+fn late_join_and_retune_keep_the_session_phase() {
+    for rate in [8000, 48000, 96001, 250003, 1024000, 2400000, 50000000] {
+        let mut cfg = Vfo::default();
+        let mut ch = Channel::new(&cfg, rate);
+        let mut phase = 0;
+        let mut out = Vec::new();
+        for (i, n) in [21, 1, 0, 137, 5, 17, 999, 82, 1023, 22, 113, 401]
+            .into_iter()
+            .enumerate()
+        {
+            cfg.set_mode(if i % 2 == 0 { Mode::NFM } else { Mode::WFM });
+            if i % 3 == 1 {
+                ch = Channel::with_phase(&cfg, rate, phase);
+            } else {
+                ch.update(&cfg, rate);
+            }
+            ch.process(&vec![C::ZERO; n], &mut out);
+            let ticks = phase + n as u64 * 48000;
+            assert_eq!(out.len() as u64, ticks / rate as u64);
+            phase = ticks % rate as u64;
+        }
     }
 }

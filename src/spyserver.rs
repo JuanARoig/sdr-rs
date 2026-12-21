@@ -38,7 +38,7 @@ pub struct Client {
 }
 impl Client {
     pub fn open(mut socket: TcpStream, cfg: &SourceConfig) -> Result<Self> {
-        let app = b"SDR++ Rust";
+        let app = b"sdr-rs";
         let mut hello = [0u32, app.len() as u32 + 4, VERSION]
             .map(u32::to_le_bytes)
             .concat();
@@ -153,9 +153,11 @@ fn spyserver_negotiates_decimation_and_reads_iq() -> Result<()> {
     let addr = listener.local_addr()?;
     let peer = std::thread::spawn(move || -> Result<()> {
         let mut stream = listener.accept()?.0;
-        let mut hello = [0; 22];
+        let mut hello = [0; 12 + b"sdr-rs".len()];
         stream.read_exact(&mut hello)?;
+        assert_eq!(word(&hello, 1) as usize, hello.len() - 8);
         assert_eq!(word(&hello, 2), VERSION);
+        assert_eq!(&hello[12..], b"sdr-rs");
         let info = [3, 0, 2048000, 0, 5, 1, 42, 0, 1766000000, 8, 0, 0];
         stream.write_all(&[VERSION, 0, 0, 0, 48].map(u32::to_le_bytes).concat())?;
         stream.write_all(&info.map(u32::to_le_bytes).concat())?;

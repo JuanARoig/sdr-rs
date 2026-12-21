@@ -14,8 +14,7 @@ impl Radio {
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
             if !compact {
-                ui.label(RichText::new("SDR++").strong().size(22.).color(MINT));
-                ui.label(RichText::new("RUST").small().strong());
+                ui.label(RichText::new("sdr-rs").strong().size(22.).color(MINT));
                 ui.add_space(14.);
             }
             ui.toggle_value(&mut self.show_controls, "Controls");

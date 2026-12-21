@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a local debug APK without Gradle. The only application code is libsdrpp.so.
+# Build a local debug APK without Gradle. The only application code is libsdr_rs.so.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sdk="${ANDROID_HOME:?Set ANDROID_HOME to your Android SDK}"
@@ -28,8 +28,8 @@ for abi in "${targets[@]}"; do
   export "CARGO_TARGET_${key}_LINKER=$llvm/${triple}28-clang"
   cargo build --locked --lib --release --target "$target"
   mkdir -p "$out/lib/$abi"
-  cp "target/$target/release/libsdrpp.so" "$out/lib/$abi/"
-  libs+=("lib/$abi/libsdrpp.so")
+  cp "target/$target/release/libsdr_rs.so" "$out/lib/$abi/"
+  libs+=("lib/$abi/libsdr_rs.so")
 done
 "$tools/aapt2" link -I "$sdk/platforms/android-35/android.jar" \
     --manifest android/app/src/main/AndroidManifest.xml -o "$out/raw.apk"
@@ -40,5 +40,5 @@ if [[ ! -f debug.keystore ]]; then
     keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
         -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Android Debug'
 fi
-"$tools/apksigner" sign --ks debug.keystore --ks-pass pass:android --out sdrpp-debug.apk aligned.apk
-"$tools/apksigner" verify --verbose sdrpp-debug.apk
+"$tools/apksigner" sign --ks debug.keystore --ks-pass pass:android --out sdr-rs-debug.apk aligned.apk
+"$tools/apksigner" verify --verbose sdr-rs-debug.apk

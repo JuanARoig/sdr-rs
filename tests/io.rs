@@ -1,6 +1,6 @@
 use anyhow::Result;
 use rustfft::num_complex::Complex32 as C;
-use sdrpp::{
+use sdr_rs::{
     dsp::Mode,
     engine::{Event, Report, RunOptions, Session, Settings},
     sink::Paths,
@@ -25,7 +25,7 @@ fn run(settings: Settings, options: RunOptions) -> Result<Report> {
 #[test]
 fn record_replay_and_refuse_overwrite() -> Result<()> {
     let temp = std::env::temp_dir().join(format!(
-        "sdrpp-test-{}-{:?}",
+        "sdr-rs-test-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -124,7 +124,7 @@ fn rtl_tcp_header_commands_and_sample_boundaries() -> Result<()> {
 fn udp_export_respects_stereo_order() -> Result<()> {
     let receiver = UdpSocket::bind("127.0.0.1:0")?;
     receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
-    let sink = sdrpp::sink::UdpSink::open(&receiver.local_addr()?.to_string())?.unwrap();
+    let sink = sdr_rs::sink::UdpSink::open(&receiver.local_addr()?.to_string())?.unwrap();
     let data = [C::new(-0.25, 0.75), C::new(0.1, -0.4)];
     sink.iq(&data)?;
     let mut buf = [0; 128];
@@ -140,4 +140,28 @@ fn udp_export_respects_stereo_order() -> Result<()> {
 fn raw_sample_formats() {
     assert_eq!(Format::Cs8.decode(&[128, 64]), C::new(-1., 0.5));
     assert_eq!(Format::Cs16.decode(&[0, 128, 0, 32]), C::new(-1., 0.25));
+}
+
+#[test]
+fn short_mixed_capture_is_independent_of_channel_order() -> Result<()> {
+    for modes in [[Mode::NFM, Mode::WFM], [Mode::WFM, Mode::NFM]] {
+        let mut settings = Settings {
+            audio: false,
+            ..Default::default()
+        };
+        settings.source.rate = 1024000;
+        settings.tuning.vfos.resize_with(2, Default::default);
+        for (vfo, mode) in settings.tuning.vfos.iter_mut().zip(modes) {
+            vfo.set_mode(mode);
+        }
+        let report = run(
+            settings,
+            RunOptions {
+                seconds: Some(22. / 1024000.),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!((report.samples, report.frames), (22, 1));
+    }
+    Ok(())
 }

@@ -1,0 +1,79 @@
+import Std
+namespace Radio.Tuning
+
+/- Model of select_frequency, with exact Int arithmetic. The selected VFO
+   must exist. Center and rate come from unsigned Rust fields. -/
+structure State where
+  center : Int
+  offset : Int
+  deriving DecidableEq
+
+def select (s : State) (hz rate : Int) (can : Bool) : Bool × State :=
+  let diff := hz - s.center
+  if diff.natAbs ≤ (rate/2).toNat then (true, ⟨s.center, diff⟩)
+  else if can then (true, ⟨hz, 0⟩) else (false, s)
+
+def displayed (s : State) := min (2^64-1) (max 0 (s.center + s.offset))
+
+theorem intermediates (c hz : Int) (hc : 0 ≤ c ∧ c < 2^64)
+    (hf : 0 ≤ hz ∧ hz < 2^64) :
+    -(2^127) < hz-c ∧ hz-c < 2^127 ∧ (hz-c).natAbs < 2^127 := by omega
+
+theorem selectSpec (s : State) (hz rate : Int) (can : Bool)
+    (hf : 0 ≤ hz ∧ hz < 2^64) (hr : 0 ≤ rate ∧ rate < 2^32) :
+    let ans := select s hz rate can
+    (ans.1 = true → displayed ans.2 = hz ∧
+      -(2^31) ≤ ans.2.offset ∧ ans.2.offset < 2^31 ∧
+      2 * ans.2.offset.natAbs ≤ rate.toNat ∧
+      (ans.2.center = s.center ∨ (can = true ∧ ans.2.center = hz ∧ ans.2.offset = 0))) ∧
+    (ans.1 = false ↔ can = false ∧ 2*(hz-s.center).natAbs > rate.toNat) ∧
+    (ans.1 = false → ans.2 = s) := by
+  simp only [select, displayed]
+  split
+  · simp; omega
+  · cases can <;> simp <;> omega
+
+theorem requestedStation :
+    select ⟨100000000, 0⟩ 99900000 1024000 true = (true, ⟨100000000, -100000⟩) := by
+  decide +kernel
+
+theorem boundedRead (limit samples cap n : Nat) (hl : limit < 2^64)
+    (hs : samples < limit) (hc : 64 ≤ cap ∧ cap ≤ 32768)
+    (hn : n ≤ min (limit - samples) cap) :
+    0 < min (limit-samples) cap ∧ min (limit-samples) cap < 2^32 ∧
+    n ≤ cap ∧ samples+n ≤ limit ∧ samples+n < 2^64 := by omega
+
+theorem cliReceivers (extra : Nat) : (1 ≤ 1+extra ∧ 1+extra ≤ 8) ↔ extra ≤ 7 := by omega
+
+def selected (n active : Nat) := 1 ≤ n ∧ n ≤ 8 ∧ active < n
+
+theorem selectionChanges {n i : Nat} (ok : selected n i) :
+    (n < 8 → selected (n+1) n) ∧
+    (n > 1 → selected (n-1) (i-1)) ∧
+    (∀ m, 1 ≤ m → m ≤ 8 → selected m (min i (m-1))) ∧ 0 < n := by
+  unfold selected at *
+  refine ⟨by omega, by omega, ?_, by omega⟩
+  intro m a b
+  omega
+
+theorem pollingLimit {pending read drained : Nat} (hp : pending ≤ 1024)
+    (hr : read ≤ 512) : pending + read ≤ 1536 ∧
+    (¬ (pending + read - drained > 1024) → pending + read - drained ≤ 1024) := by omega
+
+theorem mutePolicy (muted below enabled : Bool) (gain : Int)
+    (h : muted = true ∨ enabled = true ∧ below = true) :
+    (if muted || (enabled && below) then 0 else gain) = 0 := by
+  rcases h with h|⟨h,k⟩ <;> simp_all
+
+/- CLI config override, GUI first launch. Bool flags represent presence
+   of a persistent config and of each configured external endpoint. -/
+def autoStart (demo udpAudioEmpty udpIqEmpty rigEmpty config audio : Bool) :=
+  demo && udpAudioEmpty && udpIqEmpty && rigEmpty && (!config || !audio)
+
+theorem noExternalAutostart (d a i r c sound : Bool)
+    (h : autoStart d a i r c sound = true) :
+    d = true ∧ a = true ∧ i = true ∧ r = true ∧ (c = true → sound = false) := by
+  simp [autoStart] at h
+  grind
+
+end Radio.Tuning

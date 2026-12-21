@@ -1,0 +1,86 @@
+"""Detect added, removed or changed project inputs and generated witnesses."""
+
+import difflib
+import hashlib
+import json
+import sys
+import tomllib
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+here = Path(__file__).resolve().parents[1]
+root = here.parent
+manifest = here / "inputs.json"
+
+
+def package_checks():
+    package = tomllib.loads((root / "Cargo.toml").read_text())["package"]
+    xml = ET.parse(root / "android/app/src/main/AndroidManifest.xml")
+    ns = "{http://schemas.android.com/apk/res/android}"
+    app = xml.find("application")
+    meta = app.find("activity/meta-data")
+    lib = package["name"].replace("-", "_")
+    script = (root / "android/build.sh").read_text()
+    ci = (root / ".github/workflows/build.yml").read_text()
+    if not all(
+        [
+            package["name"] == app.get(ns + "label") == "sdr-rs",
+            package["license"] == "GPL-3.0-only",
+            meta.get(ns + "name") == "android.app.lib_name",
+            meta.get(ns + "value") == lib,
+            f"lib{lib}.so" in script,
+            "sdr-rs-debug.apk" in script and "sdr-rs-debug.apk" in ci,
+            "target/release/sdr-rs.exe" in ci,
+            "target/release/sdr-rs\n" in ci,
+            all(
+                abi in script and abi in ci
+                for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            ),
+        ]
+    ):
+        raise SystemExit("Android, desktop or license metadata changed")
+
+
+def files():
+    for folder in ["src", "tests", "assets"]:
+        yield from (root / folder).rglob("*.json" if folder == "assets" else "*.rs")
+    for name in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "android/build.sh",
+        "android/app/src/main/AndroidManifest.xml",
+        ".github/workflows/build.yml",
+        "verification/Radio/Graphs.lean",
+        "verification/Radio/Guards.lean",
+        "verification/Radio/Tables.lean",
+        "verification/tools/extract.py",
+        "verification/tools/mir.sh",
+        "verification/inventory.tsv",
+        "verification/guard-sites.json",
+    ]:
+        yield root / name
+
+
+package_checks()
+snapshot = {
+    p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+    for p in files()
+}
+rust = sum(name.endswith(".rs") for name in snapshot)
+new = json.dumps(snapshot, indent=2, sort_keys=True) + "\n"
+if sys.argv[1:] == ["--write"]:
+    manifest.write_text(new)
+elif sys.argv[1:]:
+    raise SystemExit("Usage: python3 tools/snapshot.py [--write]")
+elif (old := manifest.read_text()) != new:
+    print(
+        "".join(
+            difflib.unified_diff(
+                old.splitlines(True), new.splitlines(True), "snapshot", "working tree"
+            )
+        )
+    )
+    raise SystemExit(
+        "Stale verification inputs. Review model changes and regenerate from MIR."
+    )
+print(f"Checked {len(snapshot)} files including all {rust} Rust files")

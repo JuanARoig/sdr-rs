@@ -1,5 +1,5 @@
 use rustfft::num_complex::Complex32 as C;
-use sdrpp::dsp::{Channel, Frame, Mode, Spectrum, Vfo};
+use sdr_rs::dsp::{Channel, Frame, Mode, Spectrum, Vfo};
 use std::f32::consts::TAU;
 
 fn generate(rate: u32, hz: f32, mode: Mode) -> Vec<C> {
@@ -134,4 +134,45 @@ fn wfm_recovers_a_left_only_signal() {
         left > 0.18 && right < left * 0.05,
         "left {left} right {right}"
     );
+}
+
+#[test]
+fn all_modes_obey_the_same_clock_on_uneven_blocks() {
+    for rate in [8000, 48000, 96000, 250003, 1024000, 2048000, 50000000] {
+        let input: Vec<_> = (0..4201)
+            .map(|i| C::from_polar(0.2, i as f32 * 0.1))
+            .collect();
+        for mode in Mode::ALL {
+            let mut vfo = Vfo::default();
+            vfo.set_mode(mode);
+            let mut expected = Vec::new();
+            Channel::new(&vfo, rate).process(&input, &mut expected);
+            let mut ch = Channel::new(&vfo, rate);
+            let mut actual = Vec::new();
+            let mut block = Vec::new();
+            let mut start = 0;
+            for end in [0, 1, 2, 21, 22, 23, 31, 32, 33, 1023, 1024, 2049, 4201] {
+                ch.process(&input[start..end], &mut block);
+                actual.extend_from_slice(&block);
+                assert_eq!(
+                    actual.len(),
+                    end * 48000 / rate as usize,
+                    "{mode:?} {rate} at {end}"
+                );
+                start = end;
+            }
+            assert_eq!(actual, expected, "{mode:?} {rate}");
+        }
+    }
+}
+
+#[test]
+fn missing_vfo_cannot_change_tuning() {
+    use sdr_rs::engine::{Tuning, select_frequency};
+    let mut tuning = Tuning::default();
+    let original = tuning.clone();
+    assert!(!select_frequency(&mut tuning, 1, 1, 1024000, true));
+    assert_eq!(tuning, original);
+    assert!(select_frequency(&mut tuning, 0, 99900000, 1024000, true));
+    assert_eq!((tuning.center, tuning.vfos[0].offset), (100000000, -100000));
 }

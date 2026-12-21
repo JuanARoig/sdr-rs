@@ -8,7 +8,7 @@ From the repository root run
 sdkmanager "ndk;28.2.13676358" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
 bash android/build.sh arm64-v8a armeabi-v7a x86_64 x86
-adb install -r target/apk/sdrpp-debug.apk
+adb install -r target/apk/sdr-rs-debug.apk
 ```
 
 Omit the ABI arguments to build only for ARM64. The script links the Rust NativeActivity, packages the native library, aligns the APK, then creates a local debug key under `target/apk` and signs and verifies the APK. The key is excluded from Git. Different CI runs use different debug keys.

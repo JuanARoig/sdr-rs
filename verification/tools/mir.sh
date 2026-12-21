@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+D=$(cd "$(dirname "$0")"/.. && pwd)
+cd "${1:?pass receiver root}"
+export CARGO_NET_OFFLINE=true
+mkdir -p "$D/logs"
+function extract_mir {
+    local name=$1
+    shift
+    cargo rustc --offline --locked --release "$@" -- -Copt-level=0 -Coverflow-checks=yes --emit="mir=$D/logs/$name.mir"
+}
+DOCS_RS=1 extract_mir desktop --lib --crate-type rlib --all-features
+extract_mir default --lib --crate-type rlib
+extract_mir cli --bin sdr-rs
+extract_mir headless --bin sdr-rs --no-default-features
+extract_mir dsp --test dsp
+extract_mir io --test io
+extract_mir core --lib --crate-type rlib --no-default-features
+extract_mir android --lib --crate-type rlib --target aarch64-linux-android
+cargo rustc --offline --locked --profile bench --lib -- -Copt-level=0 -Coverflow-checks=yes --emit="mir=$D/logs/unit.mir"

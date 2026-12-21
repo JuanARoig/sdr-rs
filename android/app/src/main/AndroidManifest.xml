@@ -3,11 +3,11 @@
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
-    <application android:label="SDR++ Rust" android:hasCode="false" android:allowBackup="false"
+    <application android:label="sdr-rs" android:hasCode="false" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <activity android:name="android.app.NativeActivity" android:exported="true"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|density|uiMode">
-            <meta-data android:name="android.app.lib_name" android:value="sdrpp" />
+            <meta-data android:name="android.app.lib_name" android:value="sdr_rs" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

@@ -40,7 +40,7 @@ pub fn desktop() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
         .unwrap_or_default()
-        .join("sdrpp-rs");
+        .join("sdr-rs");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240., 780.])
@@ -51,7 +51,7 @@ pub fn desktop() -> anyhow::Result<()> {
 }
 pub fn launch(options: eframe::NativeOptions, dir: PathBuf) -> eframe::Result {
     eframe::run_native(
-        "SDR++ Rust",
+        "sdr-rs",
         options,
         Box::new(move |cc| Ok(Box::new(Radio::new(&cc.egui_ctx, dir)))),
     )
@@ -138,7 +138,15 @@ impl Radio {
         };
         ctx.set_style(style);
         let (plans, palettes) = assets::load();
-        let mut prefs: Preferences = fs::read(dir.join("receiver.json"))
+        let prefs_file = dir.join("receiver.json");
+        #[cfg(not(target_os = "android"))]
+        let prefs_file = if !prefs_file.exists() {
+            // When upgrading, import the previous session without changing the old file.
+            dir.with_file_name("sdrpp-rs").join("receiver.json")
+        } else {
+            prefs_file
+        };
+        let mut prefs: Preferences = fs::read(&prefs_file)
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .filter(|p: &Preferences| p.settings.validate().is_ok())
@@ -150,7 +158,7 @@ impl Radio {
         prefs.palette = prefs.palette.min(palettes.len() - 1);
         prefs.zoom = prefs.zoom.clamp(1., 128.);
         prefs.step = prefs.step.clamp(1, 1000000);
-        let dir_has_config = dir.join("receiver.json").is_file();
+        let dir_has_config = prefs_file.is_file();
         let demo = prefs.settings.source.kind == Input::Demo;
         let mut radio = Self {
             rate: prefs.settings.source.rate.clamp(8000, 50000000),

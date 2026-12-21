@@ -1,0 +1,176 @@
+[
+  [
+    "androidLaunch",
+    "android",
+    "fn android_main(_1: AndroidApp) -> () {",
+    [
+      0
+    ],
+    [
+      5
+    ]
+  ],
+  [
+    "saveBeforeStart",
+    "desktop",
+    "fn gui::<impl at src/gui/mod.rs:121:1: 121:11>::start(_1: &mut gui::Radio) -> () {",
+    [
+      0
+    ],
+    [
+      11
+    ]
+  ],
+  [
+    "indexBeforeTune",
+    "desktop",
+    "fn engine::select_frequency(_1: &mut Tuning, _2: usize, _3: u64, _4: u32, _5: bool) -> bool {",
+    [
+      1
+    ],
+    [
+      9,
+      11
+    ]
+  ],
+  [
+    "runValid",
+    "desktop",
+    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      0
+    ],
+    [
+      4,
+      15,
+      20,
+      25,
+      45,
+      107,
+      181
+    ]
+  ],
+  [
+    "receiveLimit",
+    "desktop",
+    "fn receive(_1: &mut impl Read, _2: &mut std::vec::Vec<u8>, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
+    [
+      8
+    ],
+    [
+      16
+    ]
+  ],
+  [
+    "spyLimit",
+    "desktop",
+    "fn message(_1: &mut impl Read, _2: &mut std::vec::Vec<u8>) -> std::result::Result<u32, anyhow::Error> {",
+    [
+      7
+    ],
+    [
+      12
+    ]
+  ],
+  [
+    "stopBeforeJoin",
+    "desktop",
+    "fn engine::<impl at src/engine.rs:149:1: 149:22>::drop(_1: &mut Session) -> () {",
+    [
+      0
+    ],
+    [
+      4
+    ]
+  ],
+  [
+    "writerCreation",
+    "desktop",
+    "fn wav(_1: &std::path::Path, _2: u32, _3: bool) -> std::result::Result<WavWriter<BufWriter<File>>, anyhow::Error> {",
+    [
+      6
+    ],
+    [
+      13
+    ]
+  ],
+  [
+    "persistOrder",
+    "desktop",
+    "fn gui::<impl at src/gui/mod.rs:121:1: 121:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:198:23: 198:47}) -> std::result::Result<(), anyhow::Error> {",
+    [
+      10
+    ],
+    [
+      14
+    ]
+  ],
+  [
+    "cliParse",
+    "cli",
+    "fn main() -> Result<(), anyhow::Error> {",
+    [
+      6
+    ],
+    [
+      76,
+      78
+    ]
+  ],
+  [
+    "spyRate",
+    "desktop",
+    "fn spyserver::<impl at src/spyserver.rs:39:1: 39:12>::open(_1: TcpStream, _2: &source::SourceConfig) -> std::result::Result<spyserver::Client, anyhow::Error> {",
+    [
+      42
+    ],
+    [
+      57,
+      60,
+      68,
+      72,
+      81,
+      86,
+      89
+    ]
+  ],
+  [
+    "serverRate",
+    "desktop",
+    "fn protocol::<impl at src/protocol.rs:71:1: 71:12>::open(_1: TcpStream, _2: u64) -> std::result::Result<protocol::Client, anyhow::Error> {",
+    [
+      12
+    ],
+    [
+      15,
+      19,
+      25,
+      28
+    ]
+  ],
+  [
+    "samplesBeforeOutput",
+    "desktop",
+    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      113
+    ],
+    [
+      181,
+      187,
+      192,
+      198
+    ]
+  ],
+  [
+    "firstRead",
+    "desktop",
+    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      45
+    ],
+    [
+      113
+    ]
+  ]
+]

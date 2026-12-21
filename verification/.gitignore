@@ -1,0 +1,4 @@
+/.lake/
+/logs/
+/.ruff_cache/
+__pycache__/

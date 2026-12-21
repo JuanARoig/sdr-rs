@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 use clap::Parser;
-use sdrpp::{
+use sdr_rs::{
     dsp::{Mode, Vfo},
     engine::{Control, Event, RunOptions, Session, Settings, Tuning},
     protocol,
@@ -86,7 +86,7 @@ struct Args {
 fn main() -> Result<()> {
     #[cfg(all(feature = "gui", not(target_os = "android")))]
     if std::env::args_os().len() == 1 {
-        return sdrpp::gui::desktop();
+        return sdr_rs::gui::desktop();
     }
     let a = Args::parse();
     if let Some(duration) = a.seconds {

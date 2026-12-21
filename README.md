@@ -1,14 +1,14 @@
-# SDR++ Rust
+# sdr-rs
 
 [![Receiver builds](https://github.com/JuanARoig/sdrpp_rust_rewrite/actions/workflows/build.yml/badge.svg)](https://github.com/JuanARoig/sdrpp_rust_rewrite/actions/workflows/build.yml)
 
 An independent Rust port of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) for receiving, exploring and recording radio signals. This is an early release. The radio, native UI, streaming inputs, CLI and recorder share one Rust engine. See [port coverage](#port-coverage) for remaining work.
 
-![SDR++ Rust receiving the built-in test signals on macOS](docs/receiver.png)
+![sdr-rs receiving the built-in test signals on macOS](docs/receiver.png)
 
 ## Try the receiver
 
-Prebuilt binaries and a debug APK are available in the artifacts of a successful [Receiver workflow run](https://github.com/JuanARoig/sdrpp_rust_rewrite/actions/workflows/build.yml). To build locally, install a current stable Rust toolchain. On Linux, install the native dependencies below. Then run
+Prebuilt binaries and a debug APK are available in the artifacts of a successful [sdr-rs workflow run](https://github.com/JuanARoig/sdrpp_rust_rewrite/actions/workflows/build.yml). To build locally, install a current stable Rust toolchain. On Linux, install the native dependencies below. Then run
 
 ```sh
 cargo run --locked --release
@@ -25,26 +25,26 @@ On first launch the receiver opens on a silent signal generator. Enable **Play a
 
 The default demo rate is 1.024 MS/s. With the receiver stopped, drop a stereo I/Q WAV onto the window, enter a file path, or select a USB or network source. Stop reception before changing sample rate, device, FFT size or output addresses. For raw files set the encoding and rate. For WAV set the RF center manually. I is the left channel and Q the right.
 
-**Frequency manager** saves named frequencies and modes and scans the list. The scanner holds above the chosen signal level. **Recorder** can save the mixed audio and the full I/Q band simultaneously to an existing directory. Each file stops at the RIFF size limit of approximately 4 GiB. The app refuses to overwrite a recording. Settings and bookmarks live in `receiver.json` under `$XDG_CONFIG_HOME/sdrpp-rs`, `~/.config/sdrpp-rs`, `%APPDATA%\sdrpp-rs`, or the Android app's data directory.
+**Frequency manager** saves named frequencies and modes and scans the list. The scanner holds above the chosen signal level. **Recorder** can save the mixed audio and the full I/Q band simultaneously to an existing directory. Each file stops at the RIFF size limit of approximately 4 GiB. The app refuses to overwrite a recording. Settings and bookmarks live in `receiver.json` under `$XDG_CONFIG_HOME/sdr-rs`, `~/.config/sdr-rs`, `%APPDATA%\sdr-rs`, or the Android app's data directory.
 
 ## Headless operation
 
-Arguments select the CLI. Run `sdrpp --help` for all options. The following commands use the executable from `target/release`.
+Arguments select the CLI. Run `sdr-rs --help` for all options. The following commands use the executable from `target/release`.
 
 ```sh
 # Record two VFOs as a stereo mix and keep the original I/Q.
-sdrpp --seconds 5 --vfo am:-60000 --audio-out mix.wav --iq-out capture.wav
+sdr-rs --seconds 5 --vfo am:-60000 --audio-out mix.wav --iq-out capture.wav
 
 # Demodulate the same recording offline.
-sdrpp --source wav --address capture.wav --mode wfm --offset 245000 --audio-out fm.wav
+sdr-rs --source wav --address capture.wav --mode wfm --offset 245000 --audio-out fm.wav
 
 # Listen via a local RTL-SDR or rtl_tcp.
-sdrpp --source rtl --rate 2048000 --center 100100000 --mode wfm --listen
-sdrpp --source rtl-tcp --address 127.0.0.1:1234 --rate 2048000 --center 100100000 --mode wfm --listen
+sdr-rs --source rtl --rate 2048000 --center 100100000 --mode wfm --listen
+sdr-rs --source rtl-tcp --address 127.0.0.1:1234 --rate 2048000 --center 100100000 --mode wfm --listen
 
 # Relay a radio or the demo source to a single SDR++ client.
-sdrpp --server 127.0.0.1:5259
-sdrpp --source sdrpp --address 127.0.0.1:5259 --seconds 10 --audio-out remote.wav
+sdr-rs --server 127.0.0.1:5259
+sdr-rs --source sdrpp --address 127.0.0.1:5259 --seconds 10 --audio-out remote.wav
 ```
 
 File and demo input run offline at full speed unless you specify `--listen` or `--realtime`. Use `--seconds` to limit sample time or Ctrl-C to finish a recording. `--config receiver.json` loads the input, tuning and network settings in place of their command-line equivalents. Playback still requires `--listen`.
@@ -70,6 +70,10 @@ The default features are `gui` (egui/OpenGL), `audio` (CPAL) and `rtl` (native U
 For other radios, install SoapySDR 0.8 development files and the manufacturer's Soapy module, then build with `cargo build --release --locked --features soapy`. Use `--source soapy --address driver=hackrf` or the appropriate device arguments. Hardware support depends on the installed driver and its supported rates and gains. The direct RTL-SDR backend uses [rtlsdr-nusb](https://crates.io/crates/rtlsdr-nusb) for RTL2832U devices with supported R82xx tuners.
 
 Run `cargo test --locked --release` for generated-signal, DSP, protocol and resource tests. Loopback sockets are needed. The [build workflow](.github/workflows/build.yml) builds native desktop binaries and a debug APK. Cross-compilation alone does not verify hardware or audio behavior.
+
+## Verification
+
+The [Lean verification project](verification/README.md) checks control flow across the Rust application and tests. It also proves selected properties of sample timing, mixing, tuning, packet handling, RDS and display indexing. The verification guide explains the model assumptions and limits. With Lean 4.33.1 and Python 3.11 or later, run `bash verification/check.sh`.
 
 ## Port coverage
 
