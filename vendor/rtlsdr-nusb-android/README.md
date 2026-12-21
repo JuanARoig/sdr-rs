@@ -37,6 +37,7 @@ Requires Rust 1.88 or newer. Add `rtlsdr-nusb` to your dependencies (or use a
 local `path` dependency before the first crates.io release).
 
 ```rust,no_run
+# use rtlsdr_nusb_android as rtlsdr_nusb;
 use rtlsdr_nusb::{Complex32, Device, MaybeFuture};
 use std::time::Duration;
 
@@ -72,6 +73,7 @@ futures-lite = "2"
 ```
 
 ```rust,no_run
+# use rtlsdr_nusb_android as rtlsdr_nusb;
 use rtlsdr_nusb::{Complex32, Device};
 
 futures_lite::future::block_on(async {

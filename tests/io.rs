@@ -906,3 +906,78 @@ fn any_tone_starts_and_rejects_unlisted_tones() -> Result<()> {
     assert!(report.frames > 0);
     Ok(())
 }
+
+#[test]
+fn toggle_rig_and_plugins_without_reopening_input() -> Result<()> {
+    use sdr_rs::engine::Control;
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let local = TcpListener::bind("127.0.0.1:0")?;
+    let addr = local.local_addr()?;
+    let mut s = Settings {
+        rigctl: addr.to_string(),
+        ..Default::default()
+    };
+    s.extra.rig_vfo = 2;
+    assert!(s.validate().is_err());
+    s.extra.rig_vfo = 0;
+    s.extra.rig_client = server.local_addr()?.to_string();
+    s.extra.rig_server_manual = true;
+    s.extra.rig_client_manual = true;
+    s.tuning.vfos.push(Default::default());
+    s.tuning.vfos[1].offset = 32100;
+    let freq = s.tuning.center + 32100;
+    let session = Session::start(
+        s,
+        RunOptions {
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    let next = || session.events.recv_timeout(Duration::from_secs(3));
+    assert!(matches!(next()?, Event::Started(_)));
+    assert!(matches!(next()?, Event::Rig(false, false)));
+    drop(local);
+    let send = |cmd| session.commands.send(cmd).unwrap();
+    send(Control::RigVfo(2));
+    send(Control::RigServer(true));
+    assert!(matches!(next()?, Event::Rig(true, false)));
+    let mut conn = std::net::TcpStream::connect(addr)?;
+    conn.set_read_timeout(Some(Duration::from_secs(2)))?;
+    conn.write_all(b"f\n")?;
+    let mut buf = vec![0; freq.to_string().len() + 1];
+    conn.read_exact(&mut buf)?;
+    assert_eq!(buf, format!("{freq}\n").as_bytes());
+    send(Control::RigClient(true));
+    assert!(matches!(next()?, Event::Rig(true, true)));
+    let (mut remote, _) = server.accept()?;
+    remote.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut query = [0; 2];
+    remote.read_exact(&mut query)?;
+    assert_eq!(query, *b"f\n");
+    remote.write_all(format!("{freq}\n").as_bytes())?;
+    assert!(matches!(next()?, Event::Rig(true, true)));
+    send(Control::RigServer(false));
+    assert!(matches!(next()?, Event::Rig(false, true)));
+    send(Control::RigClient(false));
+    assert!(matches!(next()?, Event::Rig(false, false)));
+    let apply = |dsp| {
+        send(Control::Plugins {
+            dsp,
+            modules: vec![],
+            return_mode: String::new(),
+            view_port: None,
+        })
+    };
+    if let Ok(path) = std::env::var("SDR_RS_TEST_RECEIVER") {
+        apply(vec![path]);
+        assert!(matches!(next()?,Event::Panels(p) if !p.is_empty()));
+    }
+    apply(vec!["invalid".into()]);
+    assert!(matches!(next()?, Event::Warning(_)));
+    assert!(matches!(next()?, Event::Panels(_)));
+    apply(vec![]);
+    assert!(matches!(next()?,Event::Panels(p) if p.is_empty()));
+    send(Control::Stop);
+    assert!(matches!(next()?,Event::Ended(Ok(r)) if r.samples>0));
+    Ok(())
+}

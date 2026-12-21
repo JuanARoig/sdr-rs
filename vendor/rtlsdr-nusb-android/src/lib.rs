@@ -11,6 +11,7 @@
 //! terminal and returns [`Error::Busy`] until the stream has been closed/dropped.
 //!
 //! ```no_run
+//! # use rtlsdr_nusb_android as rtlsdr_nusb;
 //! use rtlsdr_nusb::{Complex32, Device, MaybeFuture};
 //! use std::time::Duration;
 //!

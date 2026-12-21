@@ -86,6 +86,9 @@ impl Source for Front {
     fn throughput(&self) -> f64 {
         self.inner.throughput()
     }
+    fn spy_info(&mut self) -> Option<crate::spyserver::Capabilities> {
+        self.inner.spy_info()
+    }
     fn menu(&mut self) -> Option<Vec<crate::remote::Widget>> {
         self.inner.menu()
     }

@@ -3,6 +3,8 @@
 use super::*;
 type Cleanup = Box<dyn FnOnce()>;
 struct Device {
+    bias_guard: bool,
+    bias: bool,
     channel: usize,
     cleanup: Vec<Cleanup>,
     dev: Handle,
@@ -27,6 +29,45 @@ enum Rx {
         meta: Handle,
     },
 }
+#[repr(C)]
+struct BladeRange {
+    min: i64,
+    max: i64,
+    step: i64,
+    scale: f32,
+}
+#[repr(C)]
+#[derive(Default)]
+struct LimeRange {
+    min: f64,
+    max: f64,
+    step: f64,
+}
+
+// SDR++ lists the minimum, steps from 2 MHz, the maximum, then Auto.
+// Auto selects the first bandwidth large enough for the sample rate.
+fn preset_bandwidth(index: u16, min: u32, max: u32, lime: bool, rate: u32) -> Result<u32> {
+    ensure!(0 < min && min <= max, "Invalid filter range");
+    let step = if lime { 1_000_000 } else { 2_000_000 };
+    let steps = max.saturating_sub(2_000_000).div_ceil(step);
+    let index = u32::from(index);
+    let width = if index == 0 {
+        min
+    } else if index <= steps {
+        2_000_000 + (index - 1) * step
+    } else if index == steps + 1 {
+        max
+    } else if rate <= min {
+        min
+    } else {
+        u64::from(rate.max(2_000_000))
+            .div_ceil(u64::from(step))
+            .saturating_mul(u64::from(step))
+            .min(u64::from(max)) as u32
+    };
+    Ok(width.clamp(min, max))
+}
+
 #[repr(C)]
 struct LimeStream {
     handle: usize,
@@ -80,8 +121,8 @@ impl Drop for Device {
         }
     }
 }
-pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
-    let lib = match c.address.as_str() {
+pub(super) fn library(name: &str) -> Result<Library> {
+    Ok(match name {
         "bladerf" => load(&["libbladeRF.2.dylib", "libbladeRF.so.2", "bladeRF.dll"])?,
         "limesdr" => load(&[
             "libLimeSuite.dylib",
@@ -91,8 +132,13 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         ])?,
         "plutosdr" => load(&["libiio.so.0", "libiio.0.dylib", "iio", "libiio.dll"])?,
         _ => load(&["libuhd.so", "libuhd.dylib", "uhd.dll"])?,
-    };
+    })
+}
+pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
+    let lib = library(&c.address)?;
     let mut d = Device {
+        bias_guard: false,
+        bias: false,
         channel: usize::from(c.hardware.channel),
         lib,
         dev: null_mut(),
@@ -120,7 +166,7 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         _ => d.usrp(c.center, &c.hardware)?,
     }
     crate::source::validate_rate(d.rate)?;
-    if c.gain.is_some() || c.hardware.gain_mode.is_some() {
+    if c.bias_tee || c.gain.is_some() || c.hardware.gain_mode.is_some() {
         d.configure_hardware(c)?;
     }
     Ok(Box::new(d))
@@ -130,9 +176,17 @@ impl Device {
         // SAFETY: libbladeRF 2.x, RX X1, SC16_Q11. RX channel addresses are twice the channel index.
         unsafe {
             let lib = &self.lib;
+            let id = std::ffi::CString::new(format!("*:serial={}", h.serial))?;
             let close = api!(lib,"bladerf_close",(Handle)->());
             status(
-                api!(lib,"bladerf_open",(*mut Handle,Str)->i32)(&mut self.dev, std::ptr::null()),
+                api!(lib,"bladerf_open",(*mut Handle,Str)->i32)(
+                    &mut self.dev,
+                    if h.serial.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        id.as_ptr()
+                    },
+                ),
                 "bladeRF open",
             )?;
             let dev = self.dev;
@@ -166,7 +220,25 @@ impl Device {
                 ),
                 "bladeRF rate",
             )?;
-            if let Some(bw) = h.rf_filter {
+            let mut width = h.rf_filter;
+            if let (None, Some(index)) = (width, h.filter_preset) {
+                let mut range = std::ptr::null();
+                status(
+                    api!(lib,"bladerf_get_bandwidth_range",(Handle,i32,*mut *const BladeRange)->i32)(
+                        dev, channel, &mut range,
+                    ),
+                    "bladeRF filter range",
+                )?;
+                let r = range.as_ref().context("Missing bladeRF filter range")?;
+                width = Some(preset_bandwidth(
+                    index,
+                    r.min.try_into()?,
+                    r.max.try_into()?,
+                    false,
+                    self.rate,
+                )?);
+            }
+            if let Some(bw) = width {
                 status(
                     api!(lib,"bladerf_set_bandwidth",(Handle,i32,u32,*mut u32)->i32)(
                         dev,
@@ -197,11 +269,16 @@ impl Device {
         // SAFETY: LimeSuite legacy C API. Stream stays boxed through destroy.
         unsafe {
             let lib = &self.lib;
+            let id = std::ffi::CString::new(h.serial.as_str())?;
             let close = api!(lib,"LMS_Close",(Handle)->i32);
             status(
                 api!(lib,"LMS_Open",(*mut Handle,Str,Str)->i32)(
                     &mut self.dev,
-                    std::ptr::null(),
+                    if h.serial.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        id.as_ptr()
+                    },
                     std::ptr::null(),
                 ),
                 "Lime open",
@@ -221,11 +298,7 @@ impl Device {
                 "Enable channel",
             )?;
             status(
-                api!(lib,"LMS_SetSampleRate",(Handle,f64,usize)->i32)(
-                    dev,
-                    self.rate as f64,
-                    self.channel,
-                ),
+                api!(lib,"LMS_SetSampleRate",(Handle,f64,usize)->i32)(dev, self.rate as f64, 0),
                 "Lime rate",
             )?;
             let mut actual = 0.;
@@ -255,7 +328,25 @@ impl Device {
                     "Lime antenna",
                 )?;
             }
-            if let Some(bw) = h.rf_filter {
+            let mut width = h.rf_filter;
+            if let (None, Some(index)) = (width, h.filter_preset) {
+                let mut r = LimeRange::default();
+                status(
+                    api!(lib,"LMS_GetLPFBWRange",(Handle,bool,*mut LimeRange)->i32)(
+                        dev, false, &mut r,
+                    ),
+                    "Lime filter range",
+                )?;
+                ensure!(r.max <= f64::from(u32::MAX), "Invalid Lime filter range");
+                width = Some(preset_bandwidth(
+                    index,
+                    r.min as u32,
+                    r.max as u32,
+                    true,
+                    self.rate,
+                )?);
+            }
+            if let Some(bw) = width {
                 status(
                     api!(lib,"LMS_SetLPFBW",(Handle,bool,usize,f64)->i32)(
                         dev,
@@ -363,9 +454,14 @@ impl Device {
         // SAFETY: UHD C API, one fc32 host channel over sc16 transport.
         unsafe {
             let lib = &self.lib;
+            let args = std::ffi::CString::new(if h.serial.is_empty() || h.serial.contains('=') {
+                h.serial.clone()
+            } else {
+                format!("serial={}", h.serial)
+            })?;
             let free = api!(lib,"uhd_usrp_free",(*mut Handle)->i32);
             status(
-                api!(lib,"uhd_usrp_make",(*mut Handle,Str)->i32)(&mut self.dev, c"".as_ptr()),
+                api!(lib,"uhd_usrp_make",(*mut Handle,Str)->i32)(&mut self.dev, args.as_ptr()),
                 "USRP open",
             )?;
             let dev = self.dev;
@@ -373,6 +469,42 @@ impl Device {
                 let mut h = dev;
                 free(&mut h);
             }));
+            if !h.uhd_slot.is_empty() {
+                let mut spec = null_mut();
+                let release = api!(lib,"uhd_subdev_spec_free",(*mut Handle)->i32);
+                status(
+                    api!(lib,"uhd_subdev_spec_make",(*mut Handle,Str)->i32)(
+                        &mut spec,
+                        c"".as_ptr(),
+                    ),
+                    "UHD subdevices",
+                )?;
+                self.cleanup.push(Box::new(move || {
+                    release(&mut spec);
+                }));
+                status(
+                    api!(lib,"uhd_usrp_get_rx_subdev_spec",(Handle,usize,Handle)->i32)(
+                        dev, 0, spec,
+                    ),
+                    "Read UHD slots",
+                )?;
+                let mut text = [0u8; 4096];
+                status(
+                    api!(lib,"uhd_subdev_spec_to_string",(Handle,*mut u8,usize)->i32)(
+                        spec,
+                        text.as_mut_ptr(),
+                        text.len(),
+                    ),
+                    "UHD slot names",
+                )?;
+                let slots = std::ffi::CStr::from_bytes_until_nul(&text)?.to_str()?;
+                self.channel = slots
+                    .split_whitespace()
+                    .position(|slot| slot.replace(':', ",") == h.uhd_slot)
+                    .context(
+                        "Saved USRP slot unavailable. Clear the slot to select a channel manually",
+                    )?;
+            }
             if self.channel != 0 {
                 let mut count = 0;
                 status(
@@ -539,6 +671,21 @@ impl Source for Device {
                 match self.rx {
                     Rx::Blade(_) => {
                         let ch = self.channel as i32 * 2;
+                        if c.bias_tee != self.bias {
+                            let power = api!(lib,"bladerf_set_bias_tee",(Handle,i32,bool)->i32);
+                            let dev = self.dev;
+                            status(power(dev, ch, c.bias_tee), "bladeRF bias tee")?;
+                            if c.bias_tee && !self.bias && !self.bias_guard {
+                                self.cleanup.push(Box::new(move || {
+                                    power(dev, ch, false);
+                                }));
+                                self.bias_guard = true;
+                            }
+                            self.bias = c.bias_tee;
+                            if c.gain.is_none() && c.hardware.gain_mode.is_none() {
+                                return Ok(());
+                            }
+                        }
                         if c.hardware.gain_mode.is_some() {
                             status(
                                 api!(lib,"bladerf_set_gain_mode",(Handle,i32,i32)->i32)(
@@ -553,6 +700,14 @@ impl Source for Device {
                             }
                         }
                         api!(lib,"bladerf_set_gain",(Handle,i32,i32)->i32)(self.dev, ch, g as i32)
+                    }
+                    Rx::Lime(_) if c.hardware.lime_db => {
+                        api!(lib,"LMS_SetGaindB",(Handle,bool,usize,u32)->i32)(
+                            self.dev,
+                            false,
+                            self.channel,
+                            g.clamp(0., 73.).round() as u32,
+                        )
                     }
                     Rx::Lime(_) => api!(lib,"LMS_SetNormalizedGain",(Handle,bool,usize,f64)->i32)(
                         self.dev,
@@ -685,4 +840,25 @@ impl Source for Device {
         );
         Ok(n)
     }
+}
+
+#[test]
+fn sdrpp_bandwidth_indices_follow_each_devices_range() -> Result<()> {
+    for (lime, expected) in [
+        (false, vec![1, 2, 4, 6, 7, 6]),
+        (true, vec![1, 2, 3, 4, 5, 6, 7, 5]),
+    ] {
+        for (index, mhz) in expected.into_iter().enumerate() {
+            assert_eq!(
+                preset_bandwidth(index as u16, 1_000_000, 7_000_000, lime, 4_500_000)?,
+                mhz * 1_000_000
+            );
+        }
+    }
+    assert!(preset_bandwidth(1, 3, 2, true, 2).is_err());
+    assert_eq!(
+        preset_bandwidth(u16::MAX, 1, 7_000_000, true, u32::MAX)?,
+        7_000_000
+    );
+    Ok(())
 }

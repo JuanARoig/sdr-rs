@@ -7,7 +7,7 @@ open Radio.Tables
 /- The driver list, pager speeds and Meteor speeds are taken from Rust.
    Hardware acceptance of an advertised rate is outside this model. -/
 theorem driverDefaults :
-    vendorRates.length = 26 ∧
+    vendorRates.length = 28 ∧
     vendorRates.all (fun r => 8000 ≤ r && r ≤ 50000000) = true := by decide +kernel
 
 theorem validHackSample {length valid i : Nat}

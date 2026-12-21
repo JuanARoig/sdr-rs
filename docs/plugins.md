@@ -12,7 +12,7 @@ sdr-rs --plugin "$PWD/target/release/examples/libchannel_gain.dylib" --seconds 1
 
 Linux and FreeBSD use `libchannel_gain.so`. Windows uses `channel_gain.dll`. Repeat `--plugin` to chain instances.
 
-In **Setup and plugins**, select a trusted library by absolute path and press **Add instance**. **Install copy** copies it to the application's plugins folder without overwriting an existing file. You can name, enable, disable, reorder and remove instances before starting reception. The app saves up to 16 DSP instances and 16 SDR++ instances. Review the saved list and check **Trust enabled plugins for this session** after each launch. Libraries run with your account's privileges.
+In **Setup and plugins**, select a trusted library by absolute path and press **Add instance**. **Install copy** copies it to the application's plugins folder without overwriting an existing file. You can name, enable, disable, reorder and remove instances. During reception, click **Apply plugin changes** to reload processing plugins. Changing the SDR++ module list restarts its companion process. Input changes take effect the next time you press **Start**. The app saves up to 16 DSP instances and 16 SDR++ instances. Review the saved list and check **Trust enabled plugins for this session** after each launch. Libraries run with your account's privileges.
 
 The [receiver example](../examples/receiver.rs) generates a carrier 1 kHz above center. In the GUI select **Demo**, add the library and check **Use as I/Q input**. Start reception to see the amplitude slider and carrier switch. Only one input plugin can be active. The same example also implements read-only sinks. This command loads two separate instances on macOS.
 
@@ -55,9 +55,26 @@ The host requires a compatible SDR++ core, resources, modules and their dependen
 
 With this layout, sdr-rs starts a child process that loads the core library directly. No separate SDR++ executable is needed. Without the runtime setting, sdr-rs launches the installed SDR++ executable. Set `SDR_RS_SDRPP` and `SDR_RS_MODULES` to override the executable and module directory.
 
-Processing modules use a separate window by default. The Network source receives post-decimation float I/Q over loopback TCP. It starts at the receiver's initial center and rate. The stream carries no subsequent tuning metadata and sends no processed output back to the Rust chain. Choose recording paths outside the temporary profile, which is deleted when the session ends.
+Processing modules use a separate window by default. The Network source receives post-decimation float I/Q over loopback TCP. Without the optional bridge, the connection is one-way and the center frequency stays at its initial value. Choose recording paths outside the temporary profile, which is deleted when the session ends.
 
 For a source module, choose a named `-module` driver or set `SDR_RS_SOURCE_MODULE` to the module ID and `SDR_RS_SOURCE_NAME` to its registered source name, then select `custom-module`. The source runs in a separate SDR++ server process.
+
+### Tuning and sample return
+
+The [bridge](../drivers/bridge.cpp) sends center frequency changes to SDR++ and can return one stream to sdr-rs. Use headers that match your SDR++ runtime. On macOS, set `SDRPP_SRC` to the SDR++ checkout and `VOLK_INCLUDE` and `FFTW_INCLUDE` to the include directories for VOLK and FFTW.
+
+```sh
+headers="$SDRPP_SRC/core/src"
+c++ -std=c++17 -O2 -dynamiclib -undefined dynamic_lookup \
+  -I"$headers" -I"$headers/imgui" -I"$VOLK_INCLUDE" -I"$FFTW_INCLUDE" \
+  drivers/bridge.cpp -o target/sdr_rs_bridge.dylib
+export SDR_RS_BRIDGE_MODULE="$PWD/target/sdr_rs_bridge.dylib"
+sdr-rs --sdrpp-plugin radio=Voice --sdrpp-return audio=Voice --realtime --seconds 20
+```
+
+In **Setup and plugins**, leave **SDR++ return** blank for tuning only. Enter `iq` to use SDR++ frontend samples before spectrum analysis, or `audio=Voice` for a 48 kHz stereo stream named Voice. The named VFO follows the offset of VFO 1 and its audio replaces VFO 1 audio. Use the registered stream name, including capitalization.
+
+The return path adds buffering. While waiting for enough samples, sdr-rs uses its local signal. After tuning, it discards frames tagged with the previous tuning.
 
 ### Optional embedded view
 

@@ -13,8 +13,18 @@ use rustfft::num_complex::Complex32 as C;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, f32::consts::TAU, fs::File, io::Write};
 
+mod dab;
+mod digital;
+mod fec;
+mod packets;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum Kind {
+    Vor,
+    Falcon9,
+    KgStv,
+    Ryfi,
+    Dab,
+    Hrpt,
     Off,
     Atv,
     Meteor,
@@ -54,6 +64,7 @@ pub enum Monitor {
     },
 }
 enum Receiver {
+    Digital(Box<digital::Digital>),
     Tv(Video),
     Satellite(Meteor),
     Pager(Pager),
@@ -107,6 +118,10 @@ impl Decoder {
     }
     fn setup(opt: &Options, input: u32, off: i32) -> Result<(Tap, Receiver)> {
         let (rate, rx) = match opt.decoder {
+            Kind::Vor | Kind::Dab | Kind::Hrpt | Kind::Falcon9 | Kind::Ryfi | Kind::KgStv => {
+                let (rate, d) = digital::Digital::new(opt.decoder);
+                (rate, Receiver::Digital(Box::new(d)))
+            }
             Kind::Off => unreachable!(),
             Kind::M17 => (48000, Receiver::Speech(Box::new(Speech::new()))),
             Kind::Pocsag => {
@@ -219,6 +234,7 @@ impl Decoder {
         self.tap.process(iq, &mut self.buffer);
         let mut update = None;
         match &mut self.receiver {
+            Receiver::Digital(d) => update = d.push(&self.buffer, &mut self.file)?,
             Receiver::Satellite(m) => {
                 let symbols = m.push(&self.buffer);
                 if let Some(f) = &mut self.file {

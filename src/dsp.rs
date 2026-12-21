@@ -786,6 +786,15 @@ pub(crate) struct Tap {
     pub(crate) offset: i32,
 }
 impl Tap {
+    /// Real ADC inputs can tune up to Nyquist. Only the positive-frequency
+    /// part of the output passband is independent near DC or the band edge.
+    pub(crate) fn real(input: u32, output: u32, offset: i32) -> anyhow::Result<Self> {
+        anyhow::ensure!(offset.unsigned_abs() <= input / 2, "Outside ADC band");
+        let mut t = Self::new(input, output, 0)?;
+        t.offset = offset;
+        t.mixer = Osc::new(-(offset as f32), input as f32);
+        Ok(t)
+    }
     pub(crate) fn new(input: u32, output: u32, offset: i32) -> anyhow::Result<Self> {
         crate::source::validate_rate(output)?;
         anyhow::ensure!(

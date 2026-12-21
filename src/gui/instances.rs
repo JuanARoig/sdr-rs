@@ -40,6 +40,9 @@ impl Manager {
         });
         self.approved = false;
     }
+    pub fn ready(&self) -> bool {
+        self.approved || self.items.iter().all(|i| !i.enabled || i.source)
+    }
     pub fn apply(&self, x: &mut Options) {
         if self.approved {
             for i in self.items.iter().filter(|i| i.enabled) {

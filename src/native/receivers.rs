@@ -5,6 +5,14 @@ use std::{
     sync::mpsc::{Receiver, SyncSender, sync_channel},
     time::Duration,
 };
+pub(super) fn fobos_lib() -> Result<Library> {
+    load(&[
+        "libfobos.so",
+        "libfobos.so.1",
+        "libfobos.dylib",
+        "fobos.dll",
+    ])
+}
 struct Output {
     tx: SyncSender<Vec<C>>,
     channel: usize,
@@ -42,6 +50,9 @@ enum Close {
     Void(unsafe extern "C" fn(Handle)),
 }
 struct Radio {
+    adc: u32,
+    tap: Option<crate::dsp::Tap>,
+    raw: Vec<C>,
     lib: Library,
     dev: Handle,
     close: Close,
@@ -92,6 +103,14 @@ impl Source for Radio {
                     hz as f64,
                     h.preselector.into(),
                 ),
+                "fobossdr" if h.antenna.unwrap_or(0) > 0 => {
+                    self.tap = Some(crate::dsp::Tap::real(
+                        self.adc,
+                        self.config.rate,
+                        hz.try_into()?,
+                    )?);
+                    0
+                }
                 "fobossdr" => api!(l,"fobos_rx_set_frequency",(Handle,f64,*mut f64)->i32)(
                     d, hz as f64, &mut 0.,
                 ),
@@ -195,7 +214,7 @@ impl Source for Radio {
     fn read(&mut self, dst: &mut [C]) -> Result<usize> {
         let l = &self.lib;
         let d = self.dev;
-        if self.pos == self.buf.len() {
+        while self.pos == self.buf.len() {
             self.pos = 0;
             unsafe {
                 match self.config.address.as_str() {
@@ -212,6 +231,17 @@ impl Source for Radio {
                         )?;
                         ensure!((1..=BLOCK as u32).contains(&n), "Invalid Fobos block");
                         self.buf.truncate(n as usize);
+                        if let Some(tap) = &mut self.tap {
+                            for x in &mut self.buf {
+                                if self.config.hardware.antenna == Some(1) {
+                                    x.im = 0.;
+                                } else {
+                                    x.re = 0.;
+                                }
+                            }
+                            std::mem::swap(&mut self.raw, &mut self.buf);
+                            tap.process(&self.raw, &mut self.buf);
+                        }
                     }
                     "rtlsdr" => {
                         let mut data = [0; BLOCK];
@@ -283,15 +313,7 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
             "perseus",
         ),
         "dlcr" => (load(&["libdlcr.so", "libdlcr.dylib", "dlcr.dll"])?, "dlcr"),
-        "fobossdr" => (
-            load(&[
-                "libfobos.so",
-                "libfobos.so.1",
-                "libfobos.dylib",
-                "fobos.dll",
-            ])?,
-            "fobos_rx",
-        ),
+        "fobossdr" => (fobos_lib()?, "fobos_rx"),
         "rtlsdr" => (
             load(&["librtlsdr.so.0", "librtlsdr.0.dylib", "rtlsdr.dll"])?,
             "rtlsdr",
@@ -315,6 +337,9 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
             Close::Int(api!(lib,close,(Handle)->i32))
         };
         let mut r = Radio {
+            adc: 0,
+            tap: None,
+            raw: vec![],
             lib,
             dev: null_mut(),
             close,
@@ -368,6 +393,15 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         }
         ensure!(!d.is_null(), "Receiver unavailable");
         r.dev = d;
+        if name == "rfnm"
+            && let Some(path) = h.rf_path
+        {
+            ensure!(path <= 8, "Invalid RFNM path");
+            status(
+                api!(l,"sdr_rfnm_path",(Handle,u32)->i32)(d, path.into()),
+                "RFNM antenna path",
+            )?;
+        }
         match name {
             "perseus" => {
                 status(
@@ -387,16 +421,37 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
             }
             "fobossdr" => {
                 let mut rate = 0.;
+                let port = h.antenna.unwrap_or(0);
+                ensure!(port <= 2, "Select RF, HF1 or HF2");
+                if let Some(clock) = h.clock_source {
+                    status(
+                        api!(l,"fobos_rx_set_clk_source",(Handle,i32)->i32)(
+                            d,
+                            i32::from(clock == crate::source::ClockSource::External),
+                        ),
+                        "Fobos clock",
+                    )?;
+                }
+                status(
+                    api!(l,"fobos_rx_set_direct_sampling",(Handle,u32)->i32)(
+                        d,
+                        u32::from(port != 0),
+                    ),
+                    "Fobos input",
+                )?;
                 status(
                     api!(l,"fobos_rx_set_samplerate",(Handle,f64,*mut f64)->i32)(
                         d,
-                        c.rate.into(),
+                        if port == 0 { c.rate.into() } else { 50e6 },
                         &mut rate,
                     ),
                     "Rate",
                 )?;
                 crate::source::validate_rate(rate.round() as u32)?;
-                r.config.rate = rate.round() as u32;
+                r.adc = rate.round() as u32;
+                if port == 0 {
+                    r.config.rate = r.adc;
+                }
             }
             "rtlsdr" => {
                 status(

@@ -66,7 +66,7 @@ struct Args {
     /// Direct ADC input for compatible hardware.
     #[arg(long, default_value = "off")]
     direct: Direct,
-    /// Supply DC at the local RTL-SDR antenna port for compatible equipment.
+    /// Supply DC at a supported local receiver's antenna port for compatible equipment.
     #[arg(long)]
     bias_tee: bool,
     #[arg(long)]
@@ -458,6 +458,8 @@ fn main() -> Result<()> {
     })?;
     loop {
         match session.events.recv()? {
+            Event::Spy((rates, max)) => eprintln!("SpyServer rates {rates:?}, max gain {max}"),
+            Event::Rig(_, _) => {}
             Event::Panels(_) => {}
             Event::SpeakerRate(_, _) => {}
             Event::Stream(_, _) => {}

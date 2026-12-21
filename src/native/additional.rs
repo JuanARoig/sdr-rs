@@ -73,7 +73,15 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         let close = api!(lib,if harogic{"sdr_htra_close"}else{"kcsdr_close"},(Handle)->());
         let read = api!(lib,if harogic{"sdr_htra_read"}else{"kcsdr_rx"},(Handle,*mut i16,i32)->i32);
         let mut dev = null_mut();
-        if harogic {
+        if harogic && c.hardware.high_linearity {
+            dev = api!(lib,"sdr_htra_open_v2",(i32,u32,u64,i32,i32)->Handle)(
+                c.device.try_into()?,
+                c.rate,
+                c.center,
+                level,
+                1,
+            );
+        } else if harogic {
             dev = api!(lib,"sdr_htra_open",(i32,u32,u64,i32)->Handle)(
                 c.device.try_into()?,
                 c.rate,

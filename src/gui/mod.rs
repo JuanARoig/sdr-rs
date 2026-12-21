@@ -179,6 +179,12 @@ impl Default for Preferences {
     }
 }
 struct Radio {
+    rigs: (bool, bool),
+    spy: Option<(String, crate::spyserver::Capabilities)>,
+    spy_probe: Option<(
+        String,
+        std::thread::JoinHandle<anyhow::Result<crate::spyserver::Capabilities>>,
+    )>,
     view: Option<module_view::View>,
     live_streams: std::collections::BTreeSet<usize>,
     stream_drafts: Vec<crate::stream::Route>,
@@ -325,6 +331,9 @@ impl Radio {
             profile_path: String::new(),
             view: None,
             panels: vec![],
+            spy: None,
+            spy_probe: None,
+            rigs: (false, false),
             plugin_path: String::new(),
             converter_name: String::new(),
             rate: (prefs.settings.source.rate / prefs.settings.extra.decimate)
@@ -541,6 +550,10 @@ impl Radio {
                     self.menu = Some(menu);
                 }
                 Event::RspModel(model) => self.rsp_model = Some(model),
+                Event::Spy(info) => {
+                    self.spy = Some((self.prefs.settings.source.address.clone(), info))
+                }
+                Event::Rig(a, b) => self.rigs = (a, b),
                 Event::Panels(p) => self.panels = p,
                 Event::SpeakerRate(name, hz) => {
                     let map = &mut self.prefs.settings.extra.speaker_rates;
@@ -621,6 +634,7 @@ impl Radio {
             self.device_refresh = None;
             self.menu = None;
             self.preparing = false;
+            self.rigs = (false, false);
             self.session = None;
             self.view = None;
             self.stopping = false;
@@ -681,6 +695,22 @@ impl Radio {
 }
 impl eframe::App for Radio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !ctx.wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(egui::Key::End)) && !self.stopping {
+                if self.session.is_some() || self.waiting_usb() {
+                    self.stop();
+                } else {
+                    self.start();
+                }
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+                self.show_controls = !self.show_controls;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.show_controls = false;
+                self.confirm_bias = false;
+            }
+        }
         self.poll(ctx);
         if let Some(view) = &mut self.view
             && view.show(ctx).is_err()

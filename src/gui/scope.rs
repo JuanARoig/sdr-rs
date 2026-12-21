@@ -25,6 +25,7 @@ pub struct Scope {
     dirty: usize,
     history: Vec<f32>,
     pub(super) scale: Option<(usize, f32, f32)>,
+    wheel: f32,
     edge: bool,
     drag_center: Option<u64>,
     texture: Option<TextureHandle>,
@@ -159,6 +160,25 @@ impl Scope {
         self.dirty = 0;
     }
 }
+fn step_frequency(hz: u64, step: i32, ticks: i64, shift: bool, alt: bool) -> u64 {
+    let base = i128::from(step.max(1));
+    let step = if shift {
+        base * 10
+    } else if alt {
+        (base / 10).max(1)
+    } else {
+        base
+    };
+    (((i128::from(hz) + step / 2) / step + i128::from(ticks)) * step).clamp(0, i128::from(u64::MAX))
+        as u64
+}
+#[test]
+fn wheel_tuning() {
+    assert_eq!(step_frequency(99900000, 100000, 1, false, true), 99910000);
+    assert_eq!(step_frequency(99900000, 100000, -1, true, false), 99000000);
+    assert_eq!(step_frequency(0, 1, -1, false, true), 0);
+    assert_eq!(step_frequency(u64::MAX, 1, 1, false, false), u64::MAX);
+}
 impl Radio {
     pub fn scope(&mut self, ui: &mut egui::Ui) {
         let s = ui.available_size().max(vec2(100., 120.));
@@ -170,7 +190,13 @@ impl Radio {
         let tuning = &mut p.settings.tuning;
         let selected = tuning.vfos[self.active].offset as f32;
         if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let scroll = ui.input(|i| {
+                if i.modifiers.command {
+                    i.raw_scroll_delta.y
+                } else {
+                    0.
+                }
+            });
             p.zoom = (p.zoom * (scroll * 0.004).exp()).clamp(1., 128.);
         }
         if response.double_clicked() {
@@ -431,15 +457,42 @@ impl Radio {
             n => n.min(1000000) as i32,
         };
         if !ui.ctx().wants_keyboard_input() {
-            let delta = ui.input(|i| {
-                (i.key_pressed(egui::Key::ArrowRight) as i64
-                    - i.key_pressed(egui::Key::ArrowLeft) as i64)
-                    * if i.modifiers.shift { 10 } else { 1 }
+            let (ticks, shift, alt) = ui.input(|i| {
+                let mut ticks = i64::from(i.key_pressed(egui::Key::ArrowRight))
+                    - i64::from(i.key_pressed(egui::Key::ArrowLeft));
+                if response.hovered() {
+                    for event in &i.events {
+                        if let egui::Event::MouseWheel {
+                            unit,
+                            delta,
+                            modifiers,
+                        } = event
+                            && !modifiers.command
+                            && !modifiers.ctrl
+                        {
+                            let dy = if modifiers.shift && delta.y == 0. {
+                                delta.x
+                            } else {
+                                delta.y
+                            };
+                            self.scope.wheel += match unit {
+                                egui::MouseWheelUnit::Point => dy / 40.,
+                                _ => dy,
+                            };
+                        }
+                    }
+                    ticks += self.scope.wheel.trunc().clamp(-128., 128.) as i64;
+                    self.scope.wheel = self.scope.wheel.fract();
+                } else {
+                    self.scope.wheel = 0.;
+                }
+                (ticks, i.modifiers.shift, i.modifiers.alt)
             });
-            if delta != 0 {
-                let hz = tuning.center.saturating_add_signed(
-                    tuning.vfos[self.active].offset as i64 + delta * interval as i64,
-                );
+            if ticks != 0 {
+                let dial = tuning
+                    .center
+                    .saturating_add_signed(i64::from(tuning.vfos[self.active].offset));
+                let hz = step_frequency(dial, interval, ticks, shift, alt);
                 if center {
                     tuning.center = hz;
                 }

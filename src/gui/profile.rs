@@ -107,7 +107,16 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                     };
                     x.streams.push(route);
                 }
-                "meteor_demodulator" | "atv_decoder" | "pager_decoder" | "pocsag_decoder"
+                "meteor_demodulator"
+                | "atv_decoder"
+                | "pager_decoder"
+                | "pocsag_decoder"
+                | "vor_receiver"
+                | "dab_decoder"
+                | "weather_sat_decoder"
+                | "falcon9_decoder"
+                | "kg_sstv_decoder"
+                | "ryfi_decoder"
                 | "m17_decoder" => {
                     let vfo = p.settings.tuning.auxiliary(offset);
                     if decoder == 0 {
@@ -228,6 +237,17 @@ fn import_source(
                 .find(|d| d.0 == key)
                 .context("Unknown driver")?
                 .2;
+            let device = dev;
+            let selected_channel = device["channel"]
+                .as_str()
+                .filter(|_| key == "usrp")
+                .and_then(|name| {
+                    device["channels"]
+                        .get(name)
+                        .filter(|c| c.is_object())
+                        .map(|c| (name, c))
+                });
+            let dev = selected_channel.map_or(device, |(_, c)| c);
             let rate = num(&dev["sampleRate"], num(&dev["samplerate"], base as f64)) as u32;
             src.rate = if crate::source::validate_rate(rate).is_ok() {
                 rate
@@ -241,6 +261,11 @@ fn import_source(
                     .map(|v| v as u8)
             };
             let h = &mut src.hardware;
+            if matches!(key, "bladerf" | "limesdr") {
+                h.filter_preset = dev["bandwidth"]
+                    .as_u64()
+                    .and_then(|i| u16::try_from(i).ok());
+            }
             match key {
                 "hackrf" => {
                     h.lna = val("lnaGain", 40).filter(|g| g % 8 == 0);
@@ -281,6 +306,10 @@ fn import_source(
                     h.vga = val("ifGain", 59).filter(|v| *v >= 20);
                     h.if_agc = flag(&dev["agc"], false);
                     h.if_mode = val("ifModeId", 6).unwrap_or(0);
+                    if h.if_mode == 0 {
+                        h.rf_filter =
+                            val("bwMode", 7).map(|i| crate::source::RSP_BW[usize::from(i)]);
+                    }
                     if let Some((_, _, _, rate)) = h.low_if() {
                         src.rate = rate
                     }
@@ -313,14 +342,75 @@ fn import_source(
                     }
                 }
                 "fobossdr" => {
-                    h.lna = val("lnaGain", 2);
-                    h.vga = val("vgaGain", 15);
+                    h.lna = val("lnaGain", 3).map(|i| i.max(1));
+                    h.vga = val("vgaGain", 31);
+                    h.antenna = match dev["port"].as_str() {
+                        Some("hf1") => Some(1),
+                        Some("hf2") => Some(2),
+                        _ => None,
+                    };
+                    h.clock_source = match dev["clkSrc"].as_str() {
+                        Some("internal") => Some(crate::source::ClockSource::Onboard),
+                        Some("external") => Some(crate::source::ClockSource::External),
+                        _ => None,
+                    };
                 }
                 "rfspace" => {
                     h.antenna = val("rfPort", 1);
                     src.gain = dev["gain"].as_f64().map(|x| x.clamp(-30., 0.) as f32);
                 }
+                "limesdr" => {
+                    h.channel = val("channel", 1).unwrap_or_default();
+                    h.antenna = match dev["antenna"].as_str() {
+                        Some("NONE") => Some(0),
+                        Some("LNAH") => Some(1),
+                        Some("LNAL") => Some(2),
+                        Some("LNAW") => Some(3),
+                        _ => val("antenna", 15),
+                    };
+                    src.gain = dev["gain"].as_f64().map(|g| g.clamp(0., 73.) as f32);
+                    h.lime_db = src.gain.is_some();
+                }
+                "usrp" => {
+                    // Map a named subdevice by its UHD slot at open, never by JSON key order.
+                    if let Some((name, _)) = selected_channel
+                        && let Some((_, slot)) = name.rsplit_once(" [")
+                        && let Some(slot) = slot.strip_suffix(']')
+                        && slot.len() <= 64
+                        && slot.contains(',')
+                        && !slot.contains('\0')
+                    {
+                        h.uhd_slot = slot.to_owned();
+                    }
+                    h.channel = device["channel"]
+                        .as_u64()
+                        .filter(|i| *i < 32)
+                        .unwrap_or_default() as u8;
+                    let field = |k: &str| {
+                        dev[k]
+                            .as_str()
+                            .filter(|s| s.len() <= 128 && !s.contains('\0'))
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    h.rx_antenna = field("antenna");
+                    h.uhd_clock = field("clock");
+                    h.rf_filter = dev["bandwidth"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| *n > 0);
+                    src.gain = dev["gain"].as_f64().map(|x| x.clamp(-100., 150.) as f32);
+                }
                 "bladerf" => {
+                    h.channel = val("channelId", 1).unwrap_or_default();
+                    use crate::source::GainMode;
+                    h.gain_mode = match dev["gainMode"].as_str() {
+                        Some("Manual" | "manual") => Some(GainMode::Manual),
+                        Some("Fast Attack" | "fast_attack") => Some(GainMode::Fast),
+                        Some("Slow Attack" | "slow_attack") => Some(GainMode::Slow),
+                        Some("Hybrid" | "hybrid") => Some(GainMode::Hybrid),
+                        _ => None,
+                    };
                     use crate::source::ClockSource;
                     h.clock_source = match dev["clock"].as_str() {
                         Some("onboard") => Some(ClockSource::Onboard),
@@ -354,6 +444,8 @@ fn native_key(name: &str) -> Option<&'static str> {
         "USRP" => "usrp",
         "RFNM" => "rfnm",
         "Perseus" => "perseus",
+        "Spectran" => "spectran-rtsa",
+        "SDDC" => "sddc",
         "Harogic" => "harogic",
         "KCSDR" => "kcsdr",
         _ => return None,
@@ -479,6 +571,12 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 "meteor_demodulator" => decoders.push(crate::decoder::Kind::Meteor),
                 "atv_decoder" => decoders.push(crate::decoder::Kind::Atv),
                 "pager_decoder" | "pocsag_decoder" => decoders.push(crate::decoder::Kind::Pocsag),
+                "vor_receiver" => decoders.push(crate::decoder::Kind::Vor),
+                "dab_decoder" => decoders.push(crate::decoder::Kind::Dab),
+                "weather_sat_decoder" => decoders.push(crate::decoder::Kind::Hrpt),
+                "falcon9_decoder" => decoders.push(crate::decoder::Kind::Falcon9),
+                "kg_sstv_decoder" => decoders.push(crate::decoder::Kind::KgStv),
+                "ryfi_decoder" => decoders.push(crate::decoder::Kind::Ryfi),
                 "m17_decoder" => decoders.push(crate::decoder::Kind::M17),
                 _ => {}
             }
@@ -802,5 +900,62 @@ fn upstream_fm_and_tcp_settings() -> Result<()> {
         assert!(s.digital_agc && s.offset_tuning);
         assert_eq!(s.hardware.rtl_gain_index, Some(12));
     }
+    Ok(())
+}
+
+#[test]
+fn selected_receiver_channel_settings() -> Result<()> {
+    use serde_json::json;
+    let import = |name: &str, device: Value| -> Result<_> {
+        let mut s = Settings::default();
+        import_source(&json!({"source":name}), &mut s, |_| {
+            Ok(json!({"device":"selected","devices":{"other":{}, "selected":device}}))
+        })?;
+        Ok(s.source)
+    };
+    let b = import(
+        "BladeRF",
+        json!({"channelId":1,"overallGain":23,"biasT":true,"bandwidth":3}),
+    )?;
+    assert_eq!(
+        (b.hardware.channel, b.gain, b.bias_tee),
+        (1, Some(23.), false)
+    );
+    assert_eq!(b.hardware.filter_preset, Some(3));
+    let l = import(
+        "LimeSDR",
+        json!({"channel":1,"antenna":"LNAW","gain":32,"bandwidth":5}),
+    )?;
+    assert_eq!(l.hardware.filter_preset, Some(5));
+    assert_eq!(
+        (
+            l.hardware.channel,
+            l.hardware.antenna,
+            l.gain,
+            l.hardware.lime_db
+        ),
+        (1, Some(3), Some(32.), true)
+    );
+    let u = import(
+        "USRP",
+        json!({"channel":"B210 [A,B]","channels":{"B210 [A,A]":{"gain":12},"B210 [A,B]":{"samplerate":4000000,"clock":"external","antenna":"RX2","gain":19,"bandwidth":3500000}}}),
+    )?;
+    assert_eq!(
+        (u.rate, u.gain, u.hardware.rf_filter),
+        (4000000, Some(19.), Some(3500000))
+    );
+    assert_eq!(
+        (
+            u.hardware.uhd_slot.as_str(),
+            u.hardware.uhd_clock.as_str(),
+            u.hardware.rx_antenna.as_str()
+        ),
+        ("A,B", "external", "RX2")
+    );
+    assert_eq!(import("LimeSDR", json!({"channel":8}))?.hardware.channel, 0);
+    assert_eq!(
+        import("SDRplay", json!({"bwMode":3}))?.hardware.rf_filter,
+        Some(1536000)
+    );
     Ok(())
 }

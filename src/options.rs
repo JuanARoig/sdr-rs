@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, clap::Args)]
 #[serde(default)]
 pub struct Options {
+    /// One-based VFO for rigctl. Zero keeps the rig client on center and server on VFO 1.
+    #[arg(long, default_value_t = 0)]
+    pub rig_vfo: usize,
+    #[arg(long)]
+    pub rig_server_manual: bool,
+    #[arg(long)]
+    pub rig_client_manual: bool,
     /// Preferred speaker rates keyed by CPAL device name (empty for default).
     #[arg(skip)]
     pub speaker_rates: std::collections::BTreeMap<String, u32>,
@@ -116,6 +123,9 @@ pub struct Options {
     #[arg(long = "sdrpp-plugin")]
     #[serde(skip)]
     pub sdrpp_plugins: Vec<String>,
+    /// Optional return from SDR_RS_BRIDGE_MODULE. Use iq or audio=STREAM.
+    #[arg(long, default_value = "")]
+    pub sdrpp_return: String,
     #[arg(skip)]
     #[serde(skip)]
     pub view_port: Option<u16>,
@@ -125,6 +135,9 @@ impl Default for Options {
         Self {
             streams: vec![],
             speaker_rates: Default::default(),
+            rig_vfo: 0,
+            rig_client_manual: false,
+            rig_server_manual: false,
             rig_recorder: 0,
             meteor_turns: 0,
             meteor_conjugate: false,
@@ -168,6 +181,7 @@ impl Default for Options {
             plugin_source: None,
             plugins: vec![],
             sdrpp_plugins: vec![],
+            sdrpp_return: String::new(),
             view_port: None,
         }
     }

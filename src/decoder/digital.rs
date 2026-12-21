@@ -1,0 +1,414 @@
+//! Streaming channel measurements and burst decoders. Keep synchronization
+//! across read boundaries and rebuild every loop on retune.
+use super::{C, Kind, TAU, Update, dab::Dab, decoded_message, fec::viterbi, packets};
+use std::{
+    fs::File,
+    io::{self, Write},
+};
+
+pub(super) enum Digital {
+    Vor(Vor),
+    Dab(Box<Dab>),
+    Symbols(Box<Symbols>),
+}
+impl Digital {
+    pub fn new(kind: Kind) -> (u32, Self) {
+        let (rate, baud) = match kind {
+            Kind::Vor => return (48000, Self::Vor(Vor::default())),
+            Kind::Dab => return (2048000, Self::Dab(Box::default())),
+            Kind::Hrpt => (3000000, 1330800),
+            Kind::KgStv => (12000, 1200),
+            Kind::Falcon9 => (6000000, 3571400),
+            Kind::Ryfi => (1000000, 500000),
+            _ => unreachable!(),
+        };
+        (
+            rate,
+            Self::Symbols(Box::new(Symbols::new(kind, rate, baud))),
+        )
+    }
+    pub fn push(&mut self, iq: &[C], file: &mut Option<File>) -> io::Result<Option<Update>> {
+        match self {
+            Self::Vor(v) => v.push(iq, file),
+            Self::Dab(d) => d.push(iq, file),
+            Self::Symbols(s) => s.push(iq, file),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Vor {
+    pos: usize,
+    am: [f32; 4],
+    fm: [C; 4],
+    last: C,
+    variable: C,
+    reference: C,
+    energy: [f32; 2],
+    sum_am: f32,
+}
+impl Vor {
+    fn push(&mut self, iq: &[C], file: &mut Option<File>) -> io::Result<Option<Update>> {
+        let mut msg = None;
+        for x in iq {
+            // Use matched low-pass sections on AM and the 9960 Hz subcarrier.
+            let phase = -TAU * (self.pos % 1600) as f32 / 1600.;
+            let mut a = x.norm();
+            self.sum_am += a;
+            let mut z = C::from_polar(a, phase * 332.);
+            for j in 0..4 {
+                self.am[j] += 0.16 * (a - self.am[j]);
+                a = self.am[j];
+                self.fm[j] += (z - self.fm[j]) * 0.16;
+                z = self.fm[j];
+            }
+            let d = (z * self.last.conj()).arg();
+            self.last = z;
+            let osc = C::from_polar(1., phase);
+            self.variable += osc * a;
+            self.reference += osc * d;
+            self.energy[0] += z.norm();
+            self.energy[1] += d * d;
+            self.pos += 1;
+            if self.pos == 48000 {
+                let depth = 2. * self.variable.norm() / self.sum_am.max(1e-9);
+                let quality = (2. * self.reference.norm_sqr()
+                    / (48000. * self.energy[1]).max(1e-10))
+                .clamp(0., 1.);
+                let text = if depth > 0.025 && self.energy[0] > self.sum_am * 0.01 && quality > 0.2
+                {
+                    let bearing = ((self.reference * self.variable.conj()).arg() + TAU / 3200.)
+                        .to_degrees()
+                        .rem_euclid(360.);
+                    format!(
+                        "VOR radial {bearing:.1} deg, coherence {:.0}%",
+                        quality * 100.
+                    )
+                } else {
+                    "VOR searching".into()
+                };
+                if let Some(f) = file {
+                    writeln!(f, "{text}")?;
+                }
+                msg = Some(decoded_message(text));
+                self.pos = 0;
+                self.variable = C::ZERO;
+                self.reference = C::ZERO;
+                self.energy = [0.; 2];
+                self.sum_am = 0.;
+            }
+        }
+        Ok(msg)
+    }
+}
+
+const HRPT: u64 = 0x0a116fd719d83c95;
+const RYFI: u64 = 0x341cc540819d8963;
+const KG: u64 = 0x07091b2d7798a9fa;
+const FALCON: u64 = 0x1acffc1d;
+struct Framer {
+    sync: u64,
+    mask: u64,
+    threshold: u32,
+    shift: [u64; 4],
+    rotation: Option<usize>,
+    length: usize,
+    bits: Vec<i8>,
+    qpsk: bool,
+}
+impl Framer {
+    fn new(kind: Kind) -> Self {
+        let (sync, width, threshold, length) = match kind {
+            Kind::Hrpt => (HRPT, 60, 2, (11090 - 6) * 10),
+            Kind::Ryfi => (RYFI, 64, 5, 8168 * 2),
+            Kind::Falcon9 => (FALCON, 32, 0, 10200),
+            Kind::KgStv => (KG, 63, 4, 108),
+            _ => unreachable!(),
+        };
+        Self {
+            sync,
+            mask: u64::MAX >> (64 - width),
+            threshold,
+            shift: [0; 4],
+            rotation: None,
+            length,
+            bits: Vec::with_capacity(length),
+            qpsk: kind == Kind::Ryfi,
+        }
+    }
+    fn feed(&mut self, z: C) -> bool {
+        let rot = |n| match n {
+            0 => z,
+            1 => -z,
+            2 => C::new(z.im, -z.re),
+            _ => C::new(-z.im, z.re),
+        };
+        if let Some(turn) = self.rotation {
+            let v = rot(turn);
+            let soft = |f: f32| (f * 96.).clamp(-127., 127.) as i8;
+            self.bits.push(soft(v.re));
+            if self.qpsk {
+                self.bits.push(soft(v.im));
+            }
+            if self.bits.len() == self.length {
+                self.rotation = None;
+                self.shift = [0; 4];
+                return true;
+            }
+        } else {
+            for i in 0..if self.qpsk { 4 } else { 2 } {
+                let v = rot(i);
+                let s = &mut self.shift[i];
+                *s = (*s << 1) | u64::from(v.re > 0.);
+                if self.qpsk {
+                    *s = (*s << 1) | u64::from(v.im > 0.);
+                }
+                if ((*s & self.mask) ^ self.sync).count_ones() <= self.threshold {
+                    self.rotation = Some(i);
+                    self.bits.clear();
+                    break;
+                }
+            }
+        }
+        false
+    }
+}
+
+pub(super) struct Symbols {
+    kind: Kind,
+    frame: Framer,
+    second: Option<Framer>,
+    even: bool,
+    prev: C,
+    carrier: f32,
+    drift: f32,
+    power: f32,
+    clock: f32,
+    step: f32,
+    period: f32,
+    integral: C,
+    last: C,
+    packets: packets::Packets,
+    lines: Vec<u8>,
+    total: u64,
+}
+impl Symbols {
+    fn new(kind: Kind, rate: u32, baud: u32) -> Self {
+        Self {
+            kind,
+            frame: Framer::new(kind),
+            second: (kind == Kind::Hrpt).then(|| Framer::new(kind)),
+            even: false,
+            prev: C::ZERO,
+            carrier: 0.,
+            drift: 0.,
+            power: 0.,
+            clock: 0.,
+            step: baud as f32 / rate as f32,
+            period: 0.,
+            integral: C::ZERO,
+            last: C::ZERO,
+            packets: Default::default(),
+            lines: vec![],
+            total: 0,
+        }
+    }
+    fn symbol(&mut self, x: C) -> Option<C> {
+        let v = match self.kind {
+            Kind::Ryfi | Kind::Hrpt => {
+                let z = x * C::from_polar(1., -self.carrier);
+                self.power += 0.001 * (z.norm_sqr() - self.power);
+                let z = z / self.power.max(1e-9).sqrt();
+                let err = if self.kind == Kind::Hrpt {
+                    z.re.signum() * z.im
+                } else {
+                    z.re.signum() * z.im - z.im.signum() * z.re
+                }
+                .clamp(-1., 1.);
+                self.drift = (self.drift + 0.0001 * err).clamp(-0.12, 0.12);
+                self.carrier = (self.carrier + self.drift + 0.017 * err).rem_euclid(TAU);
+                z
+            }
+            _ => {
+                let d = (x * self.prev.conj()).arg();
+                self.prev = x;
+                C::new(
+                    if self.kind == Kind::KgStv {
+                        d * 12000. / (TAU * 300.)
+                    } else {
+                        d * 3. / TAU
+                    },
+                    0.,
+                )
+            }
+        };
+        // Integrate fractional sample intervals and track transition timing.
+        let delta = self.step + self.period;
+        let next = self.clock + delta;
+        if next < 1. {
+            self.clock = next;
+            self.integral += v * delta;
+            return None;
+        }
+        self.integral += v * (1. - self.clock);
+        let symbol = self.integral;
+        let excess = next - 1.;
+        self.integral = v * excess;
+        // Decision-directed Mueller and Müller timing error. Estimating
+        // error from the last ADC sample alone biases every transition.
+        let sign = |z: C| {
+            C::new(
+                z.re.signum(),
+                if self.kind == Kind::Ryfi {
+                    z.im.signum()
+                } else {
+                    0.
+                },
+            )
+        };
+        let err = if self.step >= 1. {
+            0.
+        } else {
+            (self.last * sign(symbol).conj() - symbol * sign(self.last).conj())
+                .re
+                .clamp(-1., 1.)
+        };
+        self.period = (self.period + err * 0.0000001).clamp(-0.00005, 0.00005);
+        self.clock = (excess + 0.002 * err).clamp(0., 0.999);
+        Some(symbol)
+    }
+    fn push(&mut self, iq: &[C], file: &mut Option<File>) -> io::Result<Option<Update>> {
+        let mut update = None;
+        for &x in iq {
+            let Some(sym) = self.symbol(x) else {
+                continue;
+            };
+            let prior = self.last;
+            self.last = sym;
+            let fr = if let Some(odd) = self.second.as_mut() {
+                self.even = !self.even;
+                if self.even { &mut self.frame } else { odd }
+            } else {
+                &mut self.frame
+            };
+            if !fr.feed(if self.kind == Kind::Hrpt {
+                (sym - prior) * 0.5
+            } else {
+                sym
+            }) {
+                continue;
+            }
+            self.total += 1;
+            let bits = &mut fr.bits;
+            match self.kind {
+                Kind::Hrpt => {
+                    let mut line = vec![];
+                    for (i, b) in bits[(750 - 6) * 10..(750 - 6 + 10240) * 10]
+                        .as_chunks::<10>()
+                        .0
+                        .iter()
+                        .enumerate()
+                    {
+                        let sample = b.iter().fold(0u16, |a, &v| (a << 1) | u16::from(v > 0));
+                        if file.is_some() {
+                            line.extend(sample.to_be_bytes());
+                        }
+                        if i % 5 == 0 {
+                            self.lines.push((sample >> 2) as u8);
+                        }
+                    }
+                    if let Some(f) = file {
+                        f.write_all(&line)?;
+                    }
+                    if self.lines.len() > 2048 * 256 {
+                        self.lines.drain(..2048);
+                    }
+                    update = Some(Update {
+                        instance: 0,
+                        message: format!("NOAA HRPT line {}", self.total),
+                        image: Some(([2048, self.lines.len() / 2048], self.lines.clone())),
+                    });
+                }
+                Kind::KgStv => {
+                    for (i, v) in bits.iter_mut().enumerate() {
+                        if (0xecc49cf9046a9b4a16197f5bbc7u128 >> (107 - i)) & 1 == 1 {
+                            *v = -*v;
+                        }
+                    }
+                    // 108 coded bits carry 48 data bits and six trellis tail bits.
+                    let bytes = viterbi(bits, &[0o155, 0o117], 6);
+                    if let Some(f) = file {
+                        f.write_all(&bytes)?;
+                    }
+                    update = Some(decoded_message(format!("KG-STV header {bytes:02X?}")));
+                }
+                _ => {
+                    let falcon = self.kind == Kind::Falcon9;
+                    if let Some(frame) = packets::decode(bits, falcon) {
+                        self.packets.accept(&frame, falcon, file)?;
+                        update = Some(decoded_message(format!(
+                            "{:?} frame {}, {} packets",
+                            self.kind, self.total, self.packets.count
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(update)
+    }
+}
+
+#[test]
+fn simulated_radial() {
+    for deg in [15f32, 90., 230., 350.] {
+        let iq = (0..96000)
+            .map(|i| {
+                let p = TAU * (i % 1600) as f32 / 1600.;
+                C::new(
+                    1. + 0.3 * (p - deg.to_radians()).cos()
+                        + 0.3 * (p * 332. + 16. * p.sin()).cos(),
+                    0.,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut v = Vor::default();
+        let mut msg = String::new();
+        for buf in iq.chunks(987) {
+            if let Some(m) = v.push(buf, &mut None).unwrap() {
+                msg = m.message;
+            }
+        }
+        let bearing = msg
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse::<f32>()
+            .unwrap();
+        assert!((bearing - deg).abs() < 2., "{deg} {msg}");
+    }
+}
+#[test]
+fn rotated_sync_and_hrpt_lines() {
+    let mut rx = Symbols::new(Kind::Hrpt, 1330800, 1330800);
+    let mut iq = vec![];
+    for i in 0..110900 {
+        let bit = if i < 60 {
+            (HRPT >> (59 - i)) & 1 != 0
+        } else {
+            true
+        };
+        let x = C::new(if bit { 1. } else { -1. }, 0.);
+        iq.extend([-x, x]);
+    }
+    let frame = rx.push(&iq, &mut None).unwrap().unwrap();
+    let (size, pixels) = frame.image.unwrap();
+    assert_eq!(size, [2048, 1]);
+    assert!(pixels.iter().all(|&p| p == 255));
+    let mut f = Framer::new(Kind::Ryfi);
+    for i in (0..32).rev() {
+        let b = (RYFI >> (i * 2)) & 3;
+        let s = |x| if x { 1. } else { -1. };
+        f.feed(C::new(-s(b & 1 != 0), s(b & 2 != 0)));
+    }
+    assert!(f.rotation.is_some());
+}

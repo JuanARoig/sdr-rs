@@ -136,6 +136,16 @@ impl Radio {
                     .clicked()
             {
                 t.vfos.remove(self.active);
+                if s.extra.rig_vfo > self.active {
+                    s.extra.rig_vfo = if s.extra.rig_vfo == self.active + 1 {
+                        0
+                    } else {
+                        s.extra.rig_vfo - 1
+                    };
+                    if let Some(rx) = &self.session {
+                        let _ = rx.commands.send(Control::RigVfo(s.extra.rig_vfo));
+                    }
+                }
                 for j in &mut s.extra.decoders {
                     if j.decoder_vfo > self.active + 1 {
                         j.decoder_vfo -= 1;
@@ -487,6 +497,20 @@ impl Radio {
                         .suffix(" S/s"),
                 );
             }
+            let mut auto = !x.rig_client_manual;
+            if ui
+                .checkbox(&mut auto, "Connect rig client on Start")
+                .changed()
+            {
+                x.rig_client_manual = !auto;
+            }
+            let mut auto = !x.rig_server_manual;
+            if ui
+                .checkbox(&mut auto, "Start rig server on Start")
+                .changed()
+            {
+                x.rig_server_manual = !auto;
+            }
             field(ui, "Follow rigctld", &mut x.rig_client);
             ui.add(
                 DragValue::new(&mut x.rig_if)
@@ -519,6 +543,51 @@ impl Radio {
             });
             ui.small("Use host:port. Leave empty to disable.");
         });
+        let s = &mut self.prefs.settings;
+        let id = &mut s.extra.rig_vfo;
+        let prev = *id;
+        *id = (*id).min(s.tuning.vfos.len());
+        let label = |i: usize| {
+            if i == 0 {
+                "Server VFO 1, client center".into()
+            } else {
+                format!("VFO {i}")
+            }
+        };
+        ComboBox::from_label("Rig target")
+            .selected_text(label(*id))
+            .show_ui(ui, |ui| {
+                for i in 0..=s.tuning.vfos.len() {
+                    ui.selectable_value(id, i, label(i));
+                }
+            });
+        if let Some(rx) = &self.session {
+            if *id != prev {
+                let _ = rx.commands.send(Control::RigVfo(*id));
+            }
+            if !s.rigctl.is_empty()
+                && ui
+                    .button(if self.rigs.0 {
+                        "Stop rig server"
+                    } else {
+                        "Start rig server"
+                    })
+                    .clicked()
+            {
+                let _ = rx.commands.send(Control::RigServer(!self.rigs.0));
+            }
+            if !s.extra.rig_client.is_empty()
+                && ui
+                    .button(if self.rigs.1 {
+                        "Disconnect rig client"
+                    } else {
+                        "Connect rig client"
+                    })
+                    .clicked()
+            {
+                let _ = rx.commands.send(Control::RigClient(!self.rigs.1));
+            }
+        }
     }
     fn source_controls(&mut self, ui: &mut Ui) {
         let live = self.session.is_some() || self.waiting_usb();
@@ -750,6 +819,49 @@ impl Radio {
                         ui.selectable_value(&mut h.spy_format, Some(fmt), format!("{fmt:?}"));
                     }
                 });
+                if let Some((_, job)) = &self.spy_probe {
+                    if job.is_finished() {
+                        let (addr, job) = self.spy_probe.take().unwrap();
+                        match job
+                            .join()
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Probe failed")))
+                        {
+                            Ok(info) => self.spy = Some((addr, info)),
+                            Err(e) => self.note = e.to_string(),
+                        }
+                    } else {
+                        ui.spinner();
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(100));
+                    }
+                } else if ui.button("Get server rates and gain range").clicked() {
+                    let addr = src.address.clone();
+                    self.spy_probe = Some((
+                        addr.clone(),
+                        std::thread::spawn(move || crate::spyserver::probe(&addr)),
+                    ));
+                }
+                if let Some((_, (rates, max))) =
+                    self.spy.as_ref().filter(|(addr, _)| addr == &src.address)
+                {
+                    ComboBox::from_label("Server rate")
+                        .selected_text(format!("{} S/s", src.rate))
+                        .show_ui(ui, |ui| {
+                            for &(d, rate) in rates {
+                                if ui
+                                    .selectable_label(
+                                        h.spy_decimation == Some(d),
+                                        format!("{rate} S/s"),
+                                    )
+                                    .clicked()
+                                {
+                                    src.rate = rate;
+                                    h.spy_decimation = Some(d);
+                                }
+                            }
+                        });
+                    ui.small(format!("Maximum gain index {max}"));
+                }
                 let mut manual = h.spy_decimation.is_some();
                 if ui
                     .checkbox(&mut manual, "Set SpyServer decimation")
@@ -841,7 +953,7 @@ impl Radio {
             });
         }
         let rtl = matches!(src.kind, Input::Rtl | Input::RtlTcp);
-        ui.add_enabled_ui(!live || ((rtl||native) && ready), |ui| {
+        ui.add_enabled_ui(!live || ((rtl||native||src.kind==Input::Spyserver) && ready), |ui| {
             if matches!(
                 src.kind,
                 Input::Rtl | Input::RtlTcp | Input::Soapy | Input::Spyserver
@@ -869,7 +981,10 @@ impl Radio {
                 }
                 if let Some(g) = &mut src.gain {
                     if src.kind == Input::Spyserver {
-                        ui.add(Slider::new(g, 0.0..=64.0).integer().text("Index"));
+                        if let Some((_,(_,limit)))=self.spy.as_ref().filter(|(addr,_)|addr==&src.address){
+                            *g=g.clamp(0.,*limit as f32);
+                            ui.add_enabled(*limit>0,Slider::new(g,0.0..=*limit as f32).integer().text("Index"));
+                        }else{ui.add(DragValue::new(g).range(0..=u32::MAX).prefix("Index ").max_decimals(0));}
                     } else {
                         if src.kind==Input::Rtl {
                             let steps=crate::source::GAIN_STEPS;
@@ -900,7 +1015,7 @@ impl Radio {
                 }
             }
             let can_power = native && match src.address.as_str() {
-                "hackrf" | "airspy" | "hydrasdr" => true,
+                "bladerf" | "hackrf" | "airspy" | "hydrasdr" => true,
                 "sdrplay" => src.bias_tee || (!src.hardware.high_z &&
                     self.rsp_model.is_none_or(|m|matches!(m,2|3|4|6|7|255))),
                 _ => false,
@@ -922,7 +1037,7 @@ impl Radio {
                     }
             }
         });
-        if (rtl || native)
+        if (rtl || native || src.kind == Input::Spyserver)
             && *src != before
             && let Some(session) = &self.session
         {
@@ -1516,7 +1631,7 @@ impl Radio {
         });
         ui.checkbox(&mut p.center_mode, "Tune center frequency");
         ui.small(
-            "Drag a filter edge to resize. Left and right tune one step. Shift moves ten steps.",
+            "Drag a filter edge to resize. Wheel or arrows tune. Alt moves one tenth, Shift ten steps. End starts or stops. F1 toggles controls.",
         );
         let p = &mut self.prefs;
         let previous = (p.settings.fft, p.settings.window, p.settings.fft_fps);
@@ -1700,6 +1815,12 @@ impl Radio {
         ui.horizontal_wrapped(|ui| {
             for (id, label) in [
                 (Kind::Off, "Off"),
+                (Kind::Vor, "VOR"),
+                (Kind::Dab, "DAB/DAB+ FIC"),
+                (Kind::Hrpt, "NOAA HRPT"),
+                (Kind::Falcon9, "Falcon 9 video"),
+                (Kind::KgStv, "KG-STV"),
+                (Kind::Ryfi, "RyFi"),
                 (Kind::Atv, "ATV"),
                 (Kind::Meteor, "Meteor"),
                 (Kind::Pocsag, "POCSAG"),
@@ -1720,6 +1841,24 @@ impl Radio {
         );
         Self::auxiliary(ui, t, colors, &mut x.decoder_vfo);
         match x.decoder {
+            Kind::Vor => {
+                ui.small("48 kS/s. Bearing and quality estimates for experimentation only.");
+            }
+            Kind::Dab => {
+                ui.small("Mode I at 2.048 MS/s. Service labels and CRC-checked FIBs.");
+            }
+            Kind::Hrpt => {
+                ui.small("3 MS/s. NOAA AVHRR channel 1 preview and five-channel 10-bit words (big endian).");
+            }
+            Kind::KgStv => {
+                ui.small("1,200 Bd. KGSSTV header bytes.");
+            }
+            Kind::Ryfi => {
+                ui.small("1 MS/s. Packets with a two-byte length prefix.");
+            }
+            Kind::Falcon9 => {
+                ui.small("6 MS/s. Save the MPEG transport stream as .ts.");
+            }
             Kind::Atv => {
                 ui.checkbox(&mut x.ntsc, "NTSC timing (default PAL)");
                 ui.checkbox(&mut x.atv_interlace, "Weave fields at 768 pixels per line");
@@ -1814,6 +1953,72 @@ impl Radio {
         ui.add_enabled_ui(self.session.is_none() && !self.waiting_usb(), |ui| {
             self.setup_stopped(ui)
         });
+        if !cfg!(target_os = "android") {
+            ui.strong("Plugin instances");
+            self.prefs.instances.show(ui, &mut self.note);
+            ui.strong("DSP library");
+            field(ui, "Absolute library path", &mut self.plugin_path);
+            picker::browse(ui, &mut self.plugin_path, false);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Install copy").clicked() {
+                    match crate::plugins::install(
+                        std::path::Path::new(&self.plugin_path),
+                        &self.dir,
+                    ) {
+                        Ok(p) => self.plugin_path = p.to_string_lossy().into_owned(),
+                        Err(e) => self.note = e.to_string(),
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        !self.plugin_path.is_empty() && self.prefs.instances.can_add(),
+                        Button::new("Add instance"),
+                    )
+                    .clicked()
+                {
+                    self.prefs.instances.add(self.plugin_path.clone());
+                }
+            });
+            field(
+                ui,
+                "SDR++ return (blank, iq or audio=stream)",
+                &mut self.prefs.settings.extra.sdrpp_return,
+            );
+            if self.session.is_some() {
+                ui.small("I/Q input changes take effect on the next Start.");
+                if ui
+                    .add_enabled(
+                        self.prefs.instances.ready(),
+                        Button::new("Apply plugin changes"),
+                    )
+                    .clicked()
+                {
+                    let mut x = crate::options::Options::default();
+                    self.prefs.instances.apply(&mut x);
+                    let mut view_port = None;
+                    if !x.sdrpp_plugins.is_empty()
+                        && std::env::var_os("SDR_RS_PANEL_MODULE").is_some()
+                    {
+                        match module_view::View::listen() {
+                            Ok((view, port)) => {
+                                self.view = Some(view);
+                                view_port = Some(port);
+                            }
+                            Err(e) => {
+                                self.note = e.to_string();
+                                return;
+                            }
+                        }
+                    }
+                    self.send(Control::Plugins {
+                        dsp: x.plugins,
+                        modules: x.sdrpp_plugins,
+                        view_port,
+                        return_mode: self.prefs.settings.extra.sdrpp_return.clone(),
+                    });
+                }
+            }
+        }
     }
     fn setup_stopped(&mut self, ui: &mut Ui) {
         let x = &mut self.prefs.settings.extra;
@@ -1866,31 +2071,6 @@ impl Radio {
             field(ui, "Discord application ID", &mut x.discord_id);
             ui.small("Shares mode and channel count with Discord. Clear to disable.");
             ui.separator();
-            ui.strong("Plugin instances");
-            self.prefs.instances.show(ui, &mut self.note);
-            ui.strong("DSP library");
-            field(ui, "Absolute library path", &mut self.plugin_path);
-            picker::browse(ui, &mut self.plugin_path, false);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Install copy").clicked() {
-                    match crate::plugins::install(
-                        std::path::Path::new(&self.plugin_path),
-                        &self.dir,
-                    ) {
-                        Ok(p) => self.plugin_path = p.to_string_lossy().into_owned(),
-                        Err(e) => self.note = e.to_string(),
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        !self.plugin_path.is_empty() && self.prefs.instances.can_add(),
-                        Button::new("Add instance"),
-                    )
-                    .clicked()
-                {
-                    self.prefs.instances.add(self.plugin_path.clone());
-                }
-            });
         }
         ui.separator();
         field(ui, "SDR++ settings folder", &mut self.profile_path);
@@ -1971,11 +2151,58 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
     let h = &mut src.hardware;
     let key = src.address.as_str();
     if matches!(key, "limesdr" | "bladerf" | "usrp") {
-        ui.add(
-            DragValue::new(&mut h.channel)
-                .range(0..=if key == "usrp" { 31 } else { 1 })
-                .prefix("RX channel "),
-        );
+        if key == "usrp" && !h.uhd_slot.is_empty() {
+            field(ui, "UHD slot (clear for numeric channel)", &mut h.uhd_slot);
+        }
+        if h.uhd_slot.is_empty() {
+            ui.add(
+                DragValue::new(&mut h.channel)
+                    .range(0..=if key == "usrp" { 31 } else { 1 })
+                    .prefix("RX channel "),
+            );
+        }
+    }
+    if key == "limesdr" && ui.checkbox(&mut h.lime_db, "Use gain in dB").changed() {
+        src.gain = None;
+    }
+    if key == "spectran-rtsa" || key == "sddc" {
+        ui.add(DragValue::new(&mut src.device).prefix("Device "));
+        if key == "sddc" {
+            field(ui, "SDDC serial (optional)", &mut h.serial);
+            ui.small("Requires SDR_RS_SDDC_FIRMWARE. Select a rate of 4, 8, 16 or 32 MS/s.");
+        } else {
+            ui.add(
+                DragValue::new(src.gain.get_or_insert(-20.))
+                    .range(-100.0..=20.)
+                    .suffix(" dBm"),
+            );
+        }
+    }
+    if key == "harogic" {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut h.high_linearity, false, "Low noise");
+            ui.selectable_value(&mut h.high_linearity, true, "High linearity");
+        });
+    }
+    if key == "rfnm" {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut h.rf_path, None, "Default path");
+            for (id, name) in [
+                "SMA A", "SMA B", "SMA C", "SMA D", "SMA E", "SMA F", "SMA G", "SMA H", "Embedded",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui.selectable_value(&mut h.rf_path, Some(id as u8), name);
+            }
+        });
+    }
+    if key == "fobossdr" {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut h.antenna, None, "RF");
+            ui.selectable_value(&mut h.antenna, Some(1), "HF1");
+            ui.selectable_value(&mut h.antenna, Some(2), "HF2");
+        });
     }
     if key == "limesdr" {
         let mut manual = h.antenna.is_some();
@@ -2003,7 +2230,7 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
         );
         field(ui, "RX antenna", &mut h.rx_antenna);
     }
-    if key == "bladerf" {
+    if matches!(key, "bladerf" | "fobossdr") {
         use crate::source::ClockSource::*;
         ui.horizontal_wrapped(|ui| {
             ui.label("Clock");
@@ -2014,6 +2241,23 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
     }
     if key == "sdrplay" {
         let old = h.if_mode;
+        if old == 0 {
+            ComboBox::from_label("Bandwidth")
+                .selected_text(
+                    h.rf_filter
+                        .map_or_else(|| "Auto".into(), |v| format!("{} kHz", v / 1000)),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut h.rf_filter, None, "Auto");
+                    for bw in crate::source::RSP_BW {
+                        ui.selectable_value(
+                            &mut h.rf_filter,
+                            Some(bw),
+                            format!("{} kHz", bw / 1000),
+                        );
+                    }
+                });
+        }
         let label = |n: u8| {
             if n == 0 {
                 "Zero IF".to_owned()
@@ -2043,7 +2287,7 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
         }
         field(ui, "Receiver host:port", &mut h.endpoint);
     }
-    if matches!(key, "kcsdr")
+    if matches!(key, "kcsdr" | "bladerf" | "usrp" | "limesdr")
         || (!cfg!(target_os = "android")
             && matches!(key, "airspy" | "airspyhf" | "hydrasdr" | "hackrf"))
     {
@@ -2067,9 +2311,18 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
         key,
         "hackrf" | "pluto-ip" | "plutosdr" | "usrp" | "bladerf" | "limesdr"
     ) {
+        if let Some(index) = h.filter_preset {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("SDR++ bandwidth preset {index}"));
+                if ui.button("Clear preset").clicked() {
+                    h.filter_preset = None;
+                }
+            });
+        }
         let mut manual = h.rf_filter.is_some();
         if ui.checkbox(&mut manual, "Baseband filter").changed() {
             h.rf_filter = manual.then_some(1750000);
+            h.filter_preset = None;
         }
         if let Some(bw) = &mut h.rf_filter {
             ui.add(DragValue::new(bw).range(1..=u32::MAX).suffix(" Hz"));

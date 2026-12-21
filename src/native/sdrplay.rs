@@ -308,6 +308,12 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         (*rsp.channel).agc = 0;
         (*rsp.channel).bandwidth = if bw != 0 {
             bw
+        } else if let Some(manual) = h.rf_filter {
+            ensure!(
+                crate::source::RSP_BW.contains(&manual),
+                "Unsupported SDRplay bandwidth"
+            );
+            (manual / 1000) as i32
         } else {
             match cfg.rate {
                 8000000.. => 8000,

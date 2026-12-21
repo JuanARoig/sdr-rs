@@ -24,6 +24,12 @@ pub(super) struct List {
     pub visible: bool,
     pub items: Vec<Bookmark>,
 }
+#[derive(Clone, Copy)]
+enum Export {
+    All,
+    List,
+    Selected,
+}
 impl List {
     fn new(name: &str) -> Self {
         Self {
@@ -152,9 +158,11 @@ impl Library {
         };
         Ok(count)
     }
-    fn export(&self, all: bool) -> Result<Value> {
-        if !all {
-            return self.current().export();
+    fn export(&self, scope: Export) -> Result<Value> {
+        match scope {
+            Export::Selected => return self.selected_export(),
+            Export::List => return self.current().export(),
+            Export::All => {}
         }
         let mut lists = serde_json::Map::new();
         for l in &self.lists {
@@ -167,6 +175,21 @@ impl Library {
         Ok(
             json!({"lists":lists,"selectedList":self.current().name,"bookmarkDisplayMode":self.labels as u8}),
         )
+    }
+    fn selected_export(&self) -> Result<Value> {
+        let mut out = List::new(&self.current().name);
+        out.visible = self.current().visible;
+        for &id in &self.selected {
+            out.items.push(
+                self.current()
+                    .items
+                    .get(id)
+                    .context("Selection changed")?
+                    .clone(),
+            );
+        }
+        ensure!(!out.items.is_empty(), "Select bookmarks to export");
+        out.export()
     }
     fn bulk(&mut self, destination: Option<usize>, remove: bool) {
         if let Some(to) = destination {
@@ -200,9 +223,10 @@ impl Library {
         }
         self.selected.clear();
     }
-    fn file(&mut self, path: PathBuf, export: Option<bool>) -> Result<String> {
-        if let Some(all) = export {
-            let data = serde_json::to_vec_pretty(&self.export(all)?)?;
+    fn file(&mut self, path: PathBuf, export: Option<Export>) -> Result<String> {
+        if let Some(scope) = export {
+            let value = self.export(scope)?;
+            let data = serde_json::to_vec_pretty(&value)?;
             fs::File::create_new(&path)
                 .context("Choose a new filename")?
                 .write_all(&data)?;
@@ -419,8 +443,9 @@ impl Radio {
             ui.horizontal_wrapped(|ui| {
                 for (label, op) in [
                     ("Import", None),
-                    ("Export list", Some(false)),
-                    ("Export all", Some(true)),
+                    ("Export selected", Some(Export::Selected)),
+                    ("Export list", Some(Export::List)),
+                    ("Export all", Some(Export::All)),
                 ] {
                     if ui.button(label).clicked() {
                         let path = PathBuf::from(&self.prefs.record_dir).join(&self.list_path);
@@ -454,6 +479,11 @@ mod tests {
         )
         .unwrap();
         l.selected.extend([2, 0]);
+        let v = l.export(Export::Selected).unwrap();
+        assert!(v["bookmarks"]["B"].is_null());
+        assert_eq!(v["bookmarks"].as_object().unwrap().len(), 2);
+        assert_eq!(v["bookmarks"]["C"]["frequency"], 3);
+
         l.bulk(Some(0), false);
         assert_eq!(l.current().items.len(), 3);
         l.selected.extend([0, 2]);
@@ -467,7 +497,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["A", "C", "A (2)", "C (2)"]
         );
-        assert_eq!(l.export(true).unwrap()["bookmarkDisplayMode"], 2);
+        assert_eq!(l.export(Export::All).unwrap()["bookmarkDisplayMode"], 2);
         assert!(l.selected.is_empty());
         l.selected.insert(0);
         l.bulk(None, true);
@@ -481,13 +511,16 @@ mod tests {
         assert_eq!(lib.current().name, "Favorites (2)");
         assert!(!lib.current().visible);
         assert_eq!(lib.current().items[1].mode, Mode::LSB);
-        let all = lib.export(true).unwrap();
+        let all = lib.export(Export::All).unwrap();
         let mut copy = Library::default();
         copy.import(&all, "test").unwrap();
-        assert_eq!(copy.export(false).unwrap(), lib.export(false).unwrap());
+        assert_eq!(
+            copy.export(Export::List).unwrap(),
+            lib.export(Export::List).unwrap()
+        );
         let mut bad = all.clone();
         bad["lists"]["Favorites (2)"]["bookmarks"]["FM"]["mode"] = json!(8);
         assert!(lib.import(&bad, "bad").is_err());
-        assert_eq!(lib.export(true).unwrap(), all);
+        assert_eq!(lib.export(Export::All).unwrap(), all);
     }
 }

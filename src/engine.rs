@@ -98,6 +98,7 @@ impl Settings {
             "Expected at least one VFO"
         );
         let x = &self.extra;
+        ensure!(x.rig_vfo <= self.tuning.vfos.len(), "Missing rig VFO");
         ensure!(x.rig_recorder <= x.recorders.len(), "Missing rig recorder");
         for route in &x.streams {
             route.validate(self.tuning.vfos.len())?;
@@ -185,6 +186,15 @@ pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tu
     true
 }
 pub enum Control {
+    Plugins {
+        dsp: Vec<String>,
+        modules: Vec<String>,
+        return_mode: String,
+        view_port: Option<u16>,
+    },
+    RigServer(bool),
+    RigClient(bool),
+    RigVfo(usize),
     Parameter(usize, usize, f32),
     Recorder(usize, Option<crate::options::RecorderProfile>),
     Decoder(usize, crate::decoder::LiveControl),
@@ -208,6 +218,8 @@ pub enum Control {
     Playback(bool),
 }
 pub enum Event {
+    Rig(bool, bool),
+    Spy(crate::spyserver::Capabilities),
     Panels(Vec<crate::plugins::PanelInfo>),
     SpeakerRate(String, Option<u32>),
     Stream(usize, Option<crate::stream::Route>),
@@ -355,12 +367,20 @@ fn run(
             }
         }
     }
+    if let Some(info) = src.spy_info() {
+        events.send(Event::Spy(info))?;
+    }
     if let Some(model) = src.rsp_model() {
         events.send(Event::RspModel(model))?;
     }
     let mut src = crate::frontend::Front::new(src, x.decimate, x.converter)?;
     let rate = src.rate();
     let mut filters = crate::plugins::Chain::open(&x.plugins, rate)?;
+    let mut active_plugins = (
+        x.plugins.clone(),
+        x.sdrpp_plugins.clone(),
+        x.sdrpp_return.clone(),
+    );
     let panels = |src: &mut crate::frontend::Front, filters: &crate::plugins::Chain| {
         let mut panels = src.plugin_chain().map(|c| c.panels()).unwrap_or_default();
         panels.extend(filters.panels());
@@ -412,10 +432,35 @@ fn run(
     }
     let mut iq_tap: Option<crate::dsp::Tap> = None;
     let mut exported = Vec::new();
-    let mut companion =
-        crate::native::host::Companion::open(&x.sdrpp_plugins, rate, tuning.center, x.view_port)?;
+    let mut companion = crate::native::host::Companion::open(
+        &x.sdrpp_plugins,
+        rate,
+        tuning.center,
+        x.view_port,
+        &x.sdrpp_return,
+    )?;
     let mut presence = crate::presence::Presence::new(&x.discord_id)?;
-    let mut client = crate::rig::Follower::new(&x.rig_client)?;
+    let mut client = if x.rig_client_manual {
+        None
+    } else {
+        match crate::rig::Follower::new(&x.rig_client) {
+            Ok(c) => c,
+            Err(e) => {
+                events.send(Event::Warning(format!("Rig client not connected ({e})")))?;
+                None
+            }
+        }
+    };
+    let mut connecting: Option<std::thread::JoinHandle<Result<Option<crate::rig::Follower>>>> =
+        None;
+    let mut target = x.rig_vfo;
+    let dial = |t: &Tuning, id: usize| {
+        t.center.saturating_add_signed(
+            id.checked_sub(1)
+                .and_then(|n| t.vfos.get(n))
+                .map_or(0, |v| i64::from(v.offset)),
+        )
+    };
     let mut paused = false;
 
     let mut report = Report {
@@ -443,9 +488,20 @@ fn run(
         }
         Ok(())
     };
-    let mut rig = Rig::bind(&settings.rigctl)?;
+    let mut rig = if x.rig_server_manual {
+        None
+    } else {
+        match Rig::bind(&settings.rigctl) {
+            Ok(r) => r,
+            Err(e) => {
+                events.send(Event::Warning(format!("Rig server not started ({e})")))?;
+                None
+            }
+        }
+    };
     if let Some(r) = &mut rig {
         r.permissions(x);
+        r.select(target);
     }
     #[cfg(feature = "audio")]
     let mut port: Option<crate::native::playback::Port> = None;
@@ -471,6 +527,9 @@ fn run(
     }
     recorder.configure(opts.record, rate, settings.recording)?;
     events.send(Event::Started(rate))?;
+    if !settings.rigctl.is_empty() || !x.rig_client.is_empty() {
+        events.send(Event::Rig(rig.is_some(), client.is_some()))?;
+    }
     let mut channels = Vec::<Channel>::new();
     let mut scratch = Vec::new();
     #[cfg(feature = "audio")]
@@ -489,12 +548,103 @@ fn run(
     let mut changed = true;
     'rx: while report.samples < limit {
         let old_center = tuning.center;
+        let mut old_dial = dial(&tuning, target);
+        if connecting.as_ref().is_some_and(|j| j.is_finished()) {
+            match connecting.take().unwrap().join() {
+                Ok(Ok(c)) => client = c,
+                Ok(Err(e)) => events.send(Event::Warning(format!("Rig client failed ({e})")))?,
+                Err(_) => events.send(Event::Warning("Rig client failed".into()))?,
+            }
+            events.send(Event::Rig(rig.is_some(), client.is_some()))?;
+        }
         let mut rtl = None;
         while let Some((id, result)) = streams.poll(rate, &tuning.vfos) {
             notify_stream(id, streams.current(id), result.err())?;
         }
         for cmd in commands.try_iter() {
             match cmd {
+                Control::Plugins {
+                    dsp,
+                    modules,
+                    return_mode,
+                    view_port,
+                } => {
+                    let result = (|| -> Result<()> {
+                        let next = (dsp != active_plugins.0)
+                            .then(|| crate::plugins::Chain::open(&dsp, rate))
+                            .transpose()?;
+                        if active_plugins.1 != modules
+                            || active_plugins.2 != return_mode
+                            || view_port.is_some()
+                        {
+                            companion = crate::native::host::Companion::open(
+                                &modules,
+                                rate,
+                                tuning.center,
+                                view_port,
+                                &return_mode,
+                            )?;
+                        }
+                        if let Some(next) = next {
+                            filters = next;
+                        }
+                        active_plugins = (dsp, modules, return_mode);
+                        Ok(())
+                    })();
+                    if let Err(e) = result {
+                        events.send(Event::Warning(format!("Plugin update failed ({e:#})")))?;
+                    }
+                    events.send(Event::Panels(panels(&mut src, &filters)))?;
+                }
+                Control::RigVfo(n) if n <= tuning.vfos.len() => {
+                    target = n;
+                    old_dial = dial(&tuning, n);
+                    if let Some(r) = &mut rig {
+                        r.select(n);
+                    }
+                }
+                Control::RigVfo(_) => events.send(Event::Warning("Missing rig VFO".into()))?,
+                Control::RigServer(on) => {
+                    if on && rig.is_none() {
+                        match Rig::bind(&settings.rigctl) {
+                            Ok(Some(mut r)) => {
+                                r.permissions(x);
+                                r.select(target);
+                                rig = Some(r);
+                            }
+                            Ok(None) => {
+                                events.send(Event::Warning("Set a rigctl bind address".into()))?
+                            }
+                            Err(e) => {
+                                events.send(Event::Warning(format!("Rig server failed ({e})")))?
+                            }
+                        }
+                    } else if !on && let Some(mut r) = rig.take() {
+                        let rec = match x.rig_recorder.checked_sub(1) {
+                            Some(i) => recorders.get_mut(i).context("Missing rig recorder")?,
+                            None => &mut recorder,
+                        };
+                        r.disconnect(rec, rate, &mut paused);
+                    }
+                    events.send(Event::Rig(
+                        rig.is_some(),
+                        client.is_some() || connecting.is_some(),
+                    ))?;
+                }
+                Control::RigClient(on) => {
+                    if !on {
+                        client = None;
+                        connecting = None;
+                    } else if client.is_none() && connecting.is_none() && !x.rig_client.is_empty() {
+                        let addr = x.rig_client.clone();
+                        connecting =
+                            Some(std::thread::spawn(move || crate::rig::Follower::new(&addr)));
+                    }
+                    events.send(Event::Rig(
+                        rig.is_some(),
+                        client.is_some() || connecting.is_some(),
+                    ))?;
+                }
                 Control::Parameter(index, n, val) => {
                     let result = if index == 0 {
                         src.plugin_chain()
@@ -656,15 +806,31 @@ fn run(
             }
         }
         let mut followed = false;
-        if let Some(client) = &mut client
-            && let Some(freq) = client.latest()?
-            && old_center == tuning.center
-            && tuning.center != freq
-        {
-            tuning.center = freq;
-            followed = true;
-            changed = true;
-            events.send(Event::Remote(tuning.clone()))?;
+        if target > tuning.vfos.len() {
+            target = 0;
+            old_dial = tuning.center;
+        }
+        if let Some(c) = &client {
+            match c.latest() {
+                Ok(Some(freq)) if old_dial == dial(&tuning, target) && old_dial != freq => {
+                    if target == 0 {
+                        tuning.center = freq;
+                        followed = true;
+                    } else {
+                        followed = select_frequency(&mut tuning, target - 1, freq, rate, can_tune);
+                    }
+                    if followed {
+                        changed = true;
+                        events.send(Event::Remote(tuning.clone()))?;
+                    }
+                }
+                Err(e) => {
+                    client = None;
+                    events.send(Event::Rig(rig.is_some(), false))?;
+                    events.send(Event::Warning(e.to_string()))?;
+                }
+                _ => {}
+            }
         }
         if let Some(rig) = &mut rig
             && rig.poll(
@@ -692,10 +858,13 @@ fn run(
             events.send(Event::Remote(tuning.clone()))?;
             changed = true;
         }
+        if !followed
+            && old_dial != dial(&tuning, target)
+            && let Some(client) = &client
+        {
+            client.tune(dial(&tuning, target));
+        }
         if old_center != tuning.center {
-            if !followed && let Some(client) = &mut client {
-                client.tune(tuning.center);
-            }
             if x.rig_if == 0 {
                 src.tune(tuning.center)?;
             }
@@ -813,6 +982,9 @@ fn run(
         }
         let size = (limit - report.samples).min(buf.len() as u64) as usize;
         let n = src.read(&mut buf[..size]).context("Reading I/Q")?;
+        if let Some(info) = src.spy_info() {
+            events.send(Event::Spy(info))?;
+        }
         if let Some(menu) = src.menu() {
             events.send(Event::Menu(menu))?;
         }
@@ -833,6 +1005,24 @@ fn run(
             }
         }
         filters.process(iq, tuning.center)?;
+        if let Some(host) = &mut companion {
+            let result = host.push(iq).and_then(|full| {
+                if let Some(b) = &mut host.bridge {
+                    b.tick(tuning.center, tuning.vfos[0].offset)?;
+                    b.iq(iq);
+                }
+                Ok(full)
+            });
+            match result {
+                Ok(true) => events.send(Event::Warning("SDR++ plugin queue full".into()))?,
+                Ok(false) => {}
+                Err(e) => {
+                    companion = None;
+                    active_plugins.1.clear();
+                    events.send(Event::Warning(e.to_string()))?;
+                }
+            }
+        }
         fft.feed(iq);
         search_fft.feed(iq);
         let ticks = frame_phase + n as u64 * AUDIO_RATE as u64;
@@ -873,6 +1063,11 @@ fn run(
                     }
                     let _ = events.send(Event::Decoded(update));
                 }
+            }
+            if i == 0
+                && let Some(bridge) = companion.as_mut().and_then(|c| c.bridge.as_mut())
+            {
+                bridge.audio(&mut scratch);
             }
             for r in &mut recorders {
                 if r.selected() == Some(i) {
@@ -973,11 +1168,6 @@ fn run(
         } else {
             iq
         };
-        if let Some(host) = &mut companion
-            && host.push(iq)?
-        {
-            events.send(Event::Warning("SDR++ plugin queue full".into()))?;
-        }
         if tcp_iq.as_mut().is_some_and(|s| s.iq(wire_iq)) {
             events.send(Event::Warning("TCP I/Q queue full, dropping blocks".into()))?;
         }

@@ -308,7 +308,7 @@ checks += [
     (
         "replyBeforeOwnership",
         "android",
-        r"^fn bridge::.*::step\(",
+        r"^fn (?:android_usb::)?bridge::.*::step\(_1: &mut Access,",
         r"::and_then::.*android_usb::decode",
         r" as FromRawFd>::from_raw_fd\(",
     ),
@@ -549,6 +549,29 @@ checks += [
     ("instanceConsent", "desktop", r"^fn (?:gui::)?instances::.*::apply\(_1: &Manager,",
      r" = copy \(\(\*_1\)\.1: bool\)", r"String>::push\("),
 ]
+# Follow the decoder, return stream and control boundaries in both GUI builds.
+for profile in ["desktop", "android"]:
+    for name, fn, gate, op in [
+        ("FilterIndex", r"preset_bandwidth\(", r" = Le\(copy _15, copy _12\)", r" = MulWithOverflow\("),
+        ("FilterRange", r"preset_bandwidth\(", r" = Lt\(const 0_u32, copy _2\)", r"<u32 as Ord>::clamp\("),
+        ("SpyInfo", r"capabilities\(", r" = Ge\(.*const 48_usize", r" = word\("),
+        ("SpyGain", r"spyserver::.*::configure_hardware\(", r"<u32 as Ord>::min\(", r" = setting\("),
+        ("SpyFinite", r"spyserver::.*::configure_hardware\(", r"::is_finite\(", r" = setting\("),
+        ("SddcNyquist", r"tap\(", r" = Le\(copy _2,", r"Tap::real\("),
+        ("SddcPath", r"wideband::open\(", r"Path::is_absolute\(", r' = const "sddc_set_firmware_path"'),
+        ("SddcFile", r"wideband::open\(", r"Path::is_file\(", r' = const "sddc_open"'),
+        ("WheelMinimum", r"step_frequency\(", r"<i32 as Ord>::max\(", r" = Div\("),
+        ("SelectedStation", r"(?:gui::)?bookmarks::.*::selected_export\(", r"Bookmark\]>::get::<usize>", r"Bookmark>::push\("),
+        ("SelectionNonempty", r"(?:gui::)?bookmarks::.*::selected_export\(", r"Bookmark>::is_empty", r"List::export\("),
+        ("BridgeCount", r"(?:native::)?bridge::.*::parse\(_1: &mut Bridge\)", r"RangeInclusive::<usize>::contains", r"::as_chunks::<8>"),
+        ("BridgeGeneration", r"(?:native::)?bridge::.*::parse\(_1: &mut Bridge\)", r" = Eq\(", r"VecDeque.*::push_back\("),
+        ("BridgeLevel", r"(?:native::)?bridge::.*::parse\(_1: &mut Bridge\)", r" = Le\(.*const 16f32", r"VecDeque.*::push_back\("),
+        ("FicGroup", r"fibs\(", r"::as_chunks::<2304>", r" = viterbi\("),
+        ("FibCrc", r"fibs\(", r" = crc\(", r"Vec::<\[u8; 32\]>::push\("),
+        ("BurstSync", r"digital::.*::push\(_1: &mut Symbols,", r"Framer::feed\(", r"Write>::write_all|Packets::accept\("),
+    ]:
+        checks.append((profile + name, profile, "^fn " + fn, gate, op))
+
 out = header()
 audit = []
 for name, profile, fn, match, protected in checks:
@@ -707,6 +730,12 @@ assert drivers and len(set(d[0] for d in drivers)) == len(drivers) == driver_tab
 out += f"def vendorRates : List Nat := {[int(d[1]) for d in drivers]}\n"
 out += f"def driverNames : List String := {json.dumps([d[0] for d in drivers])}\n"
 receiver = (repo / "src/source.rs").read_text()
+[rsp_bw] = re.findall(r"pub const RSP_BW: \[u32; 8\] = \[([0-9_,\s]+)\];", receiver)
+out += f"def rspBandwidths : List Nat := {[int(v) for v in rsp_bw.split(',') if v.strip()]}\n"
+for filename, key in [("native/bridge", "CAP"), ("decoder/dab", "FFT"), ("decoder/dab", "PREFIX")]:
+    raw = (repo / "src" / (filename + ".rs")).read_text()
+    [val] = re.findall(r"const " + key + r": usize = ([0-9_]+);", raw)
+    out += f"def {key} : Nat := {int(val)}\n"
 [mode_table] = re.findall(r"pub const AIR_MODES: \[u8; 3\] = \[([0-9, ]+)\];", receiver)
 modes = [int(v) for v in mode_table.split(",")]
 for name in ["SENSITIVE", "LINEAR", "MANUAL"]:

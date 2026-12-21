@@ -238,6 +238,8 @@ pub(crate) mod playback {
     }
 }
 pub const DRIVERS: &[(&str, &str, u32)] = &[
+    ("spectran-rtsa", "Aaronia Spectran V6 RTSA", 1920000),
+    ("sddc", "SDDC (experimental)", 8000000),
     ("harogic", "Harogic HTRA", 16_000_000),
     ("kcsdr", "KCSDR KC908", 5_000_000),
     ("airspy", "Airspy", 2500000),
@@ -266,12 +268,14 @@ pub const DRIVERS: &[(&str, &str, u32)] = &[
     ("custom-module", "Custom SDR++ source", 2000000),
 ];
 mod additional;
+pub(crate) mod bridge;
 mod callback;
 pub mod discover;
 mod network;
 pub(crate) mod panel;
 mod pluto;
 mod receivers;
+mod wideband;
 #[cfg(any(feature = "gui", target_os = "android"))]
 pub fn family(name: &str) -> Option<i32> {
     match name {
@@ -313,6 +317,7 @@ pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         "Select a native driver with --address"
     );
     match cfg.address.as_str() {
+        "spectran-rtsa" | "sddc" => wideband::open(cfg),
         "harogic" | "kcsdr" => additional::open(cfg),
         "pluto-ip" => pluto::open(cfg),
         "sdrplay" => sdrplay::open(cfg),

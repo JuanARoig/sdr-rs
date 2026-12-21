@@ -73,6 +73,8 @@ def files():
         "assets/icon.swift",
         "assets/macos-icon.sh",
         "drivers/panel.cpp",
+        "drivers/bridge.cpp",
+        "drivers/rtsa.cpp",
         "drivers/rfnm.cpp",
         "drivers/harogic.cpp",
         "android/app/src/main/AndroidManifest.xml",

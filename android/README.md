@@ -31,7 +31,7 @@ The four new drivers passed software checks and still need hardware tests. We te
 
 ## Upgrading
 
-The public APKs from v0.3.0 through v0.9.0 use the same debug signing certificate and support in-place updates. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+The public APKs from v0.3.0 through v0.10.0 use the same debug signing certificate and support in-place updates. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
 
 ## Direct USB reception
 
@@ -65,6 +65,8 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 **v0.4.0, Android 15 ARM64 emulator.** The APK received live 99.9 MHz WFM over a private, Zstandard-compressed SDR++ connection to sdr-rs on macOS. The Mac owned the Nooelec USB receiver. Android showed 1.024 MS/s, PI `6FF2`, service `KISS99.9`, call sign `WKIS` and PTY 10 (Country). A second check used recorded I/Q over the same protocol. Both sessions ran with playback off.
 
 ### Pixel 6 Pro with Android 16
+
+**v0.10.0** played 99.9 FM clearly through the phone's speaker with a Nooelec NESDR SMArt v5 connected by USB-C adapter. The receiver ran at 1.024 MS/s. In 125.3 seconds, the app played 6,016,316 stereo frames at 48 kHz with none missing or dropped. Android reported zero speaker underruns.
 
 **v0.9.0** played 99.9 FM clearly through the phone's speaker with a Nooelec NESDR SMArt v5 connected by USB-C adapter. The receiver ran at 1.024 MS/s. In 125.4 seconds, the app delivered 6,021,164 stereo frames at 48 kHz with none missing or dropped. Android reported zero speaker underruns.
 

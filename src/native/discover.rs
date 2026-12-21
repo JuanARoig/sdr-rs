@@ -48,7 +48,122 @@ pub fn enumerate(driver: &str) -> Result<Vec<String>> {
 }
 
 #[cfg(not(target_os = "android"))]
+fn devices(name: &str) -> Result<Vec<String>> {
+    #[repr(C)]
+    struct BladeInfo {
+        backend: i32,
+        serial: [u8; 33],
+        bus: u8,
+        addr: u8,
+        instance: u32,
+        manufacturer: [u8; 33],
+        product: [u8; 33],
+    }
+    let lib = super::synchronous::library(name)?;
+    let entry = |a: &[u8]| -> Result<String> {
+        Ok(std::ffi::CStr::from_bytes_until_nul(a)?
+            .to_str()?
+            .to_owned())
+    };
+    // SDK-owned lists are copied before releasing the library and handles.
+    unsafe {
+        match name {
+            "bladerf" => {
+                let free = api!(lib,"bladerf_free_device_list",(*mut BladeInfo)->());
+                let mut list = null_mut();
+                let n = api!(lib,"bladerf_get_device_list",(*mut *mut BladeInfo)->i32)(&mut list);
+                if n == -7 || n == 0 {
+                    return Ok(vec![]);
+                }
+                ensure!(n > 0 && !list.is_null(), "bladeRF list failed ({n})");
+                let out = std::slice::from_raw_parts(list, n.min(256) as usize)
+                    .iter()
+                    .map(|d| entry(&d.serial))
+                    .collect();
+                free(list);
+                out
+            }
+            "limesdr" => {
+                // LMS_GetDeviceList has no capacity argument. Reserve space for hotplug too.
+                let list = api!(lib,"LMS_GetDeviceList",(*mut [u8;256])->i32);
+                let count = list(null_mut());
+                ensure!(
+                    (0..=4096).contains(&count),
+                    "Invalid LimeSuite device count"
+                );
+                let mut buf = vec![[0; 256]; 4096];
+                let n = list(buf.as_mut_ptr());
+                ensure!((0..=4096).contains(&n), "LimeSuite enumeration failed");
+                buf[..n as usize].iter().map(|a| entry(a)).collect()
+            }
+            "usrp" => {
+                let mut v = null_mut();
+                let free = api!(lib,"uhd_string_vector_free",(*mut Handle)->i32);
+                status(
+                    api!(lib,"uhd_string_vector_make",(*mut Handle)->i32)(&mut v),
+                    "UHD list",
+                )?;
+                let out = (|| {
+                    status(
+                        api!(lib,"uhd_usrp_find",(Str,*mut Handle)->i32)(c"".as_ptr(), &mut v),
+                        "USRP discovery",
+                    )?;
+                    let mut count = 0;
+                    status(
+                        api!(lib,"uhd_string_vector_size",(Handle,*mut usize)->i32)(v, &mut count),
+                        "USRP count",
+                    )?;
+                    let at = api!(lib,"uhd_string_vector_at",(Handle,usize,*mut u8,usize)->i32);
+                    (0..count.min(256))
+                        .map(|i| {
+                            let mut buf = [0; 4096];
+                            status(at(v, i, buf.as_mut_ptr(), buf.len()), "USRP address")?;
+                            entry(&buf)
+                        })
+                        .collect()
+                })();
+                free(&mut v);
+                out
+            }
+            _ => bail!("Unsupported discovery"),
+        }
+    }
+}
+#[cfg(not(target_os = "android"))]
 fn desktop(name: &str) -> Result<Vec<String>> {
+    if matches!(name, "bladerf" | "usrp" | "limesdr") {
+        return devices(name);
+    }
+    if name == "fobossdr" {
+        let lib = super::receivers::fobos_lib()?;
+        let mut ids = vec![0u8; 65536];
+        let n = unsafe { api!(lib,"fobos_rx_list_devices",(*mut u8)->i32)(ids.as_mut_ptr()) };
+        ensure!(n >= 0, "Fobos list failed");
+        return Ok(std::ffi::CStr::from_bytes_until_nul(&ids)?
+            .to_str()?
+            .split_whitespace()
+            .take(n as usize)
+            .map(str::to_owned)
+            .collect());
+    }
+    if name == "rtlsdr" {
+        let lib = load(&["librtlsdr.so.0", "librtlsdr.0.dylib", "rtlsdr.dll"])?;
+        unsafe {
+            let n = api!(lib,"rtlsdr_get_device_count",()->u32)();
+            let get = api!(lib,"rtlsdr_get_device_name",(u32)->Str);
+            return (0..n.min(256))
+                .map(|i| {
+                    let ptr = get(i);
+                    ensure!(!ptr.is_null(), "Invalid RTL device");
+                    Ok(format!(
+                        "{i} {}",
+                        std::ffi::CStr::from_ptr(ptr).to_string_lossy()
+                    ))
+                })
+                .collect();
+        }
+    }
+
     if name == "kcsdr" {
         return super::additional::serials();
     }
@@ -128,7 +243,16 @@ impl Picker {
             && (cfg!(target_os = "android")
                 || !matches!(
                     name,
-                    "airspy" | "airspyhf" | "hydrasdr" | "hackrf" | "kcsdr"
+                    "airspy"
+                        | "airspyhf"
+                        | "hydrasdr"
+                        | "hackrf"
+                        | "kcsdr"
+                        | "usrp"
+                        | "bladerf"
+                        | "limesdr"
+                        | "fobossdr"
+                        | "rtlsdr"
                 ))
         {
             return;
@@ -183,8 +307,12 @@ impl Picker {
             } else {
                 &mut c.hardware.serial
             };
-            for dev in &self.devices {
-                ui.selectable_value(selected, dev.clone(), dev);
+            for (id, dev) in self.devices.iter().enumerate() {
+                if matches!(name, "fobossdr" | "rtlsdr") {
+                    ui.selectable_value(&mut c.device, id, dev);
+                } else {
+                    ui.selectable_value(selected, dev.clone(), dev);
+                }
             }
         }
     }

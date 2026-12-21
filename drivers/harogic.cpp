@@ -40,7 +40,7 @@ struct HtraReceiver {
         return 0;
     }
 };
-EXPORT_API HtraReceiver* sdr_htra_open(int index, uint32_t rate, uint64_t hz, int level) noexcept {
+EXPORT_API HtraReceiver* sdr_htra_open_v2(int index, uint32_t rate, uint64_t hz, int level, int linear) noexcept {
     try {
         auto r = std::make_unique<HtraReceiver>();
         BootProfile_TypeDef boot{};
@@ -54,6 +54,7 @@ EXPORT_API HtraReceiver* sdr_htra_open(int index, uint32_t rate, uint64_t hz, in
         while (dec < 128 && p.NativeIQSampleRate_SPS / dec > rate + .5) dec *= 2;
         p.DecimateFactor = dec;
         p.Atten = -1;
+        p.GainStrategy = linear ? HighLinearityPreferred : LowNoisePreferred;
         p.BusTimeout_ms = 250;
         p.TriggerSource = Bus;
         p.TriggerMode = Adaptive;
@@ -61,6 +62,9 @@ EXPORT_API HtraReceiver* sdr_htra_open(int index, uint32_t rate, uint64_t hz, in
         r->rate = rate;
         return r->configure(hz,level) == 0 ? r.release() : nullptr;
     } catch (...) { return nullptr; }
+}
+EXPORT_API HtraReceiver* sdr_htra_open(int index, uint32_t rate, uint64_t hz, int level) noexcept {
+    return sdr_htra_open_v2(index, rate, hz, level, 0);
 }
 EXPORT_API int sdr_htra_set(HtraReceiver* r, uint64_t hz, int level) noexcept {
     try { return r->configure(hz,level); } catch (...) { return -1; }

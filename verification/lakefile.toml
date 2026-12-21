@@ -1,5 +1,5 @@
 name = "sdr-rs-verification"
-version = "0.9.0"
+version = "0.10.0"
 defaultTargets = ["Radio"]
 
 [[lean_lib]]

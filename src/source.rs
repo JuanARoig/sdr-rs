@@ -131,6 +131,10 @@ pub const SENSITIVE: u8 = AIR_MODES[0];
 pub const LINEAR: u8 = AIR_MODES[1];
 pub const MANUAL: u8 = AIR_MODES[2];
 
+// SDRplay zero IF bandwidth presets, in Hz and in SDR++ profile order.
+pub const RSP_BW: [u32; 8] = [
+    200000, 300000, 600000, 1536000, 5000000, 6000000, 7000000, 8000000,
+];
 // Low IF kHz, filter kHz, ADC Hz, output Hz. Zero IF uses the requested rate.
 pub const LOW_IF: [(i32, i32, u32, u32); 6] = [
     (2048, 1536, 8000000, 2000000),
@@ -155,6 +159,15 @@ fn stage_gain(s: &str) -> Result<(String, f64), String> {
 pub struct Hardware {
     #[command(flatten)]
     pub agc: Agc,
+    /// Prefer high linearity to low noise on Harogic receivers.
+    #[arg(long)]
+    pub high_linearity: bool,
+    /// Antenna path on RFNM (0-7 SMA A-H, 8 embedded).
+    #[arg(long,value_parser=clap::value_parser!(u8).range(0..=8))]
+    pub rf_path: Option<u8>,
+    /// Use LimeSuite's gain in dB instead of normalized percent.
+    #[arg(long)]
+    pub lime_db: bool,
     /// RTL-TCP gain table index from SDR++ (command 13).
     #[arg(long, value_parser=clap::value_parser!(u8).range(0..=28))]
     pub rtl_gain_index: Option<u8>,
@@ -165,6 +178,8 @@ pub struct Hardware {
     pub gain_mode: Option<GainMode>,
     #[arg(long)]
     pub hf_agc_high: bool,
+    #[arg(long, default_value = "")]
+    pub uhd_slot: String,
     #[arg(long, default_value = "")]
     pub uhd_clock: String,
     #[arg(long)]
@@ -214,6 +229,9 @@ pub struct Hardware {
     pub preselector: bool,
     #[arg(long)]
     pub rf_filter: Option<u32>,
+    /// Index into the SDR++ model-specific bladeRF or LimeSDR bandwidth menu.
+    #[arg(skip)]
+    pub filter_preset: Option<u16>,
     #[arg(long)]
     pub spy_decimation: Option<u32>,
     #[arg(long)]
@@ -302,8 +320,14 @@ impl SourceConfig {
     }
     pub fn open(&self) -> Result<Box<dyn Source>> {
         ensure!(
-            !self.bias_tee || self.kind == Input::Rtl,
-            "Bias power requires a local RTL-SDR"
+            !self.bias_tee
+                || self.kind == Input::Rtl
+                || (self.kind == Input::Native
+                    && matches!(
+                        self.address.as_str(),
+                        "sdrplay" | "airspy" | "hydrasdr" | "bladerf" | "hackrf"
+                    )),
+            "Bias power requires a supported local receiver"
         );
         if !matches!(self.kind, Input::Wav | Input::Sdrpp) {
             validate_rate(self.rate)?;
@@ -461,6 +485,9 @@ pub trait Source {
         0.
     }
 
+    fn spy_info(&mut self) -> Option<crate::spyserver::Capabilities> {
+        None
+    }
     fn menu(&mut self) -> Option<Vec<crate::remote::Widget>> {
         None
     }

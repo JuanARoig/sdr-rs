@@ -34,6 +34,7 @@ pub struct Rig {
     client: Option<TcpStream>,
     input: Vec<u8>,
     selected: usize,
+    initial: usize,
     remote_file: bool,
 }
 impl Rig {
@@ -49,12 +50,18 @@ impl Rig {
             client: None,
             input: vec![],
             selected: 0,
+            initial: 0,
             remote_file: false,
             record_iq: false,
             record_audio: true,
         }))
     }
+    pub fn select(&mut self, vfo: usize) {
+        self.initial = vfo.saturating_sub(1);
+        self.selected = self.initial;
+    }
     pub fn permissions(&mut self, o: &crate::options::Options) {
+        self.select(o.rig_vfo);
         let job = o
             .rig_recorder
             .checked_sub(1)
@@ -85,7 +92,11 @@ impl Rig {
             && client.set_nonblocking(true).is_ok()
         {
             self.client = Some(client);
-            self.selected = 0;
+            self.selected = if self.initial < t.vfos.len() {
+                self.initial
+            } else {
+                0
+            };
             self.input.clear();
         }
         let Some(c) = &mut self.client else {
@@ -195,7 +206,12 @@ impl Rig {
         }
         before != *t
     }
-    fn disconnect(&mut self, recorder: &mut crate::sink::Recorders, rate: u32, paused: &mut bool) {
+    pub(crate) fn disconnect(
+        &mut self,
+        recorder: &mut crate::sink::Recorders,
+        rate: u32,
+        paused: &mut bool,
+    ) {
         self.client = None;
         self.input.clear();
         *paused = false;
@@ -359,7 +375,10 @@ impl Follower {
 impl Drop for Follower {
     fn drop(&mut self) {
         self.state.lock().unwrap().stop = true;
-        if let Some(t) = self.thread.take() {
+        // A pending socket timeout must not block the receiver thread.
+        if let Some(t) = self.thread.take()
+            && t.is_finished()
+        {
             let _ = t.join();
         }
     }

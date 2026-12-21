@@ -31,13 +31,40 @@ fn setting(socket: &mut TcpStream, id: u32, value: u32) -> Result<()> {
     socket.write_all(&[2u32, 8, id, value].map(u32::to_le_bytes).concat())?;
     Ok(())
 }
+pub type Capabilities = (Vec<(u32, u32)>, u32);
+fn capabilities(info: &[u8]) -> Result<Capabilities> {
+    ensure!(info.len() >= 48, "Truncated SpyServer description");
+    let max = word(info, 2);
+    let rates: Vec<_> = (word(info, 10)..=word(info, 4).min(31))
+        .map(|d| (d, max >> d))
+        .filter(|(_, hz)| validate_rate(*hz).is_ok())
+        .collect();
+    ensure!(!rates.is_empty(), "No usable SpyServer sample rate");
+    Ok((rates, word(info, 6)))
+}
+#[cfg(feature = "gui")]
+pub fn probe(address: &str) -> Result<Capabilities> {
+    capabilities(&Client::handshake(&mut crate::source::connect(address)?)?)
+}
+fn digital(airspy: bool, limit: u32, gain: Option<u32>, d: u32) -> u32 {
+    let db = if airspy {
+        limit.saturating_sub(gain.unwrap_or(limit))
+    } else {
+        0
+    };
+    db.saturating_add(3 * d)
+}
 pub struct Client {
+    changed: bool,
+    caps: Capabilities,
+    airspy: bool,
+    decimation: u32,
     socket: TcpStream,
     block: Block,
     rate: u32,
 }
 impl Client {
-    pub fn open(mut socket: TcpStream, cfg: &SourceConfig) -> Result<Self> {
+    fn handshake(socket: &mut TcpStream) -> Result<Vec<u8>> {
         let app = b"sdr-rs";
         let mut hello = [0u32, app.len() as u32 + 4, VERSION]
             .map(u32::to_le_bytes)
@@ -46,20 +73,24 @@ impl Client {
         socket.write_all(&hello)?;
         let mut info = vec![];
         for _ in 0..16 {
-            if message(&mut socket, &mut info)? & 0xffff == 0 {
+            if message(socket, &mut info)? & 0xffff == 0 {
                 break;
             }
             info.clear();
         }
         ensure!(info.len() >= 48, "Expected SpyServer device description");
-        let max = word(&info, 2);
-        let first = word(&info, 10);
-        let last = word(&info, 4).min(31);
-        let decimation = (first..=last)
-            .filter(|d| max >> d >= 8000 && cfg.hardware.spy_decimation.is_none_or(|n| n == *d))
-            .min_by_key(|d| (max >> d).abs_diff(cfg.rate))
+        Ok(info)
+    }
+
+    pub fn open(mut socket: TcpStream, cfg: &SourceConfig) -> Result<Self> {
+        let info = Self::handshake(&mut socket)?;
+        let (rates, limit) = capabilities(&info)?;
+        let (decimation, rate) = rates
+            .iter()
+            .copied()
+            .filter(|(d, _)| cfg.hardware.spy_decimation.is_none_or(|n| n == *d))
+            .min_by_key(|(_, hz)| hz.abs_diff(cfg.rate))
             .context("No usable SpyServer sample rate")?;
-        let rate = max >> decimation;
         validate_rate(rate)?;
         let format = match word(&info, 11) {
             0 => match cfg.hardware.spy_format {
@@ -78,9 +109,18 @@ impl Client {
         if let Some(gain) = cfg.gain {
             setting(&mut socket, 2, (gain as u32).min(word(&info, 6)))?;
         }
-        setting(&mut socket, 103, decimation * 3)?;
+        let airspy = word(&info, 0) == 1;
+        setting(
+            &mut socket,
+            103,
+            digital(airspy, limit, cfg.gain.map(|g| g as u32), decimation),
+        )?;
         setting(&mut socket, 1, 1)?;
         Ok(Self {
+            changed: true,
+            caps: (rates, limit),
+            airspy,
+            decimation,
             socket,
             rate,
             block: Block {
@@ -93,6 +133,24 @@ impl Client {
     }
 }
 impl Source for Client {
+    fn spy_info(&mut self) -> Option<Capabilities> {
+        std::mem::take(&mut self.changed).then(|| self.caps.clone())
+    }
+    fn configure_hardware(&mut self, cfg: &SourceConfig) -> Result<()> {
+        if let Some(g) = cfg.gain {
+            ensure!(g.is_finite(), "Invalid SpyServer gain");
+            let limit = self.caps.1;
+            let gain = (g as u32).min(limit);
+            setting(&mut self.socket, 2, gain)?;
+            setting(
+                &mut self.socket,
+                103,
+                digital(self.airspy, limit, Some(gain), self.decimation),
+            )?;
+        }
+        Ok(())
+    }
+
     fn rate(&self) -> u32 {
         self.rate
     }
@@ -106,6 +164,17 @@ impl Source for Client {
             for _ in 0..64 {
                 let tag = message(&mut self.socket, &mut b.bytes)?;
                 let kind = tag & 0xffff;
+                if kind == 0 {
+                    let updated = capabilities(&b.bytes)?;
+                    ensure!(
+                        updated.0.contains(&(self.decimation, self.rate)),
+                        "Server removed the active sample rate. Reconnect to choose a new one"
+                    );
+                    self.airspy = word(&b.bytes, 0) == 1;
+                    self.changed |= self.caps != updated;
+                    self.caps = updated;
+                    continue;
+                }
                 b.width = match kind {
                     100 => 2,
                     101 => 4,
@@ -174,14 +243,33 @@ fn spyserver_negotiates_decimation_and_reads_iq() -> Result<()> {
                 assert_eq!(word(&setting, 3), 1);
             }
         }
+        let mut updated = info;
+        updated[6] = 15;
+        stream.write_all(&[VERSION, 0, 0, 0, 48].map(u32::to_le_bytes).concat())?;
+        stream.write_all(&updated.map(u32::to_le_bytes).concat())?;
         stream.write_all(&[VERSION, 102, 1, 1, 6].map(u32::to_le_bytes).concat())?;
         stream.write_all(&[0, 0, 64, 0, 0, 128])?;
+        for (id, value) in [(2, 15), (103, 3)] {
+            let mut b = [0; 16];
+            stream.read_exact(&mut b)?;
+            assert_eq!((word(&b, 2), word(&b, 3)), (id, value));
+        }
         Ok(())
     });
     let mut client = Client::open(TcpStream::connect(addr)?, &SourceConfig::default())?;
     assert_eq!(client.rate(), 1024000);
+    assert_eq!(client.spy_info().unwrap().1, 42);
+    assert!(client.spy_info().is_none());
     let mut out = [C::ZERO; 2];
     assert_eq!(client.read(&mut out)?, 1);
     assert_eq!(out[0], C::new(0.5, -1.));
+    let (rates, max) = client.spy_info().unwrap();
+    assert_eq!(rates[5], (5, 64000));
+    assert_eq!(max, 15);
+    client.configure_hardware(&SourceConfig {
+        gain: Some(83.),
+        ..Default::default()
+    })?;
+    assert_eq!(digital(true, 21, Some(14), 2), 13);
     peer.join().unwrap()
 }

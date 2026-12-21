@@ -173,8 +173,8 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
             }
         }
         "fobossdr" => {
-            field!(lna, "LNA", 0, 0, 2, 1);
-            field!(vga, "VGA", 0, 0, 15, 1);
+            field!(lna, "LNA", 1, 1, 3, 1);
+            field!(vga, "VGA", 0, 0, 31, 1);
         }
         "perseus" => {
             field!(lna, "Attenuation (dB)", 0, 0, 30, 10);
@@ -239,6 +239,7 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
             }
         }
 
+        "limesdr" if h.lime_db => gain!("Gain (dB)", 32, 0, 73),
         "limesdr" => gain!("Normalized gain (%)", 50, 0, 100),
         "usrp" => gain!("RX gain (dB)", 0, 0, 100),
         "harogic" => gain!("Reference level (dBm)", -20, -100, 20),
