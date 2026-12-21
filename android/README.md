@@ -34,7 +34,15 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 
 ## Test coverage
 
-An ARM64 Android 15 emulator with USB host support enabled received a physical Nooelec NESDR SMArt v5 over USB passthrough. At 99.9 MHz the receiver decoded RDS PI `6FF2` and station name `KISS99.9` at both sample rates above. Tests included missing USB host support, no connected receiver, USB permission denial and retry, disconnection during the permission prompt, stopping and restarting, I/Q capture and 48 kHz stereo recording. Both live USB reception at 2,048,000 samples/s and I/Q replay produced audible FM audio on macOS. A physical Android phone or tablet has not been tested.
+### Pixel 6 Pro with Android 16
+
+A local v0.2.0 build received 99.9 FM directly from a Nooelec NESDR SMArt v5 through a USB-C adapter. Android granted access through the system USB prompt. The receiver used automatic gain at 1.024 MS/s, a center frequency of 99.655 MHz and a WFM channel offset of +245 kHz. It decoded RDS program identification code `6FF2`.
+
+Android routed the 48 kHz stream to the built-in speaker and the listener confirmed clear audio. Over 5 minutes 31 seconds, the app delivered 15,897,600 frames without a playback restart. The queue reported zero missing or dropped frames, and Android reported zero underruns for the app's speaker track. These counters measure playback on this setup. They do not measure RF sample loss or establish compatibility with other phones or tuners.
+
+### Android 15 emulator
+
+An ARM64 Android 15 emulator with USB host support enabled received a physical Nooelec NESDR SMArt v5 over USB passthrough. At 99.9 MHz the receiver decoded RDS PI `6FF2` and station name `KISS99.9` at both sample rates above. Tests included missing USB host support, no connected receiver, USB permission denial and retry, disconnection during the permission prompt, stopping and restarting, I/Q capture and 48 kHz stereo recording. Both live USB reception at 2,048,000 samples/s and I/Q replay produced audible FM audio on macOS.
 
 During the live test, the emulator reported intermittent `pcm_writei` I/O errors in the Ranchu audio driver despite a working in-app recording. Turning off **Controls → Play audio** for six seconds let Android's audio driver enter standby. Turning playback back on restored sound temporarily while USB reception continued.
 

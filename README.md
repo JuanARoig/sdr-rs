@@ -8,7 +8,9 @@ An independent Rust port of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlu
 
 ## Try the receiver
 
-[Download the latest release](https://github.com/JuanARoig/sdr-rs/releases/latest) for Windows, Linux, macOS, FreeBSD or Android. No GitHub account is required. Choose the archive for your processor, extract it and run `sdr-rs` (`sdr-rs.exe` on Windows). The v0.1.0 Android APK supports network, file and demo inputs. Starting with v0.2.0, [Android builds](android/README.md) also support direct RTL-SDR reception on USB host devices. Desktop USB reception is available on Windows, Linux and macOS.
+[Download the latest release](https://github.com/JuanARoig/sdr-rs/releases/latest) for Windows, Linux, macOS, FreeBSD or Android. No GitHub account is required. On desktop, extract the archive for your processor and run `sdr-rs` (`sdr-rs.exe` on Windows). On Android, install the universal APK.
+
+**New in v0.2.0** — [Connect an RTL-SDR directly to an Android phone or tablet](android/README.md#direct-rtl-sdr-usb-reception-in-v020) with USB host support. The app requests USB access and drives the receiver itself. Direct USB reception is also available on Windows, Linux and macOS.
 
 To build locally, install a current stable Rust toolchain. On Linux, install the native dependencies below. Then run
 
@@ -28,6 +30,20 @@ On first launch the receiver opens on a silent signal generator. Enable **Play a
 The default demo rate is 1.024 MS/s. With the receiver stopped, drop a stereo I/Q WAV onto the window, enter a file path, or select a USB or network source. Stop reception before changing sample rate, device, FFT size or output addresses. For raw files set the encoding and rate. For WAV set the RF center manually. I is the left channel and Q the right.
 
 **Frequency manager** saves named frequencies and modes and scans the list. The scanner holds above the chosen signal level. **Recorder** can save the mixed audio and the full I/Q band simultaneously to an existing directory. Each file stops at the RIFF size limit of approximately 4 GiB. The app refuses to overwrite a recording. Settings and bookmarks live in `receiver.json` under `$XDG_CONFIG_HOME/sdr-rs`, `~/.config/sdr-rs`, `%APPDATA%\sdr-rs`, or the Android app's data directory.
+
+## Pixel 6 Pro field test
+
+On a **Google Pixel 6 Pro running Android 16**, sdr-rs v0.2.0 received **99.9 FM** from a Nooelec NESDR SMArt v5 connected through a USB-C adapter. The listener confirmed clear audio from the phone's built-in speaker.
+
+| Measurement | Result |
+| --- | --- |
+| Tuning and input | 99.900 MHz WFM at 1.024 MS/s |
+| RDS program identification | `6FF2` |
+| Continuous playback | 5 minutes 31 seconds at 48 kHz |
+| App playback queue | 0 missing frames and 0 dropped frames |
+| Android speaker track | 0 underruns |
+
+These results cover one live session on this phone and receiver. See the [Android test notes](android/README.md#test-coverage) for the setup and separate emulator results.
 
 ## Headless operation
 
