@@ -9,13 +9,13 @@ A software-defined radio receiver written in Rust, based on [SDR++](https://gith
 ## Listen to FM with an RTL-SDR
 
 1. Connect the antenna and plug in the receiver. On Windows, use a WinUSB driver. On Android, use a USB host adapter.
-2. Stop the demo. Open **Controls**, select the **RTL-SDR** USB input under **Source** and enable **Play audio**.
+2. Stop the demo. Under **Controls->Source**, select the **RTL-SDR** USB input and enable **Play audio**.
 3. Choose **WFM** and enter the station frequency in hertz. For 99.9 FM, enter `99900000`.
 4. Press **Start**. On Android, allow USB access.
 
 Leave **Bias tee** off unless your equipment accepts DC power through the antenna cable.
 
-On a Pixel 6 Pro with a Nooelec NESDR SMArt v5, v0.7.0 played KISS99.9 clearly through the phone’s speaker. The app reported no missing or dropped audio frames in [125 seconds of playback](android/README.md#pixel-6-pro-with-android-16).
+On a Pixel 6 Pro with a Nooelec NESDR SMArt v5, v0.7.0 played KISS99.9 clearly through the phone's speaker. The app reported no missing or dropped audio frames in [125 seconds of playback](android/README.md#pixel-6-pro-with-android-16).
 
 ## Build from source
 
