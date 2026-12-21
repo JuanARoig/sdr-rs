@@ -26,7 +26,7 @@ Leave **Bias tee** off unless your equipment is designed to receive DC power thr
 
 ### Pixel 6 Pro test
 
-We tested v0.6.0 on Android 16 with a Nooelec NESDR SMArt v5 connected by USB. **99.9 FM** sounded clear and smooth on the phone’s speaker. The app reported no missing or dropped audio frames during the 125-second test, including time on mute. [Test details](android/README.md#pixel-6-pro-with-android-16)
+We tested v0.6.0 on Android 16 with a Nooelec NESDR SMArt v5 connected by USB. **99.9 FM** sounded clear and smooth on the phone’s speaker. The app reported no missing or dropped audio frames over 125 seconds. [Test details](android/README.md#pixel-6-pro-with-android-16)
 
 ## What you can do
 
