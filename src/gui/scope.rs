@@ -27,6 +27,9 @@ pub struct Scope {
     pub(super) scale: Option<(usize, f32, f32)>,
     wheel: f32,
     edge: bool,
+    pan: Option<f32>,
+    pan_drag: bool,
+    follow: Option<(usize, u64, i32)>,
     drag_center: Option<u64>,
     texture: Option<TextureHandle>,
     row: usize,
@@ -160,6 +163,29 @@ impl Scope {
         self.dirty = 0;
     }
 }
+fn adjacent(vfos: &[Vfo], active: usize, up: bool) -> usize {
+    let mut order = (0..vfos.len()).collect::<Vec<_>>();
+    order.sort_unstable_by_key(|&i| (vfos[i].offset, i));
+    let pos = order.iter().position(|&i| i == active).unwrap_or(0);
+    order[if up {
+        (pos + 1) % order.len()
+    } else {
+        (pos + order.len() - 1) % order.len()
+    }]
+}
+fn band_color(kind: &str, colors: &std::collections::BTreeMap<String, [u8; 4]>) -> Color32 {
+    if let Some(&[r, g, b, a]) = colors.get(kind) {
+        return Color32::from_rgba_unmultiplied(r, g, b, a);
+    }
+    match kind {
+        "amateur" => Color32::from_rgb(240, 105, 97),
+        "aviation" => Color32::from_rgb(97, 212, 140),
+        "broadcast" => Color32::from_rgb(83, 153, 246),
+        "marine" => Color32::from_rgb(74, 211, 224),
+        "military" => Color32::from_rgb(250, 205, 75),
+        _ => Color32::from_rgb(102, 137, 165),
+    }
+}
 fn step_frequency(hz: u64, step: i32, ticks: i64, shift: bool, alt: bool) -> u64 {
     let base = i128::from(step.max(1));
     let step = if shift {
@@ -188,6 +214,18 @@ impl Radio {
         let scale = (p.palette, p.floor, p.range);
         let rate = self.rate.max(1) as f32;
         let tuning = &mut p.settings.tuning;
+        if !ui.ctx().wants_keyboard_input() {
+            for (key, up) in [(egui::Key::PageUp, true), (egui::Key::PageDown, false)] {
+                if ui.input(|i| i.key_pressed(key)) {
+                    self.active = adjacent(&tuning.vfos, self.active, up);
+                }
+            }
+        }
+        let target = (self.active, tuning.center, tuning.vfos[self.active].offset);
+        if self.scope.follow != Some(target) || p.zoom <= 1. {
+            self.scope.pan = None;
+            self.scope.follow = Some(target);
+        }
         let selected = tuning.vfos[self.active].offset as f32;
         if response.hovered() {
             let scroll = ui.input(|i| {
@@ -203,11 +241,8 @@ impl Radio {
             p.zoom = 1.;
         }
         let span = rate / p.zoom;
-        let mid = if p.zoom == 1. {
-            0.
-        } else {
-            selected.clamp(-(rate - span) * 0.5, (rate - span) * 0.5)
-        };
+        let range = ((rate - span) * 0.5).max(0.);
+        let mid = self.scope.pan.unwrap_or(selected).clamp(-range, range);
         let lo = mid - span * 0.5;
         let left = lo / rate + 0.5;
         let right = left + span / rate;
@@ -297,14 +332,20 @@ impl Radio {
             let r = x((band.end - tuning.center as f64) as f32).min(rect.right());
             if r > l {
                 let b = Rect::from_min_max(pos2(l + 0.5, band_top), pos2(r, band_top + 21.));
-                paint.rect_filled(b, 2, Color32::from_rgb(24, 57, 74));
+                let tint = band_color(&band.kind, &p.band_colors);
+                paint.rect_filled(b, 2, tint.linear_multiply(0.28));
+                paint.rect_filled(
+                    Rect::from_min_max(b.min, pos2(b.right(), b.top() + 2.)),
+                    0,
+                    tint,
+                );
                 if r - l > 50. {
                     paint.with_clip_rect(b).text(
                         b.center(),
                         Align2::CENTER_CENTER,
                         &band.name,
                         FontId::proportional(12.),
-                        Color32::from_rgb(155, 210, 230),
+                        Color32::WHITE,
                     );
                 }
             }
@@ -393,14 +434,14 @@ impl Radio {
                         let can = tunable(p.settings.source.kind)
                             || p.settings.extra.rig_if != 0
                             || self.session.is_none();
-                        if p.center_mode && can {
-                            tuning.center = b.hz;
-                        }
-                        if select_frequency(tuning, self.active, b.hz, self.rate, can) {
-                            let v = &mut tuning.vfos[self.active];
-                            v.set_mode(b.mode);
-                            v.bandwidth = b.bw;
-                        } else {
+                        if !super::tune_bookmark(
+                            tuning,
+                            self.active,
+                            b,
+                            self.rate,
+                            can,
+                            p.center_mode,
+                        ) {
                             self.note = "Bookmark outside input passband".into();
                         }
                         return;
@@ -452,6 +493,64 @@ impl Radio {
             || p.settings.extra.rig_if != 0
             || self.session.is_none();
         let center = p.center_mode && can;
+        let on_axis = |pt: Pos2| pt.y >= axis && pt.y <= axis + 24.;
+        let over_axis = response.hover_pos().is_some_and(on_axis);
+        if response.drag_started() {
+            self.scope.pan_drag = ui.input(|i| i.pointer.press_origin()).is_some_and(on_axis)
+                || response.dragged_by(egui::PointerButton::Secondary);
+        }
+        if response.drag_stopped() {
+            self.scope.pan_drag = false;
+        }
+        if self.scope.pan_drag || (over_axis && !response.dragged()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            let shift = if self.scope.pan_drag {
+                -response.drag_delta().x * span / rect.width()
+            } else {
+                let typing = ui.ctx().wants_keyboard_input();
+                ui.input(|i| {
+                    let scroll = if i.modifiers.command {
+                        0.
+                    } else {
+                        -i.raw_scroll_delta.y / 40.
+                    };
+                    let key = if typing {
+                        0.
+                    } else {
+                        (i.key_pressed(egui::Key::ArrowRight) as i32
+                            - i.key_pressed(egui::Key::ArrowLeft) as i32)
+                            as f32
+                    };
+                    (scroll + key) * span / 20.
+                })
+            };
+            if shift != 0. {
+                self.scope.pan = Some((mid + shift).clamp(-range, range));
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        if response.clicked()
+            && let Some(pt) = response.interact_pointer_pos()
+            && (chart.contains(pt) || wf.contains(pt))
+        {
+            let hit = tuning
+                .vfos
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| {
+                    let (l, r) = v.limits();
+                    let distance = (pt.x - x(v.offset as f32)).abs();
+                    (distance <= 5. || (x(l)..=x(r)).contains(&pt.x)).then_some((i, distance))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((i, _)) = hit
+                && i != self.active
+            {
+                self.active = i;
+                return;
+            }
+        }
         let interval = match tuning.vfos[self.active].snap_hz {
             0 => p.step,
             n => n.min(1000000) as i32,
@@ -548,8 +647,7 @@ impl Radio {
                         .saturating_add_signed(snap.into());
                     tuning.vfos[self.active].offset = 0;
                 } else {
-                    tuning.vfos[self.active].offset =
-                        snap.clamp(-(self.rate as i32 / 2), self.rate as i32 / 2);
+                    select_frequency(tuning, self.active, hz, self.rate, can);
                 }
             }
 
@@ -582,4 +680,23 @@ fn preserves_narrow_peak_on_zoom() {
         let n = 1 << bits;
         assert!(history_height(n) * 4 * n <= HISTORY_BYTES);
     }
+}
+
+#[test]
+fn frequency_order_wraps_and_handles_equal_channels() {
+    let v = [500, -30, 500, 90].map(|offset| Vfo {
+        offset,
+        ..Default::default()
+    });
+    assert_eq!(adjacent(&v, 1, true), 3);
+    assert_eq!(adjacent(&v, 0, true), 2);
+    assert_eq!(adjacent(&v, 1, false), 2);
+    assert_eq!(adjacent(&v, 2, true), 1);
+    let mut colors = std::collections::BTreeMap::new();
+    assert_ne!(
+        band_color("amateur", &colors),
+        band_color("broadcast", &colors)
+    );
+    colors.insert("marine".into(), [1, 2, 3, 255]);
+    assert_eq!(band_color("marine", &colors), Color32::from_rgb(1, 2, 3));
 }

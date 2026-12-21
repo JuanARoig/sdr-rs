@@ -321,6 +321,15 @@ pub struct UdpSink {
     socket: UdpSocket,
 }
 impl UdpSink {
+    pub(crate) fn baseband(
+        &self,
+        iq: &[C],
+        sample: crate::stream::Sample,
+        packet: usize,
+    ) -> Result<()> {
+        self.send(iq.iter().map(|z| [z.re, z.im]), sample, false, packet)
+    }
+
     pub fn open(addr: &str) -> Result<Option<Self>> {
         if addr.is_empty() {
             return Ok(None);

@@ -210,8 +210,25 @@ impl Default for Vfo {
     }
 }
 impl Vfo {
+    // Integer dial limits, rounded inward. SSB includes the 150 Hz carrier guard.
+    pub fn dial_limits(&self, rate: u32) -> Option<(i64, i64)> {
+        let half = i64::from(rate / 2);
+        let bw = i64::from(self.bandwidth);
+        let (left, right) = match self.mode {
+            Mode::USB => (0, bw + 150),
+            Mode::LSB => (bw + 150, 0),
+            _ => {
+                let r = (bw + 1) / 2;
+                (r, r)
+            }
+        };
+        let lo = left - half;
+        let hi = half - right;
+        (lo <= hi).then_some((lo, hi))
+    }
     pub fn in_capture(&self, rate: u32) -> bool {
-        self.offset.unsigned_abs() <= rate / 2
+        self.dial_limits(rate)
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&i64::from(self.offset)))
     }
     pub fn set_mode(&mut self, mode: Mode) {
         if self.mode == mode {

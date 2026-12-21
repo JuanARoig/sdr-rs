@@ -394,7 +394,7 @@ impl SourceConfig {
             #[cfg(feature = "soapy")]
             Input::Soapy => soapy::open(self),
             #[cfg(feature = "audio")]
-            Input::Soundcard => crate::audio::input(rate),
+            Input::Soundcard => crate::audio::input_named(addr, rate),
             #[allow(unreachable_patterns)]
             _ => bail!("The {:?} input is unavailable in this build", self.kind),
         }

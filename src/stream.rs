@@ -252,13 +252,15 @@ impl Default for Route {
 impl Route {
     pub fn validate(&self, count: usize) -> Result<()> {
         anyhow::ensure!(
-            (1..=count).contains(&self.vfo),
+            (1..=count).contains(&self.vfo) || (self.vfo == 0 && self.iq),
             "Stream VFO {} unavailable",
             self.vfo
         );
         anyhow::ensure!(!self.iq || !self.output.mono, "I/Q needs both components");
         if self.iq {
-            crate::source::validate_rate(self.rate)?;
+            if self.vfo != 0 {
+                crate::source::validate_rate(self.rate)?;
+            }
         } else {
             anyhow::ensure!(
                 (8000..=192000).contains(&self.rate),
@@ -270,6 +272,7 @@ impl Route {
 }
 
 enum Conversion {
+    Baseband,
     Audio(crate::dsp::AudioRate),
     Iq {
         tap: crate::dsp::Tap,
@@ -278,6 +281,9 @@ enum Conversion {
 }
 impl Conversion {
     fn new(route: &Route, rate: u32, offset: i32) -> Result<Self> {
+        if route.vfo == 0 {
+            return Ok(Self::Baseband);
+        }
         if route.iq {
             Ok(Self::Iq {
                 tap: crate::dsp::Tap::new(rate, route.rate, offset)?,
@@ -298,7 +304,9 @@ pub(crate) struct ChannelOutput {
 impl ChannelOutput {
     pub fn open(route: &Route, rate: u32, channels: &[crate::dsp::Vfo]) -> Result<Self> {
         route.validate(channels.len())?;
-        let index = route.vfo - 1;
+        // The first channel iteration sends full-band samples once per block.
+        let index = route.vfo.saturating_sub(1);
+        anyhow::ensure!(index < channels.len(), "Stream needs a receiver");
         let conv = Conversion::new(route, rate, channels[index].offset)?;
         let (udp, tcp) = if route.udp {
             (crate::sink::UdpSink::open(&route.output.address)?, None)
@@ -326,6 +334,12 @@ impl ChannelOutput {
     pub fn send(&mut self, iq: &[C], audio: &[Frame], packet: usize) -> Result<bool> {
         let cfg = &self.route.output;
         Ok(match &mut self.conv {
+            Conversion::Baseband => {
+                if let Some(s) = &self.udp {
+                    s.baseband(iq, cfg.sample, packet)?;
+                }
+                !iq.is_empty() && self.tcp.as_mut().is_some_and(|s| s.iq(iq))
+            }
             Conversion::Audio(convert) => {
                 let frames = convert.convert(audio);
                 if let Some(s) = &self.udp {
@@ -393,7 +407,9 @@ impl Streams {
             && (route.udp || route.output.connect == old.route.output.connect)
         {
             // Reuse the socket for a format/rate change, including TCP listeners.
-            let index = route.vfo - 1;
+            // The first channel iteration sends full-band samples once per block.
+            let index = route.vfo.saturating_sub(1);
+            anyhow::ensure!(index < channels.len(), "Stream needs a receiver");
             let conv = Conversion::new(&route, rate, channels[index].offset)?;
             if let Some(tcp) = &mut old.tcp {
                 tcp.sample = route.output.sample;

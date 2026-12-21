@@ -88,10 +88,14 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                         x.streams.push(route);
                     }
                 }
-                "iq_exporter" if iq[name]["mode"] == "VFO" => {
+                "iq_exporter" if matches!(iq[name]["mode"].as_str(), Some("VFO" | "Baseband")) => {
                     let r = &iq[name];
                     let mut route = crate::stream::Route {
-                        vfo: p.settings.tuning.auxiliary(offset),
+                        vfo: if r["mode"] == "Baseband" {
+                            0
+                        } else {
+                            p.settings.tuning.auxiliary(offset)
+                        },
                         iq: true,
                         rate: num(&r["samplerate"], 48000.).clamp(8000., 50000000.) as u32,
                         udp: r["protocol"] == "UDP",
@@ -163,6 +167,38 @@ fn import_source(
     // Copy transport and sample details only. Addresses require explicit user entry.
     let src = &mut s.source;
     match c["source"].as_str().unwrap_or("") {
+        "Audio" => {
+            let root = sibling("audio_source_config.json")?;
+            let name = root["device"].as_str().unwrap_or_default();
+            src.kind = Input::Soundcard;
+            src.address = name.to_owned();
+            src.rate = num(&root["devices"][name]["sampleRate"], 48000.) as u32;
+            crate::source::validate_rate(src.rate)?;
+        }
+        "File" => {
+            src.kind = Input::Wav;
+            src.address.clear();
+        }
+        "SoapySDR" => {
+            src.kind = Input::Soapy;
+            src.address.clear();
+            let root = sibling("soapy_source_config.json")?;
+            let dev = &root["devices"][root["device"].as_str().unwrap_or("")];
+            src.rate = num(&dev["sampleRate"], 1024000.) as u32;
+            src.hardware.rx_antenna = dev["antenna"].as_str().unwrap_or_default().into();
+            src.hardware.rf_filter = dev["bandwidth"]
+                .as_f64()
+                .filter(|x| *x > 0.)
+                .map(|x| x as u32);
+            if !flag(&dev["agc"], false)
+                && let Some(g) = dev["gains"].as_object()
+            {
+                src.hardware.stages = g
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_f64()?)))
+                    .collect();
+            }
+        }
         "Network" => {
             let value = sibling("network_source_config.json")?;
             let v = &value[instance(c, "network_source", "Network Source")];
@@ -267,6 +303,30 @@ fn import_source(
                     .and_then(|i| u16::try_from(i).ok());
             }
             match key {
+                "hermes" => src.gain = dev["gain"].as_f64().map(|v| v.clamp(0., 60.) as f32),
+                "perseus" => {
+                    h.amp = flag(&dev["preamp"], false);
+                    h.preselector = flag(&dev["preselector"], false);
+                    h.dither = flag(&dev["dithering"], false);
+                    h.lna = val("attenuation", 30).filter(|a| a % 10 == 0);
+                }
+                "plutosdr" => {
+                    use crate::source::GainMode;
+                    h.gain_mode = match dev["gainMode"].as_str() {
+                        Some("manual") => Some(GainMode::Manual),
+                        Some("fast_attack") => Some(GainMode::Fast),
+                        Some("slow_attack") => Some(GainMode::Slow),
+                        Some("hybrid") => Some(GainMode::Hybrid),
+                        _ => None,
+                    };
+                    if h.gain_mode == Some(GainMode::Manual) {
+                        src.gain = dev["gain"].as_f64().map(|g| g.clamp(-3., 73.) as f32);
+                    }
+                    h.rf_filter = dev["bandwidth"]
+                        .as_f64()
+                        .filter(|x| (200000.0..=56000000.0).contains(x))
+                        .map(|x| x as u32);
+                }
                 "hackrf" => {
                     h.lna = val("lnaGain", 40).filter(|g| g % 8 == 0);
                     h.vga = val("vgaGain", 62).filter(|g| g % 2 == 0);
@@ -302,6 +362,18 @@ fn import_source(
                     };
                 }
                 "sdrplay" => {
+                    // SDR++ identifies RSPs by "model (serial)" in both keys.
+                    if let Some(name) = root["device"].as_str()
+                        && root["devices"].get(name).is_some_and(Value::is_object)
+                        && let Some((_, serial)) =
+                            name.strip_suffix(')').and_then(|s| s.rsplit_once(" ("))
+                        && (1..64).contains(&serial.len())
+                        && serial
+                            .bytes()
+                            .all(|b| b.is_ascii_graphic() && !matches!(b, b'(' | b')'))
+                    {
+                        h.serial = serial.into();
+                    }
                     h.lna = val("lnaGain", 27);
                     h.vga = val("ifGain", 59).filter(|v| *v >= 20);
                     h.if_agc = flag(&dev["agc"], false);
@@ -444,6 +516,8 @@ fn native_key(name: &str) -> Option<&'static str> {
         "USRP" => "usrp",
         "RFNM" => "rfnm",
         "Perseus" => "perseus",
+        "Spectran HTTP" => "spectran",
+        "Dragon Labs" => "dlcr",
         "Spectran" => "spectran-rtsa",
         "SDDC" => "sddc",
         "Harogic" => "harogic",
@@ -550,6 +624,16 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
         .iter()
         .position(|b| c["colorMap"] == b.name)
         .unwrap_or(p.palette);
+    if let Some(map) = c["bandColors"].as_object() {
+        for (name, value) in map.iter().take(512) {
+            if let Some(hex) = value.as_str()
+                && let Ok(color) = egui::Color32::from_hex(hex)
+            {
+                p.band_colors
+                    .insert(name.clone(), color.to_srgba_unmultiplied());
+            }
+        }
+    }
     p.band_pos = if flag(&c["bandPlanEnabled"], true) {
         num(&c["bandPlanPos"], 0.).clamp(0., 1.) as u8
     } else {
@@ -636,12 +720,15 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
         let mode = *bookmarks::MODES
             .get(r["selectedDemodId"].as_u64().unwrap_or(1) as usize)
             .context("Unsupported SDR++ mode")?;
-        let parse_mode = |mode: Mode| {
-            let m = if mode == Mode::NFM && r["FM"].is_object() {
+        let mode_config = |mode: Mode| {
+            if mode == Mode::NFM && r["FM"].is_object() {
                 &r["FM"]
             } else {
                 &r[format!("{mode:?}")]
-            };
+            }
+        };
+        let parse_mode = |mode: Mode| {
+            let m = mode_config(mode);
             let mut v = Vfo {
                 mode,
                 ..Default::default()
@@ -694,14 +781,35 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
             if flag(&m["noiseBlankerEnabled"], false) {
                 v.blanker_db = num(&m["noiseBlankerLevel"], 15.).abs().clamp(1., 60.) as u8;
             }
+            v.pitch = num(&m["tone"], v.pitch as f64).clamp(200., 1800.) as u32;
+            v.carrier_agc = flag(&m["carrierAgc"], false);
+            // Upstream stores inverse time in Hz, our envelopes use milliseconds.
+            if let Some(k) = m["agcAttack"].as_f64().filter(|&k| k > 0.) {
+                v.attack_ms = (1000. / k).clamp(0.1, 500.) as f32;
+            }
+            if let Some(k) = m["agcDecay"].as_f64().filter(|&k| k > 0.) {
+                v.decay_ms = (1000. / k).clamp(1., 5000.) as f32;
+            }
+            use crate::filters::NrPreset;
+            v.nr_preset = match (mode, m["fmifnrPreset"].as_str()) {
+                (Mode::WFM, _) => NrPreset::Broadcast,
+                (_, Some("Narrow Band")) => NrPreset::Narrow,
+                (_, Some("NOAA APT")) => NrPreset::NoaaApt,
+                (_, Some("Voice")) => NrPreset::Voice,
+                _ => NrPreset::Custom,
+            };
             if flag(&m["FMIFNREnabled"], false) {
-                v.fm_nr = 100;
+                v.fm_nr = if v.nr_preset == NrPreset::Custom {
+                    100
+                } else {
+                    v.nr_preset.strength()
+                };
             }
             v
         };
         let mut v = parse_mode(mode);
         for other in Mode::ALL {
-            if other != mode && r[format!("{other:?}")].is_object() {
+            if other != mode && mode_config(other).is_object() {
                 v.modes.insert(
                     format!("{other:?}"),
                     crate::dsp::ModeSettings::capture(&parse_mode(other)),
@@ -712,20 +820,33 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     }
     let r = &rec[recorder];
     p.record_utc = r["timezone"] == "utc";
-    if let Some(vol) = r["audioVolume"].as_f64().filter(|v| *v > 0.) {
-        s.recording.gain_db = (20. * vol.log10()).clamp(-20., 20.) as f32;
-    }
-    s.recording.mono = !flag(&r["stereo"], true);
-    s.recording.skip_silence = flag(&r["ignoreSilence"], false);
-    s.recording.vfo = names.iter().position(|name| r["audioStream"] == **name);
-    for name in recorders.into_iter().skip(1) {
-        let r = &rec[name];
-        let options = crate::sink::RecordOptions {
-            vfo: names.iter().position(|n| r["audioStream"] == **n),
+    let options_for = |r: &Value| {
+        use crate::sink::Encoding;
+        let mut opt = crate::sink::RecordOptions {
+            vfo: names.iter().position(|name| r["audioStream"] == **name),
             mono: !flag(&r["stereo"], true),
             skip_silence: flag(&r["ignoreSilence"], false),
             ..Default::default()
         };
+        if let Some(vol) = r["audioVolume"].as_f64().filter(|x| *x > 0.) {
+            opt.gain_db = (20. * vol.log10()).clamp(-60., 24.) as f32;
+        }
+        let encoding = match r["sampleType"].as_u64() {
+            Some(0) => Some(Encoding::Pcm8),
+            Some(1) => Some(Encoding::Pcm16),
+            Some(2) => Some(Encoding::Pcm32),
+            Some(3) => Some(Encoding::Float32),
+            _ => None,
+        };
+        if let Some(fmt) = encoding {
+            opt.audio = fmt;
+            opt.iq = fmt;
+        }
+        opt
+    };
+    s.recording = options_for(r);
+    for name in recorders.into_iter().skip(1) {
+        let options = options_for(&rec[name]);
         s.extra.recorders.push(crate::options::RecorderProfile {
             options,
             ..Default::default()
@@ -904,6 +1025,23 @@ fn upstream_fm_and_tcp_settings() -> Result<()> {
 }
 
 #[test]
+fn selected_sdrplay_serial_and_tuner() -> Result<()> {
+    use serde_json::json;
+    let mut s = Settings::default();
+    import_source(&json!({"source":"SDRplay"}), &mut s, |file| {
+        assert_eq!(file, "sdrplay_config.json");
+        Ok(json!({"device":"RSPduo (ABC123)", "devices":{
+            "RSP1 (A)": {"antenna":0},
+            "RSPduo (ABC123)": {"antenna":2, "ifGain":35}
+        }}))
+    })?;
+    assert_eq!(s.source.hardware.serial, "ABC123");
+    assert_eq!(s.source.hardware.channel, 1);
+    assert_eq!(s.source.hardware.vga, Some(35));
+    Ok(())
+}
+
+#[test]
 fn selected_receiver_channel_settings() -> Result<()> {
     use serde_json::json;
     let import = |name: &str, device: Value| -> Result<_> {
@@ -957,5 +1095,35 @@ fn selected_receiver_channel_settings() -> Result<()> {
         import("SDRplay", json!({"bwMode":3}))?.hardware.rf_filter,
         Some(1536000)
     );
+    Ok(())
+}
+
+#[test]
+fn restores_inactive_fm_and_recorders() -> Result<()> {
+    use serde_json::json;
+    let mut p = convert(
+        &json!({"frequency":100000000,"moduleInstances":{"Radio":{"module":"radio"},"First":{"module":"recorder"},"Other":{"module":"recorder"}}}),
+        &json!({"Radio":{"selectedDemodId":1,"FM":{"bandwidth":13500,"snapInterval":6250,"FMIFNREnabled":true,"fmifnrPreset":"Narrow Band"},"CW":{"tone":950},"AM":{"agcAttack":50,"agcDecay":5,"carrierAgc":true}}}),
+        &Value::Null,
+        &json!({"First":{"sampleType":3},"Other":{"sampleType":2,"audioVolume":0.5}}),
+    )?;
+    let s = &mut p.settings;
+    let v = &mut s.tuning.vfos[0];
+    v.set_mode(Mode::NFM);
+    assert_eq!((v.bandwidth, v.snap_hz, v.fm_nr), (13500, 6250, 90));
+    v.set_mode(Mode::CW);
+    assert_eq!(v.pitch, 950);
+    v.set_mode(Mode::AM);
+    assert_eq!((v.attack_ms, v.decay_ms, v.carrier_agc), (20., 200., true));
+    assert_eq!(s.recording.audio, crate::sink::Encoding::Float32);
+    assert_eq!(
+        s.extra.recorders[0].options.iq,
+        crate::sink::Encoding::Pcm32
+    );
+    import_source(&json!({"source":"Audio"}), s, |_| {
+        Ok(json!({"device":"Line","devices":{"Line":{"sampleRate":96000}}}))
+    })?;
+    assert_eq!(s.source.kind, Input::Soundcard);
+    assert_eq!((s.source.address.as_str(), s.source.rate), ("Line", 96000));
     Ok(())
 }

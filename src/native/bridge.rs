@@ -7,6 +7,46 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 const CAP: usize = 262144;
+pub(super) const MAX_RETURNS: usize = 17;
+// One socket per return keeps busy I/Q traffic out of the audio queues.
+// Unnumbered audio destinations refer to successive VFOs, starting at 1.
+pub(super) fn routes(mode: &str, channels: usize) -> Result<Vec<(usize, String)>> {
+    if mode.trim().is_empty() {
+        return Ok(vec![(0, String::new())]);
+    }
+    let mut slots = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    let mut n = 0;
+    let mut routes = vec![];
+    for s in mode.split(',').map(str::trim) {
+        ensure!(routes.len() < MAX_RETURNS, "Too many return streams");
+        if s == "iq" {
+            ensure!(slots.insert(0), "Duplicate I/Q return");
+            routes.push((0, s.to_owned()));
+            continue;
+        }
+        let (key, name) = s
+            .split_once('=')
+            .context("Use iq, audio=Voice or audio2=Name")?;
+        let index = key.strip_prefix("audio").context("Invalid return type")?;
+        let id = if index.is_empty() {
+            n += 1;
+            n
+        } else {
+            index.parse::<usize>()?
+        };
+        ensure!(
+            (1..=channels).contains(&id) && slots.insert(id),
+            "Missing or duplicate audio VFO {id}"
+        );
+        ensure!(
+            !name.trim().is_empty() && names.insert(name),
+            "Empty or duplicate audio stream"
+        );
+        routes.push((id, format!("audio={name}")));
+    }
+    Ok(routes)
+}
 pub(crate) struct Bridge {
     listener: TcpListener,
     peer: Option<TcpStream>,
@@ -21,7 +61,7 @@ pub(crate) struct Bridge {
     primed: bool,
 }
 impl Bridge {
-    pub fn listen(mode: &str, child: &mut std::process::Command) -> Result<Self> {
+    pub fn listen(slot: usize, mode: &str, child: &mut std::process::Command) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let audio = mode
@@ -31,12 +71,17 @@ impl Bridge {
             mode.is_empty() || mode == "iq" || audio,
             "Use iq or audio=STREAM"
         );
+        let suffix = if slot == 0 {
+            String::new()
+        } else {
+            format!("_{slot}")
+        };
         child
             .env(
-                "SDR_RS_BRIDGE_PORT",
+                format!("SDR_RS_BRIDGE_PORT{suffix}"),
                 listener.local_addr()?.port().to_string(),
             )
-            .env("SDR_RS_BRIDGE_RETURN", mode);
+            .env(format!("SDR_RS_BRIDGE_RETURN{suffix}"), mode);
         Ok(Self {
             listener,
             peer: None,
@@ -151,7 +196,7 @@ impl Bridge {
 }
 #[test]
 fn bridge_rejects_stale_and_partial_frames() -> Result<()> {
-    let mut b = Bridge::listen("audio=Voice", &mut std::process::Command::new("unused"))?;
+    let mut b = Bridge::listen(0, "audio=Voice", &mut std::process::Command::new("unused"))?;
     b.generation = 3;
     let frame = |tag: u32| {
         [
@@ -172,5 +217,68 @@ fn bridge_rejects_stale_and_partial_frames() -> Result<()> {
     b.incoming
         .extend([3u32, u32::MAX].map(u32::to_le_bytes).concat());
     assert!(b.parse().is_err());
+    Ok(())
+}
+
+#[test]
+fn simultaneous_returns_are_independent() -> Result<()> {
+    let map = routes("iq,audio=Voice,audio=Weather", 2)?;
+    assert_eq!(
+        map,
+        [
+            (0, "iq".into()),
+            (1, "audio=Voice".into()),
+            (2, "audio=Weather".into())
+        ]
+    );
+    for bad in [
+        "iq,iq",
+        "audio=Voice,audio=Voice",
+        "audio2=A,audio2=B",
+        "audio3=B",
+        "audio0=T",
+        "audio=",
+    ] {
+        assert!(routes(bad, 2).is_err());
+    }
+    let mut child = std::process::Command::new("unused");
+    let mut links = vec![];
+    for (slot, (_, name)) in map.iter().enumerate() {
+        let mut b = Bridge::listen(slot, name, &mut child)?;
+        let mut peer = TcpStream::connect(b.listener.local_addr()?)?;
+        let wait = Some(std::time::Duration::from_secs(2));
+        peer.set_read_timeout(wait)?;
+        peer.set_write_timeout(wait)?;
+        // A completed connect need not be visible to nonblocking accept yet.
+        for _ in 0..200 {
+            b.tick(99900000, slot as i32 * 24000)?;
+            if b.peer.is_some() && b.sent == 16 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut cmd = [0; 16];
+        peer.read_exact(&mut cmd)?;
+        assert_eq!(&cmd[8..12], &(slot as i32 * 24000).to_le_bytes());
+        let mut bytes = [1u32, 2400].map(u32::to_le_bytes).concat();
+        bytes.extend((slot as f32).to_le_bytes().repeat(4800));
+        peer.write_all(&bytes)?;
+        links.push((b, peer));
+    }
+    for (slot, (b, _)) in links.iter_mut().enumerate().skip(1) {
+        for _ in 0..100 {
+            b.tick(99900000, slot as i32 * 24000)?;
+            if b.primed || b.samples.len() >= 2400 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let mut out = [[0.; 2]; 16];
+        b.audio(&mut out);
+        assert_eq!(out, [[slot as f32; 2]; 16]);
+    }
+    links[1].0.tick(99900000, 0)?;
+    assert!(links[1].0.samples.is_empty());
+    assert!(!links[2].0.samples.is_empty());
     Ok(())
 }

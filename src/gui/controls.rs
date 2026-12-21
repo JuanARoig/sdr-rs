@@ -108,6 +108,7 @@ impl Radio {
                 });
             }
             if t.vfos.len() > 1
+                && !(live && s.extra.sdrpp_return.contains("audio"))
                 && self.recording == Paths::default()
                 && !s
                     .extra
@@ -208,7 +209,7 @@ impl Radio {
                                     hz % 1000
                                 )
                             })
-                            .custom_parser(|v| v.replace([' ', ','], "").parse().ok())
+                            .custom_parser(|v| parse_dial(v).map(|n| n as f64))
                             .range(0..=100000000000u64)
                             .suffix(" Hz"),
                     )
@@ -385,7 +386,7 @@ impl Radio {
                 let s = &mut self.prefs.settings;
                 let x = &mut s.extra;
                 ui.separator();
-                if ui.button("Add channel stream").clicked() {
+                if ui.button("Add network stream").clicked() {
                     let new_route = crate::stream::Route {
                         paused: live,
                         vfo: self.active + 1,
@@ -405,20 +406,33 @@ impl Radio {
                 for (i, r) in routes.iter_mut().enumerate() {
                     ui.push_id(("stream", i), |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.add(
-                                DragValue::new(&mut r.vfo)
-                                    .range(1..=s.tuning.vfos.len())
-                                    .prefix("VFO "),
-                            );
-                            ui.selectable_value(&mut r.iq, false, "Audio");
-                            if ui.selectable_value(&mut r.iq, true, "I/Q").clicked() {
+                            if r.vfo != 0 {
+                                ui.add(
+                                    DragValue::new(&mut r.vfo)
+                                        .range(1..=s.tuning.vfos.len())
+                                        .prefix("VFO "),
+                                );
+                            }
+                            if ui.selectable_label(!r.iq, "Audio").clicked() {
+                                r.iq = false;
+                                r.vfo = r.vfo.max(1);
+                                r.rate = r.rate.clamp(8000, 192000);
+                            }
+                            if ui.selectable_label(r.iq && r.vfo != 0, "VFO I/Q").clicked() {
+                                r.iq = true;
                                 r.output.mono = false;
+                                r.vfo = r.vfo.max(1);
+                            }
+                            if ui.selectable_label(r.vfo == 0, "Full-band I/Q").clicked() {
+                                r.iq = true;
+                                r.output.mono = false;
+                                r.vfo = 0;
                             }
                             if !live && ui.button("Remove").clicked() {
                                 remove = Some(i);
                             }
                         });
-                        if r.iq && !live {
+                        if r.iq && r.vfo != 0 && !live {
                             Self::auxiliary(ui, &mut s.tuning, &mut self.prefs.colors, &mut r.vfo);
                         }
                         field(ui, "Host:port (empty disables)", &mut r.output.address);
@@ -431,11 +445,15 @@ impl Radio {
                             if !r.iq {
                                 ui.checkbox(&mut r.output.mono, "Mono");
                             }
-                            ui.add(
-                                DragValue::new(&mut r.rate)
-                                    .range(8000..=if r.iq { 50000000 } else { 192000 })
-                                    .suffix(" Hz"),
-                            );
+                            if r.vfo == 0 {
+                                ui.label(format!("{} S/s", self.rate));
+                            } else {
+                                ui.add(
+                                    DragValue::new(&mut r.rate)
+                                        .range(8000..=if r.iq { 50000000 } else { 192000 })
+                                        .suffix(" Hz"),
+                                );
+                            }
                             for kind in [Sample::I8, Sample::I16, Sample::I32, Sample::F32] {
                                 ui.selectable_value(
                                     &mut r.output.sample,
@@ -775,7 +793,64 @@ impl Radio {
                 Input::Soapy => self.soapy.show(ui, src),
                 #[cfg(not(feature = "soapy"))]
                 Input::Soapy => field(ui, "Device arguments", &mut src.address),
-                Input::Soundcard => {}
+                Input::Soundcard => {
+                    #[cfg(all(feature = "audio", not(target_os = "android")))]
+                    {
+                        if self.inputs.is_none() || ui.button("Refresh stereo inputs").clicked() {
+                            match crate::audio::input_names() {
+                                Ok(names) => {
+                                    self.inputs = Some((names, String::from("\0"), vec![]))
+                                }
+                                Err(e) => {
+                                    self.note = e.to_string();
+                                    self.inputs = Some(Default::default());
+                                }
+                            }
+                        }
+                        if let Some((names, key, rates)) = &mut self.inputs {
+                            ComboBox::from_label("Input")
+                                .selected_text(if src.address.is_empty() {
+                                    "System default"
+                                } else {
+                                    src.address.as_str()
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut src.address,
+                                        String::new(),
+                                        "System default",
+                                    );
+                                    for name in names {
+                                        ui.selectable_value(
+                                            &mut src.address,
+                                            name.clone(),
+                                            name.as_str(),
+                                        );
+                                    }
+                                });
+                            if *key != src.address {
+                                *key = src.address.clone();
+                                *rates = crate::audio::input_rates(key).unwrap_or_else(|e| {
+                                    self.note = e.to_string();
+                                    vec![]
+                                });
+                            }
+                            if !rates.is_empty() {
+                                ComboBox::from_label("Stereo rate")
+                                    .selected_text(format!("{} Hz", src.rate))
+                                    .show_ui(ui, |ui| {
+                                        for &rate in rates.iter() {
+                                            ui.selectable_value(
+                                                &mut src.rate,
+                                                rate,
+                                                format!("{rate} Hz"),
+                                            );
+                                        }
+                                    });
+                            }
+                        }
+                    }
+                }
                 _ => field(
                     ui,
                     if src.kind == Input::Udp {
@@ -1329,10 +1404,6 @@ impl Radio {
                     let Some(job) = s.extra.recorders.get_mut(i - 1) else {
                         return;
                     };
-                    if !m.recording {
-                        field(ui, "New audio WAV", &mut job.audio);
-                        field(ui, "New I/Q WAV", &mut job.iq);
-                    }
                     if ui
                         .button(if m.recording {
                             format!("Stop {name}")
@@ -1349,9 +1420,12 @@ impl Radio {
             }
         }
 
-        ui.add_enabled_ui(self.session.is_none() && !self.waiting_usb(), |ui| {
+        ui.add_enabled_ui(!self.stopping && !self.waiting_usb(), |ui| {
             let s = &mut self.prefs.settings;
             if s.extra.recorders.len() < 16 && ui.button("Add recorder").clicked() {
+                if let Some(session) = &self.session {
+                    let _ = session.commands.send(Control::AddRecorder);
+                }
                 s.extra.recorders.push(crate::options::RecorderProfile {
                     options: s.recording,
                     ..Default::default()
@@ -1360,17 +1434,28 @@ impl Radio {
             let mut remove = None;
             for (i, job) in s.extra.recorders.iter_mut().enumerate() {
                 ui.collapsing(format!("Recorder {}", i + 1), |ui| {
-                    if s.extra.rig_recorder==i+1 && !s.rigctl.is_empty() && !s.extra.rig_record_dir.is_empty(){
+                    if s.extra.rig_recorder == i + 1
+                        && !s.rigctl.is_empty()
+                        && !s.extra.rig_record_dir.is_empty()
+                    {
                         ui.label("Rigctl controls this recorder. File names are generated in the remote folder.");
-                        for (label,path) in [("Audio",&mut job.audio),("I/Q",&mut job.iq)]{
-                            let mut enabled=!path.is_empty();
-                            if ui.checkbox(&mut enabled,label).changed(){*path=if enabled{format!("recorder-{}-{label}.wav",i+1).replace('/',"")}else{String::new()};}
+                        for (label, path) in [("Audio", &mut job.audio), ("I/Q", &mut job.iq)] {
+                            let mut enabled = !path.is_empty();
+                            if ui.checkbox(&mut enabled, label).changed() {
+                                *path = if enabled {
+                                    format!("recorder-{}-{label}.wav", i + 1).replace('/', "")
+                                } else {
+                                    String::new()
+                                };
+                            }
                         }
-                        if job.audio.is_empty() && job.iq.is_empty(){ui.small("Defaults to audio");}
-                    }else{
-                    ui.checkbox(&mut job.enabled, "Record on Start");
-                    field(ui, "New audio WAV", &mut job.audio);
-                    field(ui, "New I/Q WAV", &mut job.iq);
+                        if job.audio.is_empty() && job.iq.is_empty() {
+                            ui.small("Defaults to audio");
+                        }
+                    } else {
+                        ui.checkbox(&mut job.enabled, "Record on Start");
+                        field(ui, "New audio WAV", &mut job.audio);
+                        field(ui, "New I/Q WAV", &mut job.iq);
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut job.options.vfo, None, "Mix");
@@ -1395,15 +1480,24 @@ impl Radio {
                     }
                     ui.checkbox(&mut job.options.mono, "Mono");
                     ui.add(Slider::new(&mut job.options.gain_db, -60.0..=24.).text("Gain (dB)"));
-                    if ui.button("Remove recorder").clicked() {
+                    let removable = self.session.is_none() || i >= s.extra.rig_recorder;
+                    if ui.add_enabled(removable, Button::new("Remove recorder")).clicked() {
                         remove = Some(i);
                     }
                 });
             }
             if let Some(i) = remove {
+                if let Some(session) = &self.session {
+                    let _ = session.commands.send(Control::RemoveRecorder(i + 1));
+                    self.meters.clear();
+                }
                 s.extra.recorders.remove(i);
-                let target=&mut s.extra.rig_recorder;
-                if *target==i+1{*target=0;} else if *target>i+1{*target-=1;}
+                let target = &mut s.extra.rig_recorder;
+                if *target == i + 1 {
+                    *target = 0;
+                } else if *target > i + 1 {
+                    *target -= 1;
+                }
             }
         });
         ui.add_enabled_ui(self.recording == Paths::default(), |ui| {
@@ -1710,14 +1804,29 @@ impl Radio {
 }
 impl Radio {
     fn decoder_controls(&mut self, ui: &mut Ui) {
-        ui.add_enabled_ui(self.session.is_none() && !self.waiting_usb(), |ui| {
+        ui.add_enabled_ui(!self.stopping && !self.waiting_usb(), |ui| {
             let t = &mut self.prefs.settings.tuning;
             let colors = &mut self.prefs.colors;
             let x = &mut self.prefs.settings.extra;
             Self::decoder_settings(ui, x, t, colors);
+            if let Some(session) = &self.session
+                && ui.button("Apply main decoder").clicked()
+            {
+                let _ = session.commands.send(Control::SetDecoder(
+                    0,
+                    Box::new(crate::options::DecoderProfile::capture(x)),
+                ));
+                self.decoded.remove(&0);
+                self.preview.remove(&0);
+            }
             if x.decoders.len() < 16 && ui.button("Add decoder").clicked() {
                 let mut job = crate::options::DecoderProfile::capture(x);
                 job.decoder_out.clear();
+                job.falcon_log.clear();
+                job.falcon_live = false;
+                if self.session.is_some() {
+                    job.enabled = false;
+                }
                 x.decoders.push(job);
             }
             let mut remove = None;
@@ -1736,6 +1845,21 @@ impl Radio {
                         let enabled = job.enabled;
                         *job = crate::options::DecoderProfile::capture(&opt);
                         job.enabled = enabled;
+                        if let Some(session) = &self.session
+                            && ui
+                                .button(if job.enabled {
+                                    "Start or apply decoder"
+                                } else {
+                                    "Stop decoder"
+                                })
+                                .clicked()
+                        {
+                            let _ = session
+                                .commands
+                                .send(Control::SetDecoder(i + 1, Box::new(job.clone())));
+                            self.decoded.remove(&(i + 1));
+                            self.preview.remove(&(i + 1));
+                        }
                         if ui.button("Remove decoder").clicked() {
                             remove = Some(i);
                         }
@@ -1743,6 +1867,12 @@ impl Radio {
                 );
             }
             if let Some(i) = remove {
+                if let Some(session) = &self.session {
+                    let _ = session.commands.send(Control::RemoveDecoder(i + 1));
+                    self.monitors.clear();
+                    self.decoded.retain(|id, _| *id <= i);
+                    self.preview.retain(|id, _| *id <= i);
+                }
                 x.decoders.remove(i);
             }
         });
@@ -1751,6 +1881,9 @@ impl Radio {
             let x = &mut self.prefs.settings.extra;
             for live in &self.monitors {
                 let i = live.id;
+                if i > x.decoders.len() {
+                    continue;
+                }
                 ui.push_id(("decoder-live", i), |ui| {
                     ui.label(format!("Decoder {i}"));
                     let send = |cmd| {
@@ -1828,6 +1961,8 @@ impl Radio {
             ] {
                 if ui.selectable_value(&mut x.decoder, id, label).changed() {
                     x.decoder_out.clear();
+                    x.falcon_log.clear();
+                    x.falcon_live = false;
                 }
             }
         });
@@ -1858,6 +1993,9 @@ impl Radio {
             }
             Kind::Falcon9 => {
                 ui.small("6 MS/s. Save the MPEG transport stream as .ts.");
+                #[cfg(not(target_os = "android"))]
+                ui.checkbox(&mut x.falcon_live, "Play live video with ffplay");
+                field(ui, "New GPS log (optional)", &mut x.falcon_log);
             }
             Kind::Atv => {
                 ui.checkbox(&mut x.ntsc, "NTSC timing (default PAL)");
@@ -1981,7 +2119,7 @@ impl Radio {
             });
             field(
                 ui,
-                "SDR++ return (blank, iq or audio=stream)",
+                "SDR++ returns (iq, audio=Voice, audio2=Weather)",
                 &mut self.prefs.settings.extra.sdrpp_return,
             );
             if self.session.is_some() {
@@ -2109,9 +2247,30 @@ impl Radio {
     }
 }
 
+fn parse_dial(s: &str) -> Option<u64> {
+    let lower = s.trim().to_ascii_lowercase().replace([' ', ',', '_'], "");
+    let (num, factor) = [("ghz", 1e9), ("mhz", 1e6), ("khz", 1e3), ("hz", 1.)]
+        .into_iter()
+        .find_map(|(suffix, f)| lower.strip_suffix(suffix).map(|n| (n, f)))
+        .unwrap_or((&lower, 1.));
+    let value = num.parse::<f64>().ok()? * factor;
+    (0.0..=100_000_000_000.0)
+        .contains(&value)
+        .then(|| value.round() as u64)
+}
+fn type_digit(hz: u64, n: u32, digit: u8) -> u64 {
+    let unit = 10u64.pow(n);
+    (hz - hz / unit % 10 * unit)
+        .saturating_add(u64::from(digit) * unit)
+        .min(100_000_000_000)
+}
 fn digit_control(ui: &mut Ui, hz: &mut u64) -> bool {
     let old = *hz;
-    ui.horizontal(|ui| {
+    let id = ui.make_persistent_id("dial_cursor");
+    let mut cursor = ui.data(|d| d.get_temp::<u32>(id)).unwrap_or(5);
+    let focus = ui.memory(|m| m.has_focus(id));
+    let mut hovered = None;
+    let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 1.;
         for n in (0..12).rev() {
             if n % 3 == 2 && n < 11 {
@@ -2122,10 +2281,21 @@ fn digit_control(ui: &mut Ui, hz: &mut u64) -> bool {
             let hit = ui
                 .add_sized(
                     [14., 28.],
-                    Button::new(RichText::new(digit.to_string()).monospace()).frame(false),
+                    Button::new(RichText::new(digit.to_string()).monospace())
+                        .selected(focus && cursor == n)
+                        .frame(true),
                 )
                 .on_hover_text("Click above or below the middle, or scroll to tune");
-            if hit.hovered() || hit.clicked() {
+            if hit.hovered() {
+                hovered = Some(n);
+            }
+            if hit.clicked() || hit.secondary_clicked() {
+                cursor = n;
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            if hit.secondary_clicked() {
+                *hz = old / (unit * 10) * (unit * 10);
+            } else if hit.hovered() || hit.clicked() {
                 let wheel = ui.input(|i| i.raw_scroll_delta.y);
                 let up = if hit.clicked() {
                     hit.interact_pointer_pos()
@@ -2144,7 +2314,63 @@ fn digit_control(ui: &mut Ui, hz: &mut u64) -> bool {
         }
         ui.label("Hz");
     });
+    ui.interact(
+        row.response.rect,
+        id,
+        egui::Sense::focusable_noninteractive(),
+    );
+    if focus || hovered.is_some() && !ui.ctx().wants_keyboard_input() {
+        if !focus && let Some(n) = hovered {
+            cursor = n;
+        }
+        for event in ui.input(|i| i.events.clone()) {
+            match event {
+                egui::Event::Copy => ui.ctx().copy_text(format!("{} Hz", *hz)),
+                egui::Event::Paste(s) => {
+                    if let Some(n) = parse_dial(&s) {
+                        *hz = n;
+                    }
+                }
+                egui::Event::Text(text) => {
+                    for d in text.bytes().filter(u8::is_ascii_digit) {
+                        *hz = type_digit(*hz, cursor, d - b'0');
+                        cursor = cursor.saturating_sub(1);
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                }
+                egui::Event::Key {
+                    key, pressed: true, ..
+                } => {
+                    use egui::Key::*;
+                    let unit = 10u64.pow(cursor);
+                    match key {
+                        ArrowLeft | Backspace => cursor = (cursor + 1).min(11),
+                        ArrowRight => cursor = cursor.saturating_sub(1),
+                        ArrowUp => *hz = hz.saturating_add(unit).min(100_000_000_000),
+                        ArrowDown => *hz = hz.saturating_sub(unit),
+                        Delete => *hz = *hz / (unit * 10) * (unit * 10),
+                        Enter | Escape => ui.memory_mut(|m| m.surrender_focus(id)),
+                        _ => continue,
+                    }
+                    if !matches!(key, Enter | Escape) {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, cursor));
     *hz != old
+}
+#[test]
+fn keyboard_tuning() {
+    assert_eq!(parse_dial("99.9 MHz"), Some(99900000));
+    assert_eq!(parse_dial("99,900,000 Hz"), Some(99900000));
+    assert_eq!(parse_dial("99 900 kHz"), Some(99900000));
+    assert_eq!(parse_dial("-1"), None);
+    assert_eq!(parse_dial("NaN"), None);
+    assert_eq!(type_digit(99900000, 5, 1), 99100000);
 }
 
 fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
@@ -2334,6 +2560,39 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
 mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, RawInput};
+
+    #[test]
+    fn dial_keeps_keyboard_focus_between_frames() {
+        let ctx = egui::Context::default();
+        let mut hz = 0;
+        let mut frame = |init, events| {
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let id = ui.make_persistent_id("dial_cursor");
+                        if init {
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
+                        digit_control(ui, &mut hz);
+                    });
+                },
+            );
+            hz
+        };
+        frame(true, vec![]);
+        frame(false, vec![]);
+        assert_eq!(
+            frame(false, vec![Event::Paste("99.9 MHz".into())]),
+            99_900_000
+        );
+        assert_eq!(frame(false, vec![Event::Text("12".into())]), 99_120_000);
+        frame(false, vec![]);
+        assert_eq!(frame(false, vec![Event::Text("3".into())]), 99_123_000);
+    }
 
     #[test]
     fn editing_sample_rate_preserves_the_pixel_station() {

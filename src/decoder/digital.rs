@@ -27,6 +27,12 @@ impl Digital {
             Self::Symbols(Box::new(Symbols::new(kind, rate, baud))),
         )
     }
+    pub fn falcon_packets(&mut self) -> Option<&mut packets::Packets> {
+        match self {
+            Self::Symbols(s) if s.kind == Kind::Falcon9 => Some(&mut s.packets),
+            _ => None,
+        }
+    }
     pub fn push(&mut self, iq: &[C], file: &mut Option<File>) -> io::Result<Option<Update>> {
         match self {
             Self::Vor(v) => v.push(iq, file),

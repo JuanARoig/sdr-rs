@@ -61,7 +61,7 @@ For a source module, choose a named `-module` driver or set `SDR_RS_SOURCE_MODUL
 
 ### Tuning and sample return
 
-The [bridge](../drivers/bridge.cpp) sends center frequency changes to SDR++ and can return one stream to sdr-rs. Use headers that match your SDR++ runtime. On macOS, set `SDRPP_SRC` to the SDR++ checkout and `VOLK_INCLUDE` and `FFTW_INCLUDE` to the include directories for VOLK and FFTW.
+The [bridge](../drivers/bridge.cpp) sends tuning changes to SDR++ and returns I/Q and audio to sdr-rs. Rebuild the bridge for v0.11.0 using headers that match your SDR++ runtime. On macOS, set `SDRPP_SRC` to the SDR++ checkout and `VOLK_INCLUDE` and `FFTW_INCLUDE` to the include directories for VOLK and FFTW.
 
 ```sh
 headers="$SDRPP_SRC/core/src"
@@ -69,10 +69,13 @@ c++ -std=c++17 -O2 -dynamiclib -undefined dynamic_lookup \
   -I"$headers" -I"$headers/imgui" -I"$VOLK_INCLUDE" -I"$FFTW_INCLUDE" \
   drivers/bridge.cpp -o target/sdr_rs_bridge.dylib
 export SDR_RS_BRIDGE_MODULE="$PWD/target/sdr_rs_bridge.dylib"
-sdr-rs --sdrpp-plugin radio=Voice --sdrpp-return audio=Voice --realtime --seconds 20
+sdr-rs --vfo nfm:60000 --sdrpp-plugin radio=Voice --sdrpp-plugin radio=Weather \
+  --sdrpp-return 'iq,audio=Voice,audio2=Weather' --realtime --seconds 20
 ```
 
-In **Setup and plugins**, leave **SDR++ return** blank for tuning only. Enter `iq` to use SDR++ frontend samples before spectrum analysis, or `audio=Voice` for a 48 kHz stereo stream named Voice. The named VFO follows the offset of VFO 1 and its audio replaces VFO 1 audio. Use the registered stream name, including capitalization.
+In **Setup and plugins**, leave **SDR++ returns** blank for tuning only. Enter `iq` to use SDR++ frontend samples before spectrum analysis. Add `audio=Voice` to replace VFO 1 audio with the 48 kHz stereo stream named Voice. The SDR++ radio follows that VFO's offset. In the example, Weather follows VFO 2.
+
+Separate entries with commas. Unnumbered audio entries start at VFO 1 and advance in order. Use a number such as `audio2` to select a specific VFO. Each stream name and destination must be unique. Names are case sensitive. The bridge supports up to 17 simultaneous returns.
 
 The return path adds buffering. While waiting for enough samples, sdr-rs uses its local signal. After tuning, it discards frames tagged with the previous tuning.
 

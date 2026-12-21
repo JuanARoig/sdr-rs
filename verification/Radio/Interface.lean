@@ -59,11 +59,11 @@ theorem traceTriangles {i px : Nat} (hi : i < px) (hp : px ≤ 4096)
 theorem peakRange {start stop n : Nat} (ok : start ≤ stop) :
     min start n ≤ min stop n ∧ min stop n ≤ n := by omega
 
-def selectAt (n i : Nat) (s : Radio.Tuning.State) (hz rate : Int) (tune : Bool) :=
-  if i < n then Radio.Tuning.select s hz rate tune else (false, s)
+def selectAt (n i : Nat) (s : Radio.Tuning.State) (hz rate left right : Int) (tune : Bool) :=
+  if i < n then Radio.Tuning.select s hz rate left right tune else (false, s)
 
-theorem invalidIndex {n i : Nat} (h : n ≤ i) (s : Radio.Tuning.State) (hz rate : Int)
-    (can : Bool) : selectAt n i s hz rate can = (false, s) := by
+theorem invalidIndex {n i : Nat} (h : n ≤ i) (s : Radio.Tuning.State) (hz rate left right : Int)
+    (can : Bool) : selectAt n i s hz rate left right can = (false, s) := by
   simp [selectAt, Nat.not_lt.mpr h]
 
 end Radio.Interface

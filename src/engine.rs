@@ -175,11 +175,18 @@ pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tu
         return false;
     };
     let delta = hz as i128 - t.center as i128;
-    if delta.abs() <= rate as i128 / 2 {
+    let Some((lo, hi)) = vfo.dial_limits(rate) else {
+        return false;
+    };
+    if (i128::from(lo)..=i128::from(hi)).contains(&delta) {
         vfo.offset = delta as i32;
     } else if can_tune {
-        t.center = hz;
-        vfo.offset = 0;
+        let offset = 0i64.clamp(lo, hi);
+        let Some(center) = hz.checked_add_signed(-offset) else {
+            return false;
+        };
+        t.center = center;
+        vfo.offset = offset as i32;
     } else {
         return false;
     }
@@ -196,6 +203,10 @@ pub enum Control {
     RigClient(bool),
     RigVfo(usize),
     Parameter(usize, usize, f32),
+    AddRecorder,
+    RemoveRecorder(usize),
+    SetDecoder(usize, Box<crate::options::DecoderProfile>),
+    RemoveDecoder(usize),
     Recorder(usize, Option<crate::options::RecorderProfile>),
     Decoder(usize, crate::decoder::LiveControl),
     Spectrum(usize, crate::dsp::Window, u32),
@@ -438,6 +449,7 @@ fn run(
         tuning.center,
         x.view_port,
         &x.sdrpp_return,
+        tuning.vfos.len(),
     )?;
     let mut presence = crate::presence::Presence::new(&x.discord_id)?;
     let mut client = if x.rig_client_manual {
@@ -583,6 +595,7 @@ fn run(
                                 tuning.center,
                                 view_port,
                                 &return_mode,
+                                tuning.vfos.len(),
                             )?;
                         }
                         if let Some(next) = next {
@@ -656,6 +669,55 @@ fn run(
                     if let Err(e) = result {
                         events.send(Event::Warning(e.to_string()))?;
                         events.send(Event::Panels(panels(&mut src, &filters)))?;
+                    }
+                }
+                Control::AddRecorder => {
+                    if recorders.len() < 16 {
+                        recorders.push(Recorders::default());
+                    } else {
+                        events.send(Event::Warning("All recorder slots are in use".into()))?;
+                    }
+                }
+                Control::RemoveRecorder(id) => {
+                    if (1..=recorders.len()).contains(&id) && id > x.rig_recorder {
+                        let mut writer = recorders.remove(id - 1);
+                        if let Err(e) = writer.set(Paths::default(), rate) {
+                            events.send(Event::Warning(e.to_string()))?;
+                        }
+                    } else {
+                        events.send(Event::Warning(
+                            "Cannot remove a reserved recorder or change its number".into(),
+                        ))?;
+                    }
+                }
+                Control::SetDecoder(id, profile) => {
+                    let result = (|| -> Result<()> {
+                        ensure!(id <= 16, "Invalid decoder slot");
+                        let next = if profile.enabled {
+                            crate::decoder::Decoder::new(&profile.options(), rate, &tuning)?
+                        } else {
+                            None
+                        };
+                        // Construct successfully before discarding any active decoder.
+                        decoders.retain(|(i, _)| *i != id);
+                        if let Some(d) = next {
+                            decoders.push((id, d));
+                            decoders.sort_by_key(|(i, _)| *i);
+                        }
+                        Ok(())
+                    })();
+                    if let Err(e) = result {
+                        events.send(Event::Warning(format!("Decoder {id}: {e:#}")))?;
+                    }
+                }
+                Control::RemoveDecoder(id) => {
+                    if (1..=16).contains(&id) {
+                        decoders.retain(|(i, _)| *i != id);
+                        for (i, _) in &mut decoders {
+                            if *i > id {
+                                *i -= 1;
+                            }
+                        }
                     }
                 }
                 Control::Recorder(id, job) => {
@@ -1007,9 +1069,20 @@ fn run(
         filters.process(iq, tuning.center)?;
         if let Some(host) = &mut companion {
             let result = host.push(iq).and_then(|full| {
-                if let Some(b) = &mut host.bridge {
-                    b.tick(tuning.center, tuning.vfos[0].offset)?;
-                    b.iq(iq);
+                for (target, b) in &mut host.bridges {
+                    let offset = if *target == 0 {
+                        0
+                    } else {
+                        tuning
+                            .vfos
+                            .get(*target - 1)
+                            .context("Return VFO removed")?
+                            .offset
+                    };
+                    b.tick(tuning.center, offset)?;
+                    if *target == 0 {
+                        b.iq(iq);
+                    }
                 }
                 Ok(full)
             });
@@ -1064,10 +1137,12 @@ fn run(
                     let _ = events.send(Event::Decoded(update));
                 }
             }
-            if i == 0
-                && let Some(bridge) = companion.as_mut().and_then(|c| c.bridge.as_mut())
-            {
-                bridge.audio(&mut scratch);
+            if let Some(host) = &mut companion {
+                for (target, bridge) in &mut host.bridges {
+                    if *target == i + 1 {
+                        bridge.audio(&mut scratch);
+                    }
+                }
             }
             for r in &mut recorders {
                 if r.selected() == Some(i) {

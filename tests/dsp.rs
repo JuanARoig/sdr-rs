@@ -231,8 +231,8 @@ fn out_of_capture_channels_keep_time_without_playing_aliases() {
             offset,
             ..Default::default()
         };
-        assert!(!vfo.in_capture(489_999));
-        assert!(vfo.in_capture(490_000));
+        assert!(!vfo.in_capture(502_499));
+        assert!(vfo.in_capture(502_500));
         let mut channel = Channel::new(&vfo, 256_000);
         let mut frames = vec![];
         let mut count = 0;
@@ -247,4 +247,36 @@ fn out_of_capture_channels_keep_time_without_playing_aliases() {
         assert_eq!(frames.len(), count);
         assert!(tone(&frames, 1000.) > 0.1);
     }
+}
+
+#[test]
+fn tuning_keeps_both_edges_in_capture() {
+    use sdr_rs::engine::{Tuning, select_frequency};
+    let mut t = Tuning::default();
+    for (mode, bw, low, high) in [
+        (Mode::WFM, 180000, -422000, 422000),
+        (Mode::LSB, 2700, -509150, 512000),
+        (Mode::USB, 2700, -512000, 509150),
+        (Mode::NFM, 12501, -505749, 505749),
+    ] {
+        t.vfos[0].set_mode(mode);
+        t.vfos[0].bandwidth = bw;
+        for (edge, sign) in [(low, -1), (high, 1)] {
+            t.center = 100000000;
+            let hz = t.center.checked_add_signed(edge).unwrap();
+            assert!(select_frequency(&mut t, 0, hz, 1024000, false));
+            assert_eq!(i64::from(t.vfos[0].offset), edge);
+            let old = t.clone();
+            let next = hz.checked_add_signed(sign).unwrap();
+            assert!(!select_frequency(&mut t, 0, next, 1024000, false));
+            assert_eq!(t, old);
+            assert!(select_frequency(&mut t, 0, next, 1024000, true));
+            assert_eq!(t.center, next);
+            assert!(t.vfos[0].in_capture(1024000));
+        }
+    }
+    t.vfos[0].set_mode(Mode::WFM);
+    let old = t.clone();
+    assert!(!select_frequency(&mut t, 0, 99900000, 48000, true));
+    assert_eq!(t, old);
 }

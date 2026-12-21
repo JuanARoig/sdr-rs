@@ -104,6 +104,7 @@ struct Preferences {
     receivers: devices::Profiles,
     theme: u8,
     resource_dir: String,
+    band_colors: std::collections::BTreeMap<String, [u8; 4]>,
     digit_tuning: bool,
     colors: Vec<[u8; 3]>,
     center_mode: bool,
@@ -144,6 +145,7 @@ impl Default for Preferences {
             instances: Default::default(),
             receivers: Default::default(),
             resource_dir: String::new(),
+            band_colors: Default::default(),
             digit_tuning: false,
             colors: vec![channel_color(0)],
             center_mode: false,
@@ -208,6 +210,8 @@ struct Radio {
     active: usize,
     menu: Option<Vec<crate::remote::Widget>>,
     preparing: bool,
+    #[cfg(all(feature = "audio", not(target_os = "android")))]
+    inputs: Option<(Vec<String>, String, Vec<u32>)>,
     devices: Vec<String>,
     device_refresh: Option<Instant>,
     discover: crate::native::discover::Picker,
@@ -274,6 +278,28 @@ fn style(ctx: &egui::Context, theme: u8, themes: &[assets::Theme]) {
         t.apply(&mut style.visuals);
     }
     ctx.set_style(style);
+}
+fn tune_bookmark(
+    t: &mut crate::engine::Tuning,
+    index: usize,
+    b: &Bookmark,
+    rate: u32,
+    can: bool,
+    center: bool,
+) -> bool {
+    let old = t.vfos[index].clone();
+    let old_center = t.center;
+    t.vfos[index].set_mode(b.mode);
+    t.vfos[index].bandwidth = b.bw;
+    if center && can {
+        t.center = b.hz;
+    }
+    if select_frequency(t, index, b.hz, rate, can) {
+        return true;
+    }
+    t.vfos[index] = old;
+    t.center = old_center;
+    false
 }
 impl Radio {
     fn new(
@@ -344,6 +370,8 @@ impl Radio {
             active: 0,
             menu: None,
             preparing: false,
+            #[cfg(all(feature = "audio", not(target_os = "android")))]
+            inputs: None,
             devices: vec![],
             live_streams: Default::default(),
             stream_drafts: Vec::new(),
@@ -652,26 +680,17 @@ impl Radio {
     fn recall(&mut self, i: usize) {
         let p = &mut self.prefs;
         let b = &p.library.current().items[i];
-        if p.center_mode
-            && (tunable(p.settings.source.kind)
-                || p.settings.extra.rig_if != 0
-                || self.session.is_none())
-        {
-            p.settings.tuning.center = b.hz;
-        }
-        if select_frequency(
+        let can = tunable(p.settings.source.kind)
+            || p.settings.extra.rig_if != 0
+            || self.session.is_none();
+        if !tune_bookmark(
             &mut p.settings.tuning,
             self.active,
-            b.hz,
+            b,
             self.rate,
-            tunable(p.settings.source.kind)
-                || p.settings.extra.rig_if != 0
-                || self.session.is_none(),
+            can,
+            p.center_mode,
         ) {
-            let v = &mut p.settings.tuning.vfos[self.active];
-            v.set_mode(b.mode);
-            v.bandwidth = b.bw;
-        } else {
             self.note = "Bookmark is outside this input's passband".into();
         }
     }
@@ -808,6 +827,29 @@ impl eframe::App for Radio {
                 self.prefs.settings.tuning.center = hz;
             }
             self.show_controls = true;
+        }
+        // Recheck edits to a single channel, including mode and filter drags.
+        // A rate change by itself must never change the saved dial.
+        let s = &mut self.prefs.settings;
+        let t = &mut s.tuning;
+        if old.center == t.center && old.vfos.len() == t.vfos.len() {
+            let v = &t.vfos[self.active];
+            let prev = &old.vfos[self.active];
+            if (v.mode, v.bandwidth, v.offset) != (prev.mode, prev.bandwidth, prev.offset)
+                && !v.in_capture(self.rate)
+            {
+                let hz = t.center.saturating_add_signed(v.offset.into());
+                if !select_frequency(
+                    t,
+                    self.active,
+                    hz,
+                    self.rate,
+                    self.session.is_none() || s.extra.rig_if != 0 || tunable(s.source.kind),
+                ) {
+                    t.vfos[self.active] = prev.clone();
+                    self.note = "Channel does not fit in the captured spectrum".into();
+                }
+            }
         }
         if old.center != self.prefs.settings.tuning.center {
             self.prefs.settings.source.center = self.prefs.settings.tuning.center;

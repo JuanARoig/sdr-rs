@@ -5,6 +5,14 @@ use std::{
     sync::mpsc::{Receiver, SyncSender, sync_channel},
     time::Duration,
 };
+pub(super) fn perseus_lib() -> Result<Library> {
+    load(&[
+        "libperseus-sdr.so.0",
+        "libperseus-sdr.so",
+        "libperseus-sdr.dylib",
+        "perseus-sdr.dll",
+    ])
+}
 pub(super) fn fobos_lib() -> Result<Library> {
     load(&[
         "libfobos.so",
@@ -303,15 +311,7 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
     ensure!(h.channel < 8, "Channel must be 0–7");
     let serial = CString::new(h.serial.as_str())?;
     let (lib, prefix) = match name {
-        "perseus" => (
-            load(&[
-                "libperseus-sdr.so.0",
-                "libperseus-sdr.so",
-                "libperseus-sdr.dylib",
-                "perseus-sdr.dll",
-            ])?,
-            "perseus",
-        ),
+        "perseus" => (perseus_lib()?, "perseus"),
         "dlcr" => (load(&["libdlcr.so", "libdlcr.dylib", "dlcr.dll"])?, "dlcr"),
         "fobossdr" => (fobos_lib()?, "fobos_rx"),
         "rtlsdr" => (

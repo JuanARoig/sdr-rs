@@ -326,15 +326,65 @@ impl Source for Soundcard {
         Ok(self.queue.pop_slice(dst))
     }
 }
+fn input_device(name: &str) -> Result<Device> {
+    let host = cpal::default_host();
+    if name.is_empty() {
+        return host
+            .default_input_device()
+            .context("No default audio input");
+    }
+    host.input_devices()?
+        .find(|d| d.name().ok().as_deref() == Some(name))
+        .with_context(|| format!("Audio input unavailable ({name})"))
+}
+fn stereo(c: &cpal::SupportedStreamConfigRange) -> bool {
+    compatible(c) && c.channels() == 2
+}
+pub fn input_names() -> Result<Vec<String>> {
+    let mut names = cpal::default_host()
+        .input_devices()?
+        .filter_map(|dev| {
+            dev.supported_input_configs()
+                .ok()?
+                .any(|c| stereo(&c))
+                .then(|| dev.name().ok())
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+pub fn input_rates(name: &str) -> Result<Vec<u32>> {
+    let dev = input_device(name)?;
+    let mut rates = std::collections::BTreeSet::new();
+    let default = dev
+        .default_input_config()
+        .ok()
+        .map_or(0, |c| c.sample_rate().0);
+    for c in dev.supported_input_configs()?.filter(stereo) {
+        let lo = c.min_sample_rate().0.max(8000);
+        let hi = c.max_sample_rate().0.min(50000000);
+        for n in [
+            lo, hi, default, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 88200,
+            96000, 176400, 192000, 352800, 384000, 768000,
+        ] {
+            if (lo..=hi).contains(&n) {
+                rates.insert(n);
+            }
+        }
+    }
+    ensure!(!rates.is_empty(), "No stereo input formats");
+    Ok(rates.into_iter().collect())
+}
 pub fn input(rate: u32) -> Result<Box<dyn Source>> {
-    let dev = cpal::default_host()
-        .default_input_device()
-        .context("No default audio input")?;
+    input_named("", rate)
+}
+pub fn input_named(name: &str, rate: u32) -> Result<Box<dyn Source>> {
+    let dev = input_device(name)?;
     let supported = dev
         .supported_input_configs()?
-        .find(|c| {
-            c.channels() == 2 && c.min_sample_rate().0 <= rate && c.max_sample_rate().0 >= rate
-        })
+        .find(|c| stereo(c) && c.min_sample_rate().0 <= rate && c.max_sample_rate().0 >= rate)
         .context("No stereo input at this sample rate")?
         .with_sample_rate(cpal::SampleRate(rate));
     let cfg = supported.config();

@@ -26,9 +26,10 @@ static void release(Socket fd) { close(fd); }
 #include <cstdlib>
 #include <cstring>
 
-SDRPP_MOD_INFO = {"sdr_rs_bridge", "sdr-rs tuning and return", "sdr-rs contributors", 0, 10, 0, 1};
+SDRPP_MOD_INFO = {"sdr_rs_bridge", "sdr-rs tuning and return", "sdr-rs contributors", 0, 11, 0, 17};
 namespace {
 class Bridge final : public ModuleManager::Instance {
+    const std::string suffix;
     Socket fd = invalid;
     ImGuiID hook = 0;
     std::atomic<uint32_t> generation{0};
@@ -122,13 +123,15 @@ class Bridge final : public ModuleManager::Instance {
     }
 
   public:
+    explicit Bridge(const std::string& id)
+        : suffix(id.rfind("sdr-rs bridge_", 0) == 0 ? id.substr(13) : "") {}
     ~Bridge() override { disable(); }
     void postInit() override { enable(); }
     void enable() override {
         if (fd != invalid)
             return;
-        auto p = std::getenv("SDR_RS_BRIDGE_PORT");
-        auto route = std::getenv("SDR_RS_BRIDGE_RETURN");
+        auto p = std::getenv(("SDR_RS_BRIDGE_PORT" + suffix).c_str());
+        auto route = std::getenv(("SDR_RS_BRIDGE_RETURN" + suffix).c_str());
         if (!p || !route)
             return;
         sockaddr_in addr{};
@@ -206,6 +209,6 @@ class Bridge final : public ModuleManager::Instance {
 };
 } // namespace
 MOD_EXPORT void _INIT_() {}
-MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string) { return new Bridge(); }
+MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string id) { return new Bridge(id); }
 MOD_EXPORT void _DELETE_INSTANCE_(ModuleManager::Instance* i) { delete i; }
 MOD_EXPORT void _END_() {}

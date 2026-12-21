@@ -130,7 +130,70 @@ fn devices(name: &str) -> Result<Vec<String>> {
     }
 }
 #[cfg(not(target_os = "android"))]
+fn perseus_list() -> Result<Vec<String>> {
+    let lib = super::receivers::perseus_lib()?;
+    // SAFETY: use the SDK's zero-based ordering and release the enumeration session.
+    unsafe {
+        let exit = api!(lib,"perseus_exit",()->i32);
+        let count = api!(lib,"perseus_init",()->i32)();
+        ensure!(count >= 0, "Perseus discovery failed ({count})");
+        exit();
+        ensure!(count <= 256, "Unexpected Perseus count");
+        Ok((0..count).map(|i| format!("Perseus {i}")).collect())
+    }
+}
+#[cfg(not(target_os = "android"))]
+fn pluto_list() -> Result<Vec<String>> {
+    let lib = super::synchronous::library("plutosdr")?;
+    // SAFETY: libiio 0.x owns the strings and list until list_free. Resolve
+    // cleanup first, copy the URIs, and destroy the scanner on every return.
+    unsafe {
+        let destroy = api!(lib,"iio_scan_context_destroy",(Handle)->());
+        let free = api!(lib,"iio_context_info_list_free",(*mut Handle)->());
+        let scan = api!(lib,"iio_scan_context_get_info_list",(Handle,*mut *mut Handle)->isize);
+        let uri = api!(lib,"iio_context_info_get_uri",(Handle)->Str);
+        let description = api!(lib,"iio_context_info_get_description",(Handle)->Str);
+        let ctx = api!(lib,"iio_create_scan_context",(Str,u32)->Handle)(c"usb".as_ptr(), 0);
+        ensure!(!ctx.is_null(), "Cannot create IIO scanner");
+        let mut list = null_mut();
+        let n = scan(ctx, &mut list);
+        let mut found = Vec::new();
+        if (1..=4096).contains(&n) && !list.is_null() {
+            for &info in std::slice::from_raw_parts(list, n as usize) {
+                if info.is_null() {
+                    continue;
+                }
+                let (id, desc) = (uri(info), description(info));
+                if id.is_null() || desc.is_null() {
+                    continue;
+                }
+                let model = std::ffi::CStr::from_ptr(desc)
+                    .to_string_lossy()
+                    .to_lowercase();
+                if (model.contains("pluto") || model.contains("ad936"))
+                    && let Ok(key) = std::ffi::CStr::from_ptr(id).to_str()
+                    && key.starts_with("usb:")
+                {
+                    found.push(key.to_owned());
+                }
+            }
+        }
+        if n >= 0 && !list.is_null() {
+            free(list);
+        }
+        destroy(ctx);
+        ensure!((0..=4096).contains(&n), "IIO discovery failed ({n})");
+        Ok(found)
+    }
+}
+#[cfg(not(target_os = "android"))]
 fn desktop(name: &str) -> Result<Vec<String>> {
+    match name {
+        "sdrplay" => return super::sdrplay::enumerate(),
+        "perseus" => return perseus_list(),
+        "plutosdr" => return pluto_list(),
+        _ => {}
+    }
     if matches!(name, "bladerf" | "usrp" | "limesdr") {
         return devices(name);
     }
@@ -251,6 +314,9 @@ impl Picker {
                         | "usrp"
                         | "bladerf"
                         | "limesdr"
+                        | "sdrplay"
+                        | "plutosdr"
+                        | "perseus"
                         | "fobossdr"
                         | "rtlsdr"
                 ))
@@ -307,8 +373,11 @@ impl Picker {
             } else {
                 &mut c.hardware.serial
             };
+            if matches!(name, "sdrplay" | "plutosdr") {
+                ui.selectable_value(selected, String::new(), "Default receiver");
+            }
             for (id, dev) in self.devices.iter().enumerate() {
-                if matches!(name, "fobossdr" | "rtlsdr") {
+                if matches!(name, "fobossdr" | "rtlsdr" | "perseus") {
                     ui.selectable_value(&mut c.device, id, dev);
                 } else {
                     ui.selectable_value(selected, dev.clone(), dev);

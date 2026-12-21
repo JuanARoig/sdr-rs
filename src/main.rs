@@ -34,7 +34,7 @@ struct Args {
     import_sdrpp: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "demo")]
     source: Input,
-    /// File path, host:port, UDP bind address, or SoapySDR device arguments.
+    /// File path, host:port, UDP bind address, stereo input name or SoapySDR device arguments.
     #[arg(long, default_value = "")]
     address: String,
     #[command(flatten)]
@@ -243,6 +243,22 @@ fn main() -> Result<()> {
     if a.list_devices {
         let devices = if a.source == Input::Native {
             sdr_rs::source::enumerate(&a.address)?
+        } else if a.source == Input::Soundcard {
+            #[cfg(feature = "audio")]
+            {
+                sdr_rs::audio::input_names()?
+                    .into_iter()
+                    .map(|name| {
+                        format!(
+                            "{}  {:?} Hz",
+                            name,
+                            sdr_rs::audio::input_rates(&name).unwrap_or_default()
+                        )
+                    })
+                    .collect()
+            }
+            #[cfg(not(feature = "audio"))]
+            anyhow::bail!("Rebuild with --features audio");
         } else if a.source == Input::Soapy {
             #[cfg(feature = "soapy")]
             {

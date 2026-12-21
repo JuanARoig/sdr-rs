@@ -251,13 +251,18 @@ fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool, index: usize
                 .into_iter()
                 .find(|m| format!("{m:?}") == mode || (*m == Mode::NFM && mode == "FM"))
             {
+                let old = t.vfos[index].clone();
+                let hz = t.center.saturating_add_signed(old.offset.into());
                 t.vfos[index].set_mode(found);
                 if let Some(bw) = args.next().and_then(|s| s.parse::<u32>().ok())
                     && (100..=350000).contains(&bw)
                 {
                     t.vfos[index].bandwidth = bw;
                 }
-                return "RPRT 0\n".into();
+                if select_frequency(t, index, hz, rate, can_tune) {
+                    return "RPRT 0\n".into();
+                }
+                t.vfos[index] = old;
             }
         }
         Some("v" | "\\get_vfo") => {

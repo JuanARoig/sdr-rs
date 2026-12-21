@@ -8,10 +8,17 @@ structure State where
   offset : Int
   deriving DecidableEq
 
-def select (s : State) (hz rate : Int) (can : Bool) : Bool × State :=
+/-- left and right include the occupied bandwidth and carrier guard, in Hz. -/
+def select (s : State) (hz rate left right : Int) (can : Bool) : Bool × State :=
+  let lo := left - rate/2
+  let hi := rate/2 - right
   let diff := hz - s.center
-  if diff.natAbs ≤ (rate/2).toNat then (true, ⟨s.center, diff⟩)
-  else if can then (true, ⟨hz, 0⟩) else (false, s)
+  let offset := max lo (min 0 hi)
+  let center := hz - offset
+  if hi < lo then (false, s)
+  else if lo ≤ diff ∧ diff ≤ hi then (true, ⟨s.center, diff⟩)
+  else if can = true ∧ 0 ≤ center ∧ center < 2^64 then (true, ⟨center, offset⟩)
+  else (false, s)
 
 def displayed (s : State) := min (2^64-1) (max 0 (s.center + s.offset))
 
@@ -19,22 +26,52 @@ theorem intermediates (c hz : Int) (hc : 0 ≤ c ∧ c < 2^64)
     (hf : 0 ≤ hz ∧ hz < 2^64) :
     -(2^127) < hz-c ∧ hz-c < 2^127 ∧ (hz-c).natAbs < 2^127 := by omega
 
-theorem selectSpec (s : State) (hz rate : Int) (can : Bool)
-    (hf : 0 ≤ hz ∧ hz < 2^64) (hr : 0 ≤ rate ∧ rate < 2^32) :
-    let ans := select s hz rate can
+theorem selectSpec (s : State) (hz rate left right : Int) (can : Bool)
+    (hf : 0 ≤ hz ∧ hz < 2^64) (hr : 0 ≤ rate ∧ rate < 2^32)
+    (hl : 0 ≤ left) (hu : 0 ≤ right) :
+    let ans := select s hz rate left right can
     (ans.1 = true → displayed ans.2 = hz ∧
       -(2^31) ≤ ans.2.offset ∧ ans.2.offset < 2^31 ∧
+      -(rate/2) ≤ ans.2.offset - left ∧ ans.2.offset + right ≤ rate/2 ∧
       2 * ans.2.offset.natAbs ≤ rate.toNat ∧
-      (ans.2.center = s.center ∨ (can = true ∧ ans.2.center = hz ∧ ans.2.offset = 0))) ∧
-    (ans.1 = false ↔ can = false ∧ 2*(hz-s.center).natAbs > rate.toNat) ∧
+      (ans.2.center = s.center ∨ (can = true ∧ 0 ≤ ans.2.center ∧ ans.2.center < 2^64))) ∧
     (ans.1 = false → ans.2 = s) := by
   simp only [select, displayed]
   split
+  · simp
+  · split
+    · simp; omega
+    · split
+      · rename_i h
+        simp [h.1]
+        omega
+      · simp
+
+theorem fixedSource (s : State) (hz rate left right : Int) :
+    (select s hz rate left right false).1 = true ↔
+      left - rate/2 ≤ hz - s.center ∧ hz - s.center ≤ rate/2 - right := by
+  simp only [select]
+  split
   · simp; omega
-  · cases can <;> simp <;> omega
+  · split <;> simp_all
+
+theorem wideChannelRejected (s : State) (hz rate left right : Int) (can : Bool)
+    (h : rate < left + right) :
+    select s hz rate left right can = (false,s) := by
+  simp only [select]
+  rw [if_pos (by omega)]
 
 theorem requestedStation :
-    select ⟨100000000, 0⟩ 99900000 1024000 true = (true, ⟨100000000, -100000⟩) := by
+    select ⟨100000000, 0⟩ 99900000 1024000 90000 90000 true = (true, ⟨100000000, -100000⟩) := by
+  decide +kernel
+
+theorem wfmEdge :
+    select ⟨100000000, 0⟩ 100500000 1024000 90000 90000 true = (true, ⟨100500000, 0⟩) ∧
+    select ⟨100000000, 0⟩ 100500000 1024000 90000 90000 false = (false, ⟨100000000, 0⟩) := by
+  decide +kernel
+
+theorem usbEdge :
+    select ⟨100000000, 0⟩ 100509151 1024000 0 2850 true = (true, ⟨100509151, 0⟩) := by
   decide +kernel
 
 /- offset_control starts from the stored offset on each redraw. Only a

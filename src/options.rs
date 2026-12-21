@@ -18,7 +18,8 @@ pub struct Options {
     /// Rigctl recording target, 0 for main, 1 and up for extra recorders.
     #[arg(long, default_value_t = 0)]
     pub rig_recorder: usize,
-    /// Per-channel output JSON with vfo (1-based), address, udp, iq, sample, rate and mono. Repeatable.
+    /// Output JSON with vfo, address, udp, iq, sample, rate and mono. VFOs start at 1.
+    /// Set vfo to 0 and iq to true for full-band I/Q. Repeatable.
     #[arg(long="channel-stream",value_parser=parse_route)]
     pub streams: Vec<crate::stream::Route>,
 
@@ -90,6 +91,13 @@ pub struct Options {
     pub decoder: Kind,
     #[arg(long, default_value_t = 1)]
     pub decoder_vfo: usize,
+    /// Send Falcon 9 video to a local ffplay process (desktop only).
+    #[arg(long)]
+    #[serde(skip)]
+    pub falcon_live: bool,
+    /// Save Falcon 9 GPS messages to a new text file.
+    #[arg(long, default_value = "")]
+    pub falcon_log: String,
     /// Soft symbols (Meteor), PGM frames (ATV), or decoded pages (POCSAG).
     #[arg(long, default_value = "")]
     pub decoder_out: String,
@@ -123,7 +131,7 @@ pub struct Options {
     #[arg(long = "sdrpp-plugin")]
     #[serde(skip)]
     pub sdrpp_plugins: Vec<String>,
-    /// Optional return from SDR_RS_BRIDGE_MODULE. Use iq or audio=STREAM.
+    /// Optional return from SDR_RS_BRIDGE_MODULE. Comma-separated iq, audio=Voice, audio2=Weather.
     #[arg(long, default_value = "")]
     pub sdrpp_return: String,
     #[arg(skip)]
@@ -169,6 +177,8 @@ impl Default for Options {
             rig_record_dir: String::new(),
             decoder: Kind::Off,
             decoder_vfo: 1,
+            falcon_live: false,
+            falcon_log: String::new(),
             decoder_out: String::new(),
             pager_baud: 1200,
             meteor_baud: 72000,
@@ -203,6 +213,9 @@ impl Options {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DecoderProfile {
+    #[serde(skip)]
+    pub falcon_live: bool,
+    pub falcon_log: String,
     pub meteor_turns: u8,
     pub meteor_conjugate: bool,
     pub meteor_offset: i32,
@@ -233,6 +246,8 @@ impl DecoderProfile {
             enabled: true,
             decoder: o.decoder,
             decoder_vfo: o.decoder_vfo,
+            falcon_live: o.falcon_live,
+            falcon_log: o.falcon_log.clone(),
             decoder_out: o.decoder_out.clone(),
             pager_baud: o.pager_baud,
             meteor_baud: o.meteor_baud,
@@ -254,6 +269,8 @@ impl DecoderProfile {
         Options {
             decoder: self.decoder,
             decoder_vfo: self.decoder_vfo,
+            falcon_live: self.falcon_live,
+            falcon_log: self.falcon_log.clone(),
             decoder_out: self.decoder_out.clone(),
             pager_baud: self.pager_baud,
             meteor_baud: self.meteor_baud,

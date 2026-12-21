@@ -70,7 +70,154 @@ enum Receiver {
     Pager(Pager),
     Speech(Box<Speech>),
 }
+// The receiver never waits for a slow player. A closed pipe only disables
+// preview, leaving recording and telemetry active.
+struct VideoPlayer {
+    tx: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    child: std::process::Child,
+}
+impl VideoPlayer {
+    fn start() -> Result<Self> {
+        use std::process::{Command, Stdio};
+        ensure!(
+            !cfg!(target_os = "android"),
+            "Live preview needs desktop ffplay"
+        );
+        let child = Command::new("ffplay")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-framedrop",
+                "-an",
+                "-autoexit",
+                "-window_title",
+                "Falcon 9",
+                "-f",
+                "mpegts",
+                "-protocol_whitelist",
+                "pipe",
+                "-i",
+                "pipe:0",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .context("Install ffplay for live preview")?;
+        Self::attach(child)
+    }
+    fn attach(mut child: std::process::Child) -> Result<Self> {
+        let mut input = child.stdin.take().context("Missing video pipe")?;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(128);
+        let player = Self {
+            tx: Some(tx),
+            child,
+        };
+        std::thread::Builder::new()
+            .name("falcon-video".into())
+            .spawn(move || {
+                for data in rx {
+                    if input.write_all(&data).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(player)
+    }
+}
+impl Drop for VideoPlayer {
+    fn drop(&mut self) {
+        // Let the writer drain its queue and close stdin before stopping
+        // the player. Bound shutdown if the player stops reading.
+        drop(self.tx.take());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(_) => break,
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+#[cfg(all(unix, not(target_os = "android")))]
+#[test]
+fn video_closes_after_last_packet() -> Result<()> {
+    use std::{
+        io::Read,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().unwrap();
+    let player = VideoPlayer::attach(child)?;
+    let packet = vec![0x47; 5 * 188];
+    player.tx.as_ref().unwrap().try_send(packet.clone())?;
+    drop(player);
+    let mut received = Vec::new();
+    stdout.read_to_end(&mut received)?;
+    assert_eq!(received, packet);
+    Ok(())
+}
+#[derive(Default)]
+struct FalconOutput {
+    player: Option<VideoPlayer>,
+    log: Option<File>,
+    lines: VecDeque<String>,
+    skipped: u64,
+    closed: bool,
+}
+impl FalconOutput {
+    fn ingest(
+        &mut self,
+        p: &mut packets::Packets,
+        update: &mut Option<Update>,
+    ) -> std::io::Result<()> {
+        use std::sync::mpsc::TrySendError::*;
+        for video in p.video.drain(..) {
+            if let Some(tx) = self.player.as_ref().and_then(|player| player.tx.as_ref()) {
+                match tx.try_send(video) {
+                    Ok(()) => {}
+                    Err(Full(_)) => self.skipped += 1,
+                    Err(Disconnected(_)) => {
+                        self.player = None;
+                        self.closed = true;
+                    }
+                }
+            }
+        }
+        for msg in p.gps.drain(..) {
+            if let Some(f) = &mut self.log {
+                writeln!(f, "{msg}")?;
+            }
+            if self.lines.len() == 8 {
+                self.lines.pop_front();
+            }
+            self.lines.push_back(msg);
+        }
+        if let Some(status) = update {
+            if self.closed {
+                status.message.push_str(" (player closed)");
+            }
+            if self.skipped != 0 {
+                status
+                    .message
+                    .push_str(&format!(" ({} preview packets skipped)", self.skipped));
+            }
+            for msg in &self.lines {
+                status.message.push_str("\nGPS  ");
+                status.message.push_str(msg);
+            }
+        }
+        Ok(())
+    }
+}
 pub(crate) struct Decoder {
+    falcon: FalconOutput,
     written: u64,
     fast_lock: bool,
     pub index: usize,
@@ -98,11 +245,26 @@ impl Decoder {
             opt.decoder != Kind::M17 || opt.decoder_out.is_empty(),
             "Use audio recording for M17"
         );
+        let mut falcon = FalconOutput::default();
+        if opt.decoder == Kind::Falcon9 {
+            if opt.falcon_live {
+                falcon.player = Some(VideoPlayer::start()?);
+            }
+            if !opt.falcon_log.is_empty() {
+                ensure!(
+                    opt.falcon_log != opt.decoder_out,
+                    "Use separate GPS and video files"
+                );
+                falcon.log =
+                    Some(File::create_new(&opt.falcon_log).context("Choose a new GPS log")?);
+            }
+        }
         let file = (!opt.decoder_out.is_empty())
             .then(|| File::create_new(&opt.decoder_out))
             .transpose()
             .context("Create a new decoder file")?;
         Ok(Some(Self {
+            falcon,
             written: 0,
             fast_lock: false,
             index,
@@ -234,7 +396,12 @@ impl Decoder {
         self.tap.process(iq, &mut self.buffer);
         let mut update = None;
         match &mut self.receiver {
-            Receiver::Digital(d) => update = d.push(&self.buffer, &mut self.file)?,
+            Receiver::Digital(d) => {
+                update = d.push(&self.buffer, &mut self.file)?;
+                if let Some(p) = d.falcon_packets() {
+                    self.falcon.ingest(p, &mut update)?;
+                }
+            }
             Receiver::Satellite(m) => {
                 let symbols = m.push(&self.buffer);
                 if let Some(f) = &mut self.file {

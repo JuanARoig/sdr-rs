@@ -95,6 +95,7 @@ def vendorRates : List Nat := [1920000, 8000000, 16000000, 5000000, 2500000, 768
 def driverNames : List String := ["spectran-rtsa", "sddc", "harogic", "kcsdr", "airspy", "airspyhf", "hackrf", "bladerf", "limesdr", "pluto-ip", "plutosdr", "usrp", "sdrplay", "sdrplay-module", "fobossdr", "hydrasdr", "rfnm", "rfspace", "hermes", "spectran", "perseus", "dlcr", "rtlsdr", "fobossdr-module", "hydrasdr-module", "rfnm-module", "rfspace-module", "custom-module"]
 def rspBandwidths : List Nat := [200000, 300000, 600000, 1536000, 5000000, 6000000, 7000000, 8000000]
 def CAP : Nat := 262144
+def MAX_RETURNS : Nat := 17
 def FFT : Nat := 2048
 def PREFIX : Nat := 504
 def SENSITIVE : Nat := 0

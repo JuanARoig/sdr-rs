@@ -250,7 +250,7 @@ pub(crate) fn installed() -> Result<Vec<String>> {
 /// C++ decoder/sink modules use the original host ABI. The child gets a
 /// disposable profile and a loopback CF32 stream, never the user's SDR++ root.
 pub(crate) struct Companion {
-    pub(crate) bridge: Option<super::bridge::Bridge>,
+    pub(crate) bridges: Vec<(usize, super::bridge::Bridge)>,
     host: Host,
     sink: crate::stream::Sink,
 }
@@ -261,6 +261,7 @@ impl Companion {
         hz: u64,
         view_port: Option<u16>,
         mode: &str,
+        channels: usize,
     ) -> Result<Option<Self>> {
         if list.is_empty() {
             return Ok(None);
@@ -312,20 +313,25 @@ impl Companion {
             );
         }
         let bridge = std::env::var_os("SDR_RS_BRIDGE_MODULE").map(PathBuf::from);
+        let routes = super::bridge::routes(mode, channels)?;
         if let Some(path) = &bridge {
             ensure!(
                 path.is_absolute() && path.is_file(),
                 "Select an absolute bridge module path"
             );
-            ensure!(
-                !instances.contains_key("sdr-rs bridge"),
-                "Reserved instance name"
-            );
             modules.push(path.clone());
-            instances.insert(
-                "sdr-rs bridge".into(),
-                serde_json::json!({"module":"sdr_rs_bridge","enabled":true}),
-            );
+            for slot in 0..routes.len() {
+                let label = if slot == 0 {
+                    "sdr-rs bridge".into()
+                } else {
+                    format!("sdr-rs bridge_{slot}")
+                };
+                ensure!(!instances.contains_key(&label), "Reserved bridge name");
+                instances.insert(
+                    label,
+                    serde_json::json!({"module":"sdr_rs_bridge","enabled":true}),
+                );
+            }
         } else {
             ensure!(
                 mode.is_empty(),
@@ -352,9 +358,15 @@ impl Companion {
         let mut main = serde_json::json!({"modulesDirectory":host.dir,"modules":modules,"moduleInstances":instances,"source":"Network","frequency":hz});
         let network = serde_json::json!({"Network Source":{"host":"127.0.0.1","protocol":"TCP (Client)","port":port,"samplerate":rate,"sampleType":"Float32"}});
         let mut child = launch(&bin, &mut main)?;
-        let bridge = bridge
-            .map(|_| super::bridge::Bridge::listen(mode, &mut child))
-            .transpose()?;
+        let mut bridges = Vec::new();
+        if bridge.is_some() {
+            for (slot, (target, mode)) in routes.into_iter().enumerate() {
+                bridges.push((
+                    target,
+                    super::bridge::Bridge::listen(slot, &mode, &mut child)?,
+                ));
+            }
+        }
         if let Some(port) = view_port {
             main["windowSize"] = serde_json::json!({"w":960,"h":600});
             main["maximized"] = false.into();
@@ -373,7 +385,11 @@ impl Companion {
                 .stdin(Stdio::null())
                 .spawn()?,
         );
-        Ok(Some(Self { host, sink, bridge }))
+        Ok(Some(Self {
+            host,
+            sink,
+            bridges,
+        }))
     }
     pub fn push(&mut self, iq: &[C]) -> Result<bool> {
         ensure!(

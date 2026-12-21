@@ -48,6 +48,8 @@ pub struct Plan {
 }
 #[derive(Deserialize)]
 pub struct Band {
+    #[serde(default, rename = "type")]
+    pub kind: String,
     pub name: String,
     pub start: f64,
     pub end: f64,

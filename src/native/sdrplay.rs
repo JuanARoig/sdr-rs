@@ -182,6 +182,59 @@ fn compatible(version: f32) -> Result<()> {
     );
     Ok(())
 }
+fn rsp_library() -> Result<Library> {
+    load(&[
+        "libsdrplay_api.so.3",
+        "libsdrplay_api.so",
+        "libsdrplay_api.dylib",
+        "sdrplay_api.dll",
+    ])
+}
+fn serial(d: &Descriptor) -> Option<&str> {
+    std::ffi::CStr::from_bytes_until_nul(&d.serial)
+        .ok()?
+        .to_str()
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+#[cfg(not(target_os = "android"))]
+pub(super) fn enumerate() -> Result<Vec<String>> {
+    let lib = rsp_library()?;
+    // SAFETY: check the descriptor ABI before use. The service and its lock
+    // are released even when the SDK reports a version or enumeration error.
+    unsafe {
+        let version = api!(lib,"sdrplay_api_ApiVersion",(*mut f32)->i32);
+        let lock = api!(lib,"sdrplay_api_LockDeviceApi",()->i32);
+        let unlock = api!(lib,"sdrplay_api_UnlockDeviceApi",()->i32);
+        let close = api!(lib,"sdrplay_api_Close",()->i32);
+        let get = api!(lib,"sdrplay_api_GetDevices",(*mut Descriptor,*mut u32,u32)->i32);
+        status(api!(lib,"sdrplay_api_Open",()->i32)(), "SDRplay service")?;
+        let result = (|| -> Result<Vec<String>> {
+            let mut ver = 0.;
+            status(version(&mut ver), "SDRplay API version")?;
+            compatible(ver)?;
+            let mut list: [Descriptor; 16] = std::mem::zeroed();
+            let mut n = 0;
+            status(lock(), "SDRplay device lock")?;
+            let rc = get(list.as_mut_ptr(), &mut n, 16);
+            let released = unlock();
+            status(rc, "SDRplay enumeration")?;
+            status(released, "SDRplay unlock")?;
+            ensure!(n <= 16, "Invalid SDRplay count");
+            Ok(list
+                .iter()
+                .take(n as usize)
+                .filter(|d| d.valid != 0)
+                .filter_map(serial)
+                .map(str::to_owned)
+                .collect())
+        })();
+        let rc = close();
+        let names = result?;
+        status(rc, "SDRplay close")?;
+        Ok(names)
+    }
+}
 pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     let h = &cfg.hardware;
     ensure!(
@@ -193,12 +246,7 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         (2000000..=10000000).contains(&adc),
         "SDRplay requires 2–10 MS/s"
     );
-    let lib = load(&[
-        "libsdrplay_api.so.3",
-        "libsdrplay_api.so",
-        "libsdrplay_api.dylib",
-        "sdrplay_api.dll",
-    ])?;
+    let lib = rsp_library()?;
     let (tx, rx) = sync_channel(16);
     // SAFETY: resolve lifecycle functions before opening the service. Rsp
     // then owns and releases all successfully acquired resources on errors.
@@ -260,7 +308,8 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
             .into_iter()
             .take(n as usize)
             .filter(|d| d.valid != 0)
-            .nth(cfg.device)
+            .filter(|d| h.serial.is_empty() || serial(d) == Some(h.serial.as_str()))
+            .nth(if h.serial.is_empty() { cfg.device } else { 0 })
             .context("SDRplay receiver unavailable")?;
         let ch = cfg.hardware.channel;
         ensure!(

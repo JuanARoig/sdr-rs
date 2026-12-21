@@ -395,7 +395,13 @@ impl Device {
         unsafe {
             let lib = &self.lib;
             let destroy = api!(lib,"iio_context_destroy",(Handle)->());
-            let ctx = api!(lib,"iio_create_default_context",()->Handle)();
+            let ctx = if h.serial.is_empty() {
+                api!(lib,"iio_create_default_context",()->Handle)()
+            } else {
+                ensure!(h.serial.starts_with("usb:"), "Select a Pluto USB URI");
+                let uri = std::ffi::CString::new(h.serial.as_str())?;
+                api!(lib,"iio_create_context_from_uri",(Str)->Handle)(uri.as_ptr())
+            };
             ensure!(
                 !ctx.is_null(),
                 "No IIO context. Set IIOD_REMOTE to the Pluto address"

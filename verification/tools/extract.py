@@ -552,6 +552,17 @@ checks += [
 # Follow the decoder, return stream and control boundaries in both GUI builds.
 for profile in ["desktop", "android"]:
     for name, fn, gate, op in [
+        ("OccupiedBand", r"engine::select_frequency\(", r"Vfo::dial_limits\(", r"\(\(\*_\d+\)\.\d+: (?:i32|u64)\) = "),
+        ("CenterBounds", r"engine::select_frequency\(", r"::checked_add_signed\(", r"\(\(\*_\d+\)\.0: u64\) = "),
+        ("BookmarkFilter", r"tune_bookmark\(", r"\(\(\*_\d+\)\.\d+: u32\) = ", r"engine::select_frequency\("),
+        ("PageOrder", r"adjacent\(", r"::sort_unstable_by_key", r"::index\("),
+        ("DialBounds", r"parse_dial\(", r"RangeInclusive::<f64>::contains", r"::then::<u64"),
+        ("InputFormat", r"input_named\(", r"::supported_input_configs\(", r" = capture::<"),
+        ("ReturnLimit", r"routes\(", r" = Lt\(.*MAX_RETURNS", r"::push\("),
+        ("ReturnChannel", r"routes\(", r"RangeInclusive::<usize>::contains", r"BTreeSet::<&str>::insert"),
+        ("VideoBounds", r"packets::.*::emit\(_1: &mut Packets,", r" = Lt\(.*const 965_usize", r"start: const 25_usize, end: const 965_usize"),
+        ("TelemetryText", r"packets::.*::emit\(_1: &mut Packets,", r"::take\(.*const 512_usize", r"Vec::<std::string::String>::push\("),
+        ("TelemetryHistory", r"decoder::.*::ingest\(_1: &mut FalconOutput,", r"VecDeque.*::len\(", r"VecDeque.*::push_back\("),
         ("FilterIndex", r"preset_bandwidth\(", r" = Le\(copy _15, copy _12\)", r" = MulWithOverflow\("),
         ("FilterRange", r"preset_bandwidth\(", r" = Lt\(const 0_u32, copy _2\)", r"<u32 as Ord>::clamp\("),
         ("SpyInfo", r"capabilities\(", r" = Ge\(.*const 48_usize", r" = word\("),
@@ -571,6 +582,13 @@ for profile in ["desktop", "android"]:
         ("BurstSync", r"digital::.*::push\(_1: &mut Symbols,", r"Framer::feed\(", r"Write>::write_all|Packets::accept\("),
     ]:
         checks.append((profile + name, profile, "^fn " + fn, gate, op))
+
+checks += [
+    ("rspDiscoveryVersion", "desktop", r"^fn sdrplay::enumerate::\{closure#0\}\(",
+     r"sdrplay::compatible\(", r"zeroed::<\[sdrplay::Descriptor; 16\]>"),
+    ("rspDiscoveryCount", "desktop", r"^fn sdrplay::enumerate::\{closure#0\}\(",
+     r" = Le\(.*const 16_u32", r"::take\("),
+]
 
 out = header()
 audit = []
@@ -732,7 +750,7 @@ out += f"def driverNames : List String := {json.dumps([d[0] for d in drivers])}\
 receiver = (repo / "src/source.rs").read_text()
 [rsp_bw] = re.findall(r"pub const RSP_BW: \[u32; 8\] = \[([0-9_,\s]+)\];", receiver)
 out += f"def rspBandwidths : List Nat := {[int(v) for v in rsp_bw.split(',') if v.strip()]}\n"
-for filename, key in [("native/bridge", "CAP"), ("decoder/dab", "FFT"), ("decoder/dab", "PREFIX")]:
+for filename, key in [("native/bridge", "CAP"), ("native/bridge", "MAX_RETURNS"), ("decoder/dab", "FFT"), ("decoder/dab", "PREFIX")]:
     raw = (repo / "src" / (filename + ".rs")).read_text()
     [val] = re.findall(r"const " + key + r": usize = ([0-9_]+);", raw)
     out += f"def {key} : Nat := {int(val)}\n"

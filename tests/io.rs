@@ -676,6 +676,23 @@ fn reconfigure_streams_without_stopping_the_receiver() -> Result<()> {
             }
         }
     };
+    let mut wide = route.clone();
+    wide.vfo = 0;
+    wide.output.sample = Sample::F32;
+    apply(9, true, Some(wide.clone()))?;
+    let mut full = [0; 2048];
+    let len = socket.recv(&mut full)?;
+    assert!(len > 0 && len % 8 == 0);
+    assert!(
+        full[..len]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|x| f32::from_le_bytes(*x).is_finite())
+    );
+    wide.output.sample = Sample::I8;
+    apply(9, true, Some(wide))?;
+    apply(9, false, None)?;
     apply(3, true, Some(route.clone()))?;
     let mut bytes = [0; 2048];
     assert!(socket.recv(&mut bytes)? > 0);
@@ -981,5 +998,71 @@ fn toggle_rig_and_plugins_without_reopening_input() -> Result<()> {
     assert!(matches!(next()?,Event::Panels(p) if p.is_empty()));
     send(Control::Stop);
     assert!(matches!(next()?,Event::Ended(Ok(r)) if r.samples>0));
+    Ok(())
+}
+
+#[test]
+fn live_module_add_replace_and_remove() -> Result<()> {
+    use sdr_rs::{
+        decoder::{Kind, Monitor},
+        engine::Control,
+        options::{DecoderProfile, RecorderProfile},
+    };
+    let path = std::env::temp_dir().join(format!("sdr-rs-dynamic-{}.wav", std::process::id()));
+    let s = Session::start(
+        Settings {
+            audio: false,
+            ..Default::default()
+        },
+        RunOptions {
+            seconds: Some(7.),
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    let send = |cmd| s.commands.send(cmd).unwrap();
+    send(Control::AddRecorder);
+    send(Control::Recorder(
+        1,
+        Some(RecorderProfile {
+            audio: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        }),
+    ));
+    let mut d = DecoderProfile {
+        decoder: Kind::Meteor,
+        ..Default::default()
+    };
+    send(Control::SetDecoder(1, Box::new(d.clone())));
+    let next = || s.display.recv_timeout(Duration::from_secs(3)).unwrap();
+    let first = (0..50)
+        .map(|_| next())
+        .find(|f| f.meters.get(1).is_some_and(|m| m.seconds > 0.05))
+        .unwrap();
+    assert!(
+        first
+            .monitors
+            .iter()
+            .any(|m| m.id == 1 && matches!(m.state, Monitor::Meteor { .. }))
+    );
+    d.decoder_vfo = 99;
+    send(Control::SetDecoder(1, Box::new(d)));
+    loop {
+        match s.events.recv_timeout(Duration::from_secs(2))? {
+            Event::Warning(e) if e.contains("Missing decoder VFO") => break,
+            Event::Ended(e) => anyhow::bail!("Ended early {e:?}"),
+            _ => {}
+        }
+    }
+    assert!(next().monitors.iter().any(|m| m.id == 1));
+    send(Control::RemoveDecoder(1));
+    send(Control::RemoveRecorder(1));
+    let last = (0..40)
+        .map(|_| next())
+        .find(|f| f.meters.len() == 1 && f.monitors.is_empty())
+        .unwrap();
+    assert!(last.samples > first.samples);
+    assert!(hound::WavReader::open(&path)?.duration() > 0);
+    fs::remove_file(path)?;
     Ok(())
 }

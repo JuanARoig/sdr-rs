@@ -24,7 +24,7 @@
   [
     "desktopCaptureBeforeMix",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:493:1: 493:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:510:1: 510:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -57,7 +57,7 @@
   [
     "androidCaptureBeforeMix",
     "android",
-    "fn dsp::<impl at src/dsp.rs:493:1: 493:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:510:1: 510:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -188,18 +188,18 @@
   [
     "companionBeforeSpawn",
     "desktop",
-    "fn host::<impl at src/native/host.rs:257:1: 257:15>::open(_1: &[std::string::String], _2: u32, _3: u64, _4: std::option::Option<u16>, _5: &str) -> std::result::Result<std::option::Option<Companion>, anyhow::Error> {",
+    "fn host::<impl at src/native/host.rs:257:1: 257:15>::open(_1: &[std::string::String], _2: u32, _3: u64, _4: std::option::Option<u16>, _5: &str, _6: usize) -> std::result::Result<std::option::Option<Companion>, anyhow::Error> {",
     [
-      165
+      182
     ],
     [
-      309
+      339
     ]
   ],
   [
     "meteorCorrection",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:660:1: 660:12>::push(_1: &mut Meteor, _2: &[rustfft::num_complex::Complex<f32>]) -> std::vec::Vec<u8> {",
+    "fn decoder::<impl at src/decoder.rs:827:1: 827:12>::push(_1: &mut Meteor, _2: &[rustfft::num_complex::Complex<f32>]) -> std::vec::Vec<u8> {",
     [
       38
     ],
@@ -249,7 +249,7 @@
       0
     ],
     [
-      172
+      173
     ]
   ],
   [
@@ -312,18 +312,18 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      896
+      953
     ],
     [
-      933,
-      934,
-      966
+      990,
+      991,
+      1023
     ]
   ],
   [
     "decoderVfo",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:86:1: 86:13>::new(_1: &options::Options, _2: u32, _3: &Tuning) -> std::result::Result<std::option::Option<decoder::Decoder>, anyhow::Error> {",
+    "fn decoder::<impl at src/decoder.rs:233:1: 233:13>::new(_1: &options::Options, _2: u32, _3: &Tuning) -> std::result::Result<std::option::Option<decoder::Decoder>, anyhow::Error> {",
     [
       10
     ],
@@ -334,21 +334,21 @@
   [
     "decoderFilter",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:86:1: 86:13>::process(_1: &mut decoder::Decoder, _2: &[rustfft::num_complex::Complex<f32>], _3: &dsp::Vfo, _4: u64, _5: &mut [[f32; 2]]) -> std::result::Result<std::option::Option<decoder::Update>, anyhow::Error> {",
+    "fn decoder::<impl at src/decoder.rs:233:1: 233:13>::process(_1: &mut decoder::Decoder, _2: &[rustfft::num_complex::Complex<f32>], _3: &dsp::Vfo, _4: u64, _5: &mut [[f32; 2]]) -> std::result::Result<std::option::Option<decoder::Update>, anyhow::Error> {",
     [
       14
     ],
     [
-      27,
-      55,
-      99,
-      152
+      32,
+      60,
+      104,
+      159
     ]
   ],
   [
     "voiceHeader",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:329:1: 329:12>::link(_1: &mut Speech, _2: LsfFrame) -> std::option::Option<std::string::String> {",
+    "fn decoder::<impl at src/decoder.rs:496:1: 496:12>::link(_1: &mut Speech, _2: LsfFrame) -> std::option::Option<std::string::String> {",
     [
       0
     ],
@@ -359,7 +359,7 @@
   [
     "segmentBeforeVoice",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:329:1: 329:12>::stream(_1: &mut Speech, _2: StreamFrame) -> std::option::Option<std::string::String> {",
+    "fn decoder::<impl at src/decoder.rs:496:1: 496:12>::stream(_1: &mut Speech, _2: StreamFrame) -> std::option::Option<std::string::String> {",
     [
       8
     ],
@@ -394,10 +394,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      775
+      832
     ],
     [
-      783
+      840
     ]
   ],
   [
@@ -421,8 +421,8 @@
     [
       80,
       86,
-      177,
-      184
+      178,
+      185
     ]
   ],
   [
@@ -430,12 +430,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1015,
-      1136,
-      1145
+      1075,
+      1196,
+      1205
     ],
     [
-      1205
+      1265
     ]
   ],
   [
@@ -443,10 +443,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1121
+      1181
     ],
     [
-      1125
+      1185
     ]
   ],
   [
@@ -554,10 +554,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1117
+      1177
     ],
     [
-      1118
+      1178
     ]
   ],
   [
@@ -614,12 +614,12 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1051,
-      1172,
-      1181
+      1111,
+      1232,
+      1241
     ],
     [
-      1262
+      1322
     ]
   ],
   [
@@ -715,7 +715,7 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:278:1: 278:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:304:1: 304:11>::start(_1: &mut gui::Radio) -> () {",
     [
       33
     ],
@@ -731,7 +731,7 @@
       1
     ],
     [
-      11
+      19
     ]
   ],
   [
@@ -743,17 +743,17 @@
     ],
     [
       22,
-      202,
-      207,
-      232,
-      296,
-      300,
-      407,
-      534,
-      851,
-      1015,
-      1136,
-      1145
+      203,
+      208,
+      233,
+      297,
+      301,
+      412,
+      591,
+      908,
+      1075,
+      1196,
+      1205
     ]
   ],
   [
@@ -781,7 +781,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:288:1: 288:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:299:1: 299:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -803,7 +803,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:278:1: 278:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:407:23: 407:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:304:1: 304:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:435:23: 435:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -819,8 +819,8 @@
       13
     ],
     [
-      172,
-      188
+      182,
+      198
     ]
   ],
   [
@@ -858,14 +858,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      857,
-      872
+      914,
+      929
     ],
     [
-      1015,
-      1136,
-      1145,
-      1226
+      1075,
+      1196,
+      1205,
+      1286
     ]
   ],
   [
@@ -873,26 +873,25 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      296,
-      300,
-      534
+      297,
+      301,
+      591
     ],
     [
-      857,
-      872
+      914,
+      929
     ]
   ],
   [
     "desktopRouteBounds",
     "desktop",
-    "fn stream::<impl at src/stream.rs:298:1: 298:19>::open(_1: &stream::Route, _2: u32, _3: &[dsp::Vfo]) -> std::result::Result<ChannelOutput, anyhow::Error> {",
+    "fn stream::<impl at src/stream.rs:304:1: 304:19>::open(_1: &stream::Route, _2: u32, _3: &[dsp::Vfo]) -> std::result::Result<ChannelOutput, anyhow::Error> {",
     [
       0
     ],
     [
-      4,
-      13,
-      18
+      18,
+      23
     ]
   ],
   [
@@ -900,10 +899,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1022
+      1082
     ],
     [
-      1034
+      1094
     ]
   ],
   [
@@ -975,14 +974,13 @@
   [
     "androidRouteBounds",
     "android",
-    "fn stream::<impl at src/stream.rs:298:1: 298:19>::open(_1: &stream::Route, _2: u32, _3: &[dsp::Vfo]) -> std::result::Result<ChannelOutput, anyhow::Error> {",
+    "fn stream::<impl at src/stream.rs:304:1: 304:19>::open(_1: &stream::Route, _2: u32, _3: &[dsp::Vfo]) -> std::result::Result<ChannelOutput, anyhow::Error> {",
     [
       0
     ],
     [
-      4,
-      13,
-      18
+      18,
+      23
     ]
   ],
   [
@@ -990,10 +988,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1058
+      1118
     ],
     [
-      1070
+      1130
     ]
   ],
   [
@@ -1144,23 +1142,23 @@
   [
     "audioBeforeUdp",
     "desktop",
-    "fn stream::<impl at src/stream.rs:298:1: 298:19>::send(_1: &mut ChannelOutput, _2: &[rustfft::num_complex::Complex<f32>], _3: &[[f32; 2]], _4: usize) -> std::result::Result<bool, anyhow::Error> {",
+    "fn stream::<impl at src/stream.rs:304:1: 304:19>::send(_1: &mut ChannelOutput, _2: &[rustfft::num_complex::Complex<f32>], _3: &[[f32; 2]], _4: usize) -> std::result::Result<bool, anyhow::Error> {",
     [
       3
     ],
     [
-      7
+      17
     ]
   ],
   [
     "iqBeforeUdp",
     "desktop",
-    "fn stream::<impl at src/stream.rs:298:1: 298:19>::send(_1: &mut ChannelOutput, _2: &[rustfft::num_complex::Complex<f32>], _3: &[[f32; 2]], _4: usize) -> std::result::Result<bool, anyhow::Error> {",
+    "fn stream::<impl at src/stream.rs:304:1: 304:19>::send(_1: &mut ChannelOutput, _2: &[rustfft::num_complex::Complex<f32>], _3: &[[f32; 2]], _4: usize) -> std::result::Result<bool, anyhow::Error> {",
     [
       2
     ],
     [
-      20
+      30
     ]
   ],
   [
@@ -1168,12 +1166,12 @@
     "desktop",
     "fn import_source(_1: &serde_json::Value, _2: &mut engine::Settings, _3: impl Fn(&str) -> Result<Value>) -> std::result::Result<(), anyhow::Error> {",
     [
-      200
+      308
     ],
     [
-      211,
-      219,
-      221
+      319,
+      327,
+      329
     ]
   ],
   [
@@ -1201,7 +1199,7 @@
   [
     "desktopRspAgc",
     "desktop",
-    "fn sdrplay::<impl at src/native/sdrplay.rs:340:1: 340:20>::configure_hardware(_1: &mut Rsp, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn sdrplay::<impl at src/native/sdrplay.rs:389:1: 389:20>::configure_hardware(_1: &mut Rsp, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       0
     ],
@@ -1234,20 +1232,19 @@
   [
     "desktopLiveStream",
     "desktop",
-    "fn stream::<impl at src/stream.rs:359:1: 359:13>::change(_1: &mut Streams, _2: usize, _3: stream::Route, _4: u32, _5: &[dsp::Vfo]) -> std::result::Result<bool, anyhow::Error> {",
+    "fn stream::<impl at src/stream.rs:373:1: 373:13>::change(_1: &mut Streams, _2: usize, _3: stream::Route, _4: u32, _5: &[dsp::Vfo]) -> std::result::Result<bool, anyhow::Error> {",
     [
       0
     ],
     [
-      18,
-      20,
-      33
+      25,
+      38
     ]
   ],
   [
     "desktopStreamCommit",
     "desktop",
-    "fn stream::<impl at src/stream.rs:359:1: 359:13>::poll::{closure#2}(_1: {closure@src/stream.rs:423:23: 423:32}, _2: ChannelOutput) -> std::result::Result<(), anyhow::Error> {",
+    "fn stream::<impl at src/stream.rs:373:1: 373:13>::poll::{closure#2}(_1: {closure@src/stream.rs:439:23: 439:32}, _2: ChannelOutput) -> std::result::Result<(), anyhow::Error> {",
     [
       0
     ],
@@ -1302,7 +1299,7 @@
   [
     "desktopMeteorFile",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:86:1: 86:13>::control(_1: &mut decoder::Decoder, _2: LiveControl) -> std::result::Result<(), anyhow::Error> {",
+    "fn decoder::<impl at src/decoder.rs:233:1: 233:13>::control(_1: &mut decoder::Decoder, _2: LiveControl) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -1337,12 +1334,12 @@
     "android",
     "fn import_source(_1: &serde_json::Value, _2: &mut engine::Settings, _3: impl Fn(&str) -> Result<Value>) -> std::result::Result<(), anyhow::Error> {",
     [
-      204
+      312
     ],
     [
-      215,
-      223,
-      225
+      323,
+      331,
+      333
     ]
   ],
   [
@@ -1370,7 +1367,7 @@
   [
     "androidRspAgc",
     "android",
-    "fn sdrplay::<impl at src/native/sdrplay.rs:340:1: 340:20>::configure_hardware(_1: &mut Rsp, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn sdrplay::<impl at src/native/sdrplay.rs:389:1: 389:20>::configure_hardware(_1: &mut Rsp, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       0
     ],
@@ -1403,20 +1400,19 @@
   [
     "androidLiveStream",
     "android",
-    "fn stream::<impl at src/stream.rs:359:1: 359:13>::change(_1: &mut Streams, _2: usize, _3: stream::Route, _4: u32, _5: &[dsp::Vfo]) -> std::result::Result<bool, anyhow::Error> {",
+    "fn stream::<impl at src/stream.rs:373:1: 373:13>::change(_1: &mut Streams, _2: usize, _3: stream::Route, _4: u32, _5: &[dsp::Vfo]) -> std::result::Result<bool, anyhow::Error> {",
     [
       0
     ],
     [
-      18,
-      20,
-      33
+      25,
+      38
     ]
   ],
   [
     "androidStreamCommit",
     "android",
-    "fn stream::<impl at src/stream.rs:359:1: 359:13>::poll::{closure#2}(_1: {closure@src/stream.rs:423:23: 423:32}, _2: ChannelOutput) -> std::result::Result<(), anyhow::Error> {",
+    "fn stream::<impl at src/stream.rs:373:1: 373:13>::poll::{closure#2}(_1: {closure@src/stream.rs:439:23: 439:32}, _2: ChannelOutput) -> std::result::Result<(), anyhow::Error> {",
     [
       0
     ],
@@ -1471,7 +1467,7 @@
   [
     "androidMeteorFile",
     "android",
-    "fn decoder::<impl at src/decoder.rs:86:1: 86:13>::control(_1: &mut decoder::Decoder, _2: LiveControl) -> std::result::Result<(), anyhow::Error> {",
+    "fn decoder::<impl at src/decoder.rs:233:1: 233:13>::control(_1: &mut decoder::Decoder, _2: LiveControl) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -1660,6 +1656,133 @@
     ]
   ],
   [
+    "desktopOccupiedBand",
+    "desktop",
+    "fn engine::select_frequency(_1: &mut Tuning, _2: usize, _3: u64, _4: u32, _5: bool) -> bool {",
+    [
+      5
+    ],
+    [
+      13,
+      19
+    ]
+  ],
+  [
+    "desktopCenterBounds",
+    "desktop",
+    "fn engine::select_frequency(_1: &mut Tuning, _2: usize, _3: u64, _4: u32, _5: bool) -> bool {",
+    [
+      17
+    ],
+    [
+      19
+    ]
+  ],
+  [
+    "desktopBookmarkFilter",
+    "desktop",
+    "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
+    [
+      5
+    ],
+    [
+      8
+    ]
+  ],
+  [
+    "desktopPageOrder",
+    "desktop",
+    "fn adjacent(_1: &[dsp::Vfo], _2: usize, _3: bool) -> usize {",
+    [
+      2
+    ],
+    [
+      18
+    ]
+  ],
+  [
+    "desktopDialBounds",
+    "desktop",
+    "fn parse_dial(_1: &str) -> std::option::Option<u64> {",
+    [
+      15
+    ],
+    [
+      18
+    ]
+  ],
+  [
+    "desktopInputFormat",
+    "desktop",
+    "fn input_named(_1: &str, _2: u32) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    [
+      4
+    ],
+    [
+      24,
+      25,
+      26,
+      27
+    ]
+  ],
+  [
+    "desktopReturnLimit",
+    "desktop",
+    "fn routes(_1: &str, _2: usize) -> std::result::Result<std::vec::Vec<(usize, std::string::String)>, anyhow::Error> {",
+    [
+      19
+    ],
+    [
+      33,
+      78
+    ]
+  ],
+  [
+    "desktopReturnChannel",
+    "desktop",
+    "fn routes(_1: &str, _2: usize) -> std::result::Result<std::vec::Vec<(usize, std::string::String)>, anyhow::Error> {",
+    [
+      54
+    ],
+    [
+      68
+    ]
+  ],
+  [
+    "desktopVideoBounds",
+    "desktop",
+    "fn packets::<impl at src/decoder/packets.rs:73:1: 73:13>::emit(_1: &mut Packets, _2: bool, _3: &mut std::option::Option<File>) -> std::result::Result<(), std::io::Error> {",
+    [
+      33
+    ],
+    [
+      41,
+      45
+    ]
+  ],
+  [
+    "desktopTelemetryText",
+    "desktop",
+    "fn packets::<impl at src/decoder/packets.rs:73:1: 73:13>::emit(_1: &mut Packets, _2: bool, _3: &mut std::option::Option<File>) -> std::result::Result<(), std::io::Error> {",
+    [
+      17
+    ],
+    [
+      28
+    ]
+  ],
+  [
+    "desktopTelemetryHistory",
+    "desktop",
+    "fn decoder::<impl at src/decoder.rs:174:1: 174:18>::ingest(_1: &mut FalconOutput, _2: &mut Packets, _3: &mut std::option::Option<decoder::Update>) -> std::result::Result<(), std::io::Error> {",
+    [
+      34
+    ],
+    [
+      38
+    ]
+  ],
+  [
     "desktopFilterIndex",
     "desktop",
     "fn preset_bandwidth(_1: u16, _2: u32, _3: u32, _4: bool, _5: u32) -> std::result::Result<u32, anyhow::Error> {",
@@ -1790,7 +1913,7 @@
   [
     "desktopBridgeCount",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:23:1: 23:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:63:1: 63:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       18
     ],
@@ -1801,7 +1924,7 @@
   [
     "desktopBridgeGeneration",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:23:1: 23:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:63:1: 63:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       27
     ],
@@ -1812,7 +1935,7 @@
   [
     "desktopBridgeLevel",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:23:1: 23:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:63:1: 63:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       49,
       52
@@ -1846,7 +1969,7 @@
   [
     "desktopBurstSync",
     "desktop",
-    "fn digital::<impl at src/decoder/digital.rs:195:1: 195:13>::push(_1: &mut Symbols, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::option::Option<File>) -> std::result::Result<std::option::Option<decoder::Update>, std::io::Error> {",
+    "fn digital::<impl at src/decoder/digital.rs:201:1: 201:13>::push(_1: &mut Symbols, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::option::Option<File>) -> std::result::Result<std::option::Option<decoder::Update>, std::io::Error> {",
     [
       19
     ],
@@ -1854,6 +1977,133 @@
       51,
       86,
       103
+    ]
+  ],
+  [
+    "androidOccupiedBand",
+    "android",
+    "fn engine::select_frequency(_1: &mut Tuning, _2: usize, _3: u64, _4: u32, _5: bool) -> bool {",
+    [
+      5
+    ],
+    [
+      13,
+      19
+    ]
+  ],
+  [
+    "androidCenterBounds",
+    "android",
+    "fn engine::select_frequency(_1: &mut Tuning, _2: usize, _3: u64, _4: u32, _5: bool) -> bool {",
+    [
+      17
+    ],
+    [
+      19
+    ]
+  ],
+  [
+    "androidBookmarkFilter",
+    "android",
+    "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
+    [
+      5
+    ],
+    [
+      8
+    ]
+  ],
+  [
+    "androidPageOrder",
+    "android",
+    "fn adjacent(_1: &[dsp::Vfo], _2: usize, _3: bool) -> usize {",
+    [
+      2
+    ],
+    [
+      18
+    ]
+  ],
+  [
+    "androidDialBounds",
+    "android",
+    "fn parse_dial(_1: &str) -> std::option::Option<u64> {",
+    [
+      15
+    ],
+    [
+      18
+    ]
+  ],
+  [
+    "androidInputFormat",
+    "android",
+    "fn input_named(_1: &str, _2: u32) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    [
+      4
+    ],
+    [
+      24,
+      25,
+      26,
+      27
+    ]
+  ],
+  [
+    "androidReturnLimit",
+    "android",
+    "fn routes(_1: &str, _2: usize) -> std::result::Result<std::vec::Vec<(usize, std::string::String)>, anyhow::Error> {",
+    [
+      19
+    ],
+    [
+      33,
+      78
+    ]
+  ],
+  [
+    "androidReturnChannel",
+    "android",
+    "fn routes(_1: &str, _2: usize) -> std::result::Result<std::vec::Vec<(usize, std::string::String)>, anyhow::Error> {",
+    [
+      54
+    ],
+    [
+      68
+    ]
+  ],
+  [
+    "androidVideoBounds",
+    "android",
+    "fn packets::<impl at src/decoder/packets.rs:73:1: 73:13>::emit(_1: &mut Packets, _2: bool, _3: &mut std::option::Option<File>) -> std::result::Result<(), std::io::Error> {",
+    [
+      33
+    ],
+    [
+      41,
+      45
+    ]
+  ],
+  [
+    "androidTelemetryText",
+    "android",
+    "fn packets::<impl at src/decoder/packets.rs:73:1: 73:13>::emit(_1: &mut Packets, _2: bool, _3: &mut std::option::Option<File>) -> std::result::Result<(), std::io::Error> {",
+    [
+      17
+    ],
+    [
+      28
+    ]
+  ],
+  [
+    "androidTelemetryHistory",
+    "android",
+    "fn decoder::<impl at src/decoder.rs:174:1: 174:18>::ingest(_1: &mut FalconOutput, _2: &mut Packets, _3: &mut std::option::Option<decoder::Update>) -> std::result::Result<(), std::io::Error> {",
+    [
+      34
+    ],
+    [
+      38
     ]
   ],
   [
@@ -1987,7 +2237,7 @@
   [
     "androidBridgeCount",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:23:1: 23:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:63:1: 63:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       18
     ],
@@ -1998,7 +2248,7 @@
   [
     "androidBridgeGeneration",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:23:1: 23:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:63:1: 63:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       27
     ],
@@ -2009,7 +2259,7 @@
   [
     "androidBridgeLevel",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:23:1: 23:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:63:1: 63:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       49,
       52
@@ -2043,7 +2293,7 @@
   [
     "androidBurstSync",
     "android",
-    "fn digital::<impl at src/decoder/digital.rs:195:1: 195:13>::push(_1: &mut Symbols, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::option::Option<File>) -> std::result::Result<std::option::Option<decoder::Update>, std::io::Error> {",
+    "fn digital::<impl at src/decoder/digital.rs:201:1: 201:13>::push(_1: &mut Symbols, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::option::Option<File>) -> std::result::Result<std::option::Option<decoder::Update>, std::io::Error> {",
     [
       19
     ],
@@ -2051,6 +2301,28 @@
       51,
       86,
       103
+    ]
+  ],
+  [
+    "rspDiscoveryVersion",
+    "desktop",
+    "fn sdrplay::enumerate::{closure#0}(_1: &{closure@src/native/sdrplay.rs:212:23: 212:48}) -> std::result::Result<std::vec::Vec<std::string::String>, anyhow::Error> {",
+    [
+      5
+    ],
+    [
+      9
+    ]
+  ],
+  [
+    "rspDiscoveryCount",
+    "desktop",
+    "fn sdrplay::enumerate::{closure#0}(_1: &{closure@src/native/sdrplay.rs:212:23: 212:48}) -> std::result::Result<std::vec::Vec<std::string::String>, anyhow::Error> {",
+    [
+      26
+    ],
+    [
+      33
     ]
   ]
 ]
