@@ -23,11 +23,11 @@ The public v0.4.0 APK uses the same debug signing certificate as v0.3.0. We inst
 
 The universal debug APK contains arm64-v8a, armeabi-v7a, x86_64 and x86. The build script supplies the NDK compiler and archiver for each ABI when building Zstandard. The source panel uses Android USB host enumeration to list available RTL receivers before requesting access. Select the device, press **Start** and approve access. On a narrow screen, toggle **Controls** to switch between settings and the spectrum.
 
-The Mac tests in the [main README](../README.md#mac-reception-and-interoperability) cover direct USB and network reception. See [test coverage](#test-coverage) for the Pixel 6 Pro results.
+The Mac tests in the [v0.4.0 README](https://github.com/JuanARoig/sdr-rs/blob/v0.4.0/README.md#mac-reception-and-interoperability) cover direct USB and network reception. See [test coverage](#test-coverage) for the Pixel 6 Pro results.
 
 ## v0.3.0 controls
 
-The Android controls share the desktop receiver's [RTL-SDR, channel, scanner and recording options](../README.md#controls-introduced-in-v030). Tap **Controls** to open the panel. Android routes playback to the current system output. The two-step bias tee switch is available during local USB reception only. It supplies DC on compatible boards and resets on stop.
+The Android controls share the desktop receiver's [RTL-SDR, channel, scanner and recording options](https://github.com/JuanARoig/sdr-rs/blob/v0.4.0/README.md#controls-introduced-in-v030). Tap **Controls** to open the panel. Android routes playback to the current system output. The two-step bias tee switch is available during local USB reception only. It supplies DC on compatible boards and resets on stop.
 
 ## Direct RTL-SDR USB reception in v0.2.0
 
