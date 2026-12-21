@@ -1,0 +1,257 @@
+use super::*;
+use egui::{
+    Align2, ColorImage, FontId, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, TextureOptions,
+    pos2, vec2,
+};
+
+const W: usize = 1536;
+const H: usize = 384;
+#[derive(Default)]
+pub struct Scope {
+    bins: Vec<f32>,
+    peak: Vec<f32>,
+    pixels: Vec<Color32>,
+    texture: Option<TextureHandle>,
+    row: usize,
+}
+fn peak(bins: &[f32], lo: f32, hi: f32) -> f32 {
+    if bins.is_empty() {
+        return -160.;
+    }
+    let start = (lo * bins.len() as f32).max(0.) as usize;
+    let end = (hi * bins.len() as f32).ceil() as usize;
+    bins[start.min(bins.len())..end.min(bins.len())]
+        .iter()
+        .copied()
+        .fold(-160., f32::max)
+}
+impl Scope {
+    pub fn push(
+        &mut self,
+        ctx: &egui::Context,
+        bins: &[f32],
+        p: &Preferences,
+        palette: &assets::Palette,
+    ) {
+        if self.bins.len() != bins.len() {
+            self.bins = bins.to_vec();
+            self.peak = bins.to_vec();
+            self.pixels = vec![BG; W * H];
+            self.texture = Some(ctx.load_texture(
+                "Waterfall",
+                ColorImage::new([W, H], self.pixels.clone()),
+                TextureOptions::LINEAR,
+            ));
+            self.row = 0;
+        }
+        for ((avg, peak), &v) in self.bins.iter_mut().zip(&mut self.peak).zip(bins) {
+            *avg += (v - *avg) * p.smoothing;
+            *peak = (*peak - 0.24).max(v);
+        }
+        self.row = (self.row + H - 1) % H;
+        let row = &mut self.pixels[..W];
+        for (i, color) in row.iter_mut().enumerate() {
+            let db = peak(bins, i as f32 / W as f32, (i + 1) as f32 / W as f32);
+            *color = palette.colors[((db - p.floor) * 255. / p.range).clamp(0., 255.) as usize];
+        }
+        self.texture.as_mut().unwrap().set_partial(
+            [0, self.row],
+            ColorImage::new([W, 1], row.to_vec()),
+            TextureOptions::LINEAR,
+        );
+    }
+}
+impl Radio {
+    pub fn scope(&mut self, ui: &mut egui::Ui) {
+        let s = ui.available_size().max(vec2(100., 120.));
+        let (rect, response) = ui.allocate_exact_size(s, Sense::click_and_drag());
+        let paint = ui.painter_at(rect);
+        let p = &mut self.prefs;
+        let rate = self.rate as f32;
+        let tuning = &mut p.settings.tuning;
+        let selected = tuning.vfos[self.active].offset as f32;
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            p.zoom = (p.zoom * (scroll * 0.004).exp()).clamp(1., 128.);
+        }
+        if response.double_clicked() {
+            p.zoom = 1.;
+        }
+        let span = rate / p.zoom;
+        let mid = if p.zoom == 1. {
+            0.
+        } else {
+            selected.clamp(-(rate - span) * 0.5, (rate - span) * 0.5)
+        };
+        let lo = mid - span * 0.5;
+        let left = lo / rate + 0.5;
+        let right = left + span / rate;
+        let x = |off: f32| rect.left() + (off - lo) / span * rect.width();
+        let axis = rect.top() + (rect.height() - 47.) * p.split;
+        let chart = Rect::from_min_max(rect.min, pos2(rect.right(), axis));
+        let wf = Rect::from_min_max(pos2(rect.left(), axis + 47.), rect.max);
+        let y = |db: f32| axis - chart.height() * ((db - p.floor) / p.range).clamp(0., 1.);
+        paint.rect_filled(rect, 0, BG);
+        if let Some(tex) = &self.scope.texture {
+            let cut = self.scope.row as f32 / H as f32;
+            let seam = wf.bottom() - wf.height() * cut;
+            for (y0, y1, v0, v1) in [(wf.top(), seam, cut, 1.), (seam, wf.bottom(), 0., cut)] {
+                if y1 > y0 {
+                    paint.image(
+                        tex.id(),
+                        Rect::from_min_max(pos2(wf.left(), y0), pos2(wf.right(), y1)),
+                        Rect::from_min_max(pos2(left, v0), pos2(right, v1)),
+                        Color32::WHITE,
+                    );
+                }
+            }
+        }
+        let line = |a: Pos2, b: Pos2, color: Color32| {
+            paint.line_segment([a, b], Stroke::new(1_f32, color));
+        };
+        let label = |pt: Pos2, align: Align2, text: String, color: Color32| {
+            paint.text(pt, align, text, FontId::monospace(11.), color);
+        };
+        let grid = Color32::from_rgb(33, 49, 65);
+        let muted = Color32::from_rgb(150, 170, 190);
+        let ny = ((chart.height() / 42.) as i32).max(2);
+        for j in 0..=ny {
+            let db = p.floor + p.range * (j as f32 / ny as f32);
+            let yy = y(db);
+            line(pos2(rect.left(), yy), pos2(rect.right(), yy), grid);
+            label(
+                pos2(rect.left() + 5., (yy - 7.).max(rect.top() + 7.)),
+                Align2::LEFT_CENTER,
+                format!("{db:.0}"),
+                muted,
+            );
+        }
+        let n = ((rect.width() / 108.) as usize).max(2);
+        let raw = span / n as f32;
+        let unit = 10_f32.powf(raw.log10().floor());
+        let step = [1., 2., 5., 10.]
+            .into_iter()
+            .find(|m| unit * m >= raw)
+            .unwrap_or(10.)
+            * unit;
+        let start = (lo / step).ceil() * step;
+        for i in 0..=n + 1 {
+            let offset = start + i as f32 * step;
+            let xx = x(offset);
+            line(pos2(xx, rect.top()), pos2(xx, axis + 4.), grid);
+            let mhz = (tuning.center as f64 + offset as f64) / 1e6;
+            if xx > rect.left() + 33. && xx < rect.right() - 33. {
+                label(
+                    pos2(xx, axis + 12.),
+                    Align2::CENTER_CENTER,
+                    format!("{mhz:.5}"),
+                    muted,
+                );
+            }
+        }
+        for band in &self.plans[p.plan].bands {
+            let l = x((band.start - tuning.center as f64) as f32).max(rect.left());
+            let r = x((band.end - tuning.center as f64) as f32).min(rect.right());
+            if r > l {
+                let b = Rect::from_min_max(pos2(l + 0.5, axis + 24.), pos2(r, axis + 45.));
+                paint.rect_filled(b, 2, Color32::from_rgb(24, 57, 74));
+                if r - l > 50. {
+                    paint.with_clip_rect(b).text(
+                        b.center(),
+                        Align2::CENTER_CENTER,
+                        &band.name,
+                        FontId::proportional(12.),
+                        Color32::from_rgb(155, 210, 230),
+                    );
+                }
+            }
+        }
+        for (i, v) in tuning.vfos.iter().enumerate() {
+            let (l, r) = v.limits();
+            let c = color(i);
+            for area in [chart, wf] {
+                let region = Rect::from_min_max(pos2(x(l), area.top()), pos2(x(r), area.bottom()));
+                paint.rect_filled(
+                    region,
+                    0,
+                    c.gamma_multiply(if i == self.active { 0.16 } else { 0.08 }),
+                );
+                let xx = x(v.offset as f32);
+                line(
+                    pos2(xx, area.top()),
+                    pos2(xx, area.bottom()),
+                    c.gamma_multiply(0.85),
+                );
+            }
+            label(
+                pos2(x(v.offset as f32) + 5., chart.top() + 9.),
+                Align2::LEFT_TOP,
+                format!("{} · {:?}", i + 1, v.mode),
+                c,
+            );
+        }
+        let px = (rect.width().ceil() as usize).min(4096);
+        let trace = |bins: &[f32]| -> Vec<_> {
+            (0..px)
+                .map(|i| {
+                    let u = i as f32 / px as f32;
+                    let a = left + (right - left) * u;
+                    pos2(
+                        rect.left() + rect.width() * u,
+                        y(peak(bins, a, a + (right - left) / px as f32)),
+                    )
+                })
+                .collect()
+        };
+        if !self.scope.bins.is_empty() {
+            if p.hold {
+                paint.add(Shape::line(
+                    trace(&self.scope.peak),
+                    Stroke::new(1_f32, Color32::from_rgb(202, 139, 76)),
+                ));
+            }
+            let pts = trace(&self.scope.bins);
+            let mut mesh = egui::Mesh::default();
+            for (i, &pt) in pts.iter().enumerate() {
+                mesh.colored_vertex(pt, Color32::from_rgba_unmultiplied(54, 183, 229, 86));
+                mesh.colored_vertex(
+                    pos2(pt.x, axis),
+                    Color32::from_rgba_unmultiplied(26, 97, 152, 9),
+                );
+                let j = 2 * i as u32;
+                if j > 0 {
+                    mesh.add_triangle(j - 2, j - 1, j);
+                    mesh.add_triangle(j, j - 1, j + 1);
+                }
+            }
+            paint.add(Shape::mesh(mesh));
+            paint.add(Shape::line(
+                pts,
+                Stroke::new(1.3_f32, Color32::from_rgb(112, 207, 248)),
+            ));
+        }
+        if let Some(cursor) = response
+            .hover_pos()
+            .or_else(|| response.interact_pointer_pos())
+        {
+            let offset = lo + (cursor.x - rect.left()) * span / rect.width();
+            let snap = (offset / p.step as f32).round() as i32 * p.step;
+            if response.clicked() || response.dragged() {
+                tuning.vfos[self.active].offset =
+                    snap.clamp(-(self.rate as i32 / 2), self.rate as i32 / 2);
+            }
+            let hz = tuning.center.saturating_add_signed(snap as i64);
+            line(
+                pos2(cursor.x, chart.top()),
+                pos2(cursor.x, chart.bottom()),
+                muted,
+            );
+            label(
+                pos2(rect.right() - 9., chart.bottom() - 12.),
+                Align2::RIGHT_CENTER,
+                format!("{:.6} MHz", hz as f64 / 1e6),
+                Color32::WHITE,
+            );
+        }
+    }
+}

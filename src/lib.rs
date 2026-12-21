@@ -1,0 +1,27 @@
+#[cfg(feature = "audio")]
+pub mod audio;
+pub mod dsp;
+pub mod engine;
+pub mod protocol;
+mod rig;
+pub mod sink;
+pub mod source;
+
+#[cfg(feature = "gui")]
+pub mod gui;
+
+#[cfg(all(feature = "gui", target_os = "android"))]
+#[unsafe(no_mangle)]
+fn android_main(app: android_activity::AndroidApp) {
+    let dir = app
+        .external_data_path()
+        .or_else(|| app.internal_data_path())
+        .unwrap_or_default();
+    let options = eframe::NativeOptions {
+        android_app: Some(app),
+        ..Default::default()
+    };
+    if let Err(e) = gui::launch(options, dir) {
+        eprintln!("{e}");
+    }
+}

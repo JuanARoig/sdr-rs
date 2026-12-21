@@ -1,0 +1,376 @@
+//! Shared desktop and Android front end.
+mod assets;
+mod controls;
+mod scope;
+use crate::{
+    dsp::{Mode, Vfo},
+    engine::{Control, Event, MAX_VFOS, RunOptions, Session, Settings, select_frequency, tunable},
+    sink::Paths,
+    source::{Format, Input},
+};
+use eframe::egui::{self, Color32, RichText, vec2};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const BG: Color32 = Color32::from_rgb(10, 18, 28);
+const PANEL: Color32 = Color32::from_rgb(19, 30, 43);
+const MINT: Color32 = Color32::from_rgb(96, 238, 197);
+const AMBER: Color32 = Color32::from_rgb(255, 183, 96);
+fn color(i: usize) -> Color32 {
+    [
+        MINT,
+        AMBER,
+        Color32::LIGHT_BLUE,
+        Color32::LIGHT_RED,
+        Color32::KHAKI,
+        Color32::LIGHT_GREEN,
+        Color32::LIGHT_YELLOW,
+        Color32::from_rgb(202, 158, 245),
+    ][i % 8]
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn desktop() -> anyhow::Result<()> {
+    let dir = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
+        .unwrap_or_default()
+        .join("sdrpp-rs");
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1240., 780.])
+            .with_min_inner_size([360., 420.]),
+        ..Default::default()
+    };
+    launch(options, dir).map_err(|e| anyhow::anyhow!("{e}"))
+}
+pub fn launch(options: eframe::NativeOptions, dir: PathBuf) -> eframe::Result {
+    eframe::run_native(
+        "SDR++ Rust",
+        options,
+        Box::new(move |cc| Ok(Box::new(Radio::new(&cc.egui_ctx, dir)))),
+    )
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Bookmark {
+    name: String,
+    hz: u64,
+    mode: Mode,
+    bw: u32,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Preferences {
+    settings: Settings,
+    step: i32,
+    plan: usize,
+    palette: usize,
+    floor: f32,
+    range: f32,
+    zoom: f32,
+    split: f32,
+    smoothing: f32,
+    hold: bool,
+    bookmarks: Vec<Bookmark>,
+    scan_db: f32,
+    record_dir: String,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            settings: Settings::default(),
+            step: 1000,
+            plan: 7,
+            palette: 0,
+            floor: -100.,
+            range: 100.,
+            zoom: 1.,
+            split: 0.45,
+            smoothing: 0.5,
+            hold: false,
+            bookmarks: vec![],
+            scan_db: -45.,
+            record_dir: ".".into(),
+        }
+    }
+}
+struct Radio {
+    prefs: Preferences,
+    dir: PathBuf,
+    session: Option<Session>,
+    rate: u32,
+    active: usize,
+    levels: Vec<f32>,
+    samples: u64,
+    note: String,
+    scope: scope::Scope,
+    plans: Vec<assets::Plan>,
+    palettes: Vec<assets::Palette>,
+    recording: Paths,
+    scan: Option<(usize, Instant)>,
+    name: String,
+    show_controls: bool,
+    stopping: bool,
+}
+impl Radio {
+    fn new(ctx: &egui::Context, dir: PathBuf) -> Self {
+        let mut style = (*ctx.style()).clone();
+        style.visuals = egui::Visuals::dark();
+        style.visuals.panel_fill = PANEL;
+        style.visuals.window_fill = PANEL;
+        style.visuals.extreme_bg_color = BG;
+        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(35, 51, 68);
+        style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(35, 51, 68);
+        style.visuals.selection.bg_fill = Color32::from_rgb(20, 95, 97);
+        style.visuals.override_text_color = Some(Color32::from_rgb(212, 224, 236));
+        style.spacing.item_spacing = vec2(7., 7.);
+        style.spacing.button_padding = vec2(9., 5.);
+        style.spacing.interact_size.y = if cfg!(target_os = "android") {
+            32.
+        } else {
+            25.
+        };
+        ctx.set_style(style);
+        let (plans, palettes) = assets::load();
+        let mut prefs: Preferences = fs::read(dir.join("receiver.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .filter(|p: &Preferences| p.settings.validate().is_ok())
+            .unwrap_or_default();
+        if cfg!(target_os = "android") && prefs.record_dir == "." {
+            prefs.record_dir = dir.to_string_lossy().into_owned();
+        }
+        prefs.plan = prefs.plan.min(plans.len() - 1);
+        prefs.palette = prefs.palette.min(palettes.len() - 1);
+        prefs.zoom = prefs.zoom.clamp(1., 128.);
+        prefs.step = prefs.step.clamp(1, 1000000);
+        let demo = prefs.settings.source.kind == Input::Demo;
+        let mut radio = Self {
+            rate: prefs.settings.source.rate,
+            prefs,
+            dir,
+            session: None,
+            active: 0,
+            levels: vec![],
+            samples: 0,
+            note: String::new(),
+            scope: Default::default(),
+            plans,
+            palettes,
+            recording: Paths::default(),
+            scan: None,
+            name: String::new(),
+            show_controls: !cfg!(target_os = "android"),
+            stopping: false,
+        };
+        if demo {
+            // A new installation opens on a live test signal with no sound or external I/O.
+            let s = &radio.prefs.settings;
+            if s.udp_audio.is_empty() && s.udp_iq.is_empty() && s.rigctl.is_empty() {
+                radio.prefs.settings.audio = false;
+                radio.start();
+            }
+        }
+        radio
+    }
+    fn store(&mut self) {
+        let path = self.dir.join("receiver.json");
+        let result = (|| -> anyhow::Result<()> {
+            fs::create_dir_all(&self.dir)?;
+            let tmp = path.with_extension("tmp");
+            fs::write(&tmp, serde_json::to_vec_pretty(&self.prefs)?)?;
+            fs::rename(tmp, path)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.note = format!("Cannot save settings ({e})");
+        }
+    }
+    fn start(&mut self) {
+        self.store();
+        self.scope = Default::default();
+        self.samples = 0;
+        self.levels.clear();
+        self.stopping = false;
+        self.note = "Opening source…".into();
+        self.session = Some(Session::start(
+            self.prefs.settings.clone(),
+            RunOptions {
+                realtime: true,
+                ..Default::default()
+            },
+        ));
+    }
+    fn stop(&mut self) {
+        self.send(Control::Stop);
+        self.stopping = true;
+        self.scan = None;
+    }
+    fn send(&self, cmd: Control) {
+        if let Some(session) = &self.session {
+            let _ = session.commands.send(cmd);
+        }
+    }
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(s) = &self.session else {
+            self.rate = self.prefs.settings.source.rate.clamp(8000, 50000000);
+            return;
+        };
+        let mut ended = false;
+        for e in s.events.try_iter() {
+            match e {
+                Event::Started(rate) => {
+                    self.rate = rate;
+                    self.prefs.settings.source.rate = rate;
+                    if self.note.starts_with("Opening") {
+                        self.note.clear();
+                    }
+                }
+                Event::Warning(w) => self.note = w,
+                Event::Remote(t) => self.prefs.settings.tuning = t,
+                Event::Ended(res) => {
+                    self.note = match res {
+                        Ok(report) => format!("Stopped · {} samples", report.samples),
+                        Err(err) => format!("{err:#}"),
+                    };
+                    ended = true;
+                }
+            }
+        }
+        for frame in s.display.try_iter() {
+            self.levels = frame.levels;
+            self.samples = frame.samples;
+            self.scope.push(
+                ctx,
+                &frame.bins,
+                &self.prefs,
+                &self.palettes[self.prefs.palette],
+            );
+        }
+        if ended {
+            self.session = None;
+            self.stopping = false;
+            self.scan = None;
+            self.recording = Paths::default();
+        }
+        ctx.request_repaint_after(Duration::from_millis(25));
+    }
+    fn recall(&mut self, i: usize) {
+        let p = &mut self.prefs;
+        let b = &p.bookmarks[i];
+        if select_frequency(
+            &mut p.settings.tuning,
+            self.active,
+            b.hz,
+            self.rate,
+            tunable(p.settings.source.kind) || self.session.is_none(),
+        ) {
+            let v = &mut p.settings.tuning.vfos[self.active];
+            v.mode = b.mode;
+            v.bandwidth = b.bw;
+        } else {
+            self.note = "Bookmark is outside this input's passband".into();
+        }
+    }
+    fn scanner(&mut self) {
+        if let Some((i, deadline)) = self.scan {
+            if self.prefs.bookmarks.is_empty() {
+                self.scan = None;
+            } else if self
+                .levels
+                .get(self.active)
+                .is_some_and(|&db| db >= self.prefs.scan_db)
+            {
+                self.scan = Some((i, Instant::now() + Duration::from_secs(1)));
+            } else if Instant::now() > deadline {
+                let next = (i + 1) % self.prefs.bookmarks.len();
+                self.recall(next);
+                self.scan = Some((next, Instant::now() + Duration::from_millis(450)));
+            }
+        }
+    }
+}
+impl eframe::App for Radio {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll(ctx);
+        let old = self.prefs.settings.tuning.clone();
+        self.scanner();
+        let compact = ctx.screen_rect().width() < 760.;
+        egui::TopBottomPanel::top("transport").show(ctx, |ui| {
+            self.header(ui, compact);
+        });
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let live = self.session.is_some();
+                ui.colored_label(
+                    if live { MINT } else { Color32::GRAY },
+                    if live { "●  LIVE" } else { "○  IDLE" },
+                );
+                ui.monospace(format!(
+                    "{:?}   {:.3} MS/s   {:.1} s",
+                    self.prefs.settings.source.kind,
+                    self.rate as f32 / 1e6,
+                    self.samples as f64 / self.rate.max(1) as f64
+                ));
+                if self.recording != Paths::default() {
+                    ui.colored_label(Color32::LIGHT_RED, "● REC");
+                }
+                if self.scan.is_some() {
+                    ui.colored_label(AMBER, "SCAN");
+                }
+                if !self.note.is_empty() {
+                    ui.colored_label(AMBER, &self.note);
+                }
+            });
+        });
+        if self.show_controls && !compact {
+            egui::SidePanel::left("controls")
+                .resizable(false)
+                .exact_width(294.)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
+                });
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(BG))
+            .show(ctx, |ui| {
+                if compact && self.show_controls {
+                    egui::Frame::new()
+                        .inner_margin(10)
+                        .fill(PANEL)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
+                        });
+                } else {
+                    self.scope(ui);
+                }
+            });
+        if let Some(file) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+            && self.session.is_none()
+        {
+            let src = &mut self.prefs.settings.source;
+            src.kind = if file
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("wav"))
+            {
+                Input::Wav
+            } else {
+                Input::Raw
+            };
+            src.address = file.to_string_lossy().into_owned();
+            self.show_controls = true;
+        }
+        if old != self.prefs.settings.tuning {
+            self.send(Control::Tune(self.prefs.settings.tuning.clone()));
+        }
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.stop();
+        self.store();
+    }
+}

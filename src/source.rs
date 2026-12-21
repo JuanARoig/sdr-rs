@@ -1,0 +1,443 @@
+//! I/Q inputs. All sources emit normalized, time-ordered complex samples.
+use crate::protocol;
+use anyhow::{Context, Result, bail, ensure};
+use rustfft::num_complex::Complex32 as C;
+use serde::{Deserialize, Serialize};
+use std::{
+    f32::consts::TAU,
+    fs::File,
+    io::{BufReader, Read, Write},
+    net::{TcpStream, ToSocketAddrs, UdpSocket},
+    time::Duration,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Input {
+    Demo,
+    Wav,
+    Raw,
+    RtlTcp,
+    Tcp,
+    Udp,
+    Sdrpp,
+    Rtl,
+    Soapy,
+    Soundcard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Format {
+    Cu8,
+    Cs8,
+    Cs16,
+    Cf32,
+}
+impl Format {
+    pub fn width(self) -> usize {
+        match self {
+            Self::Cu8 | Self::Cs8 => 2,
+            Self::Cs16 => 4,
+            Self::Cf32 => 8,
+        }
+    }
+    pub fn decode(self, bytes: &[u8]) -> C {
+        let component = |b: &[u8]| match self {
+            Self::Cu8 => (b[0] as f32 - 127.5) / 127.5,
+            Self::Cs8 => (b[0] as i8) as f32 / 128.,
+            Self::Cs16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.,
+            Self::Cf32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        };
+        C::new(component(bytes), component(&bytes[self.width() / 2..]))
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceConfig {
+    pub kind: Input,
+    pub address: String,
+    pub rate: u32,
+    pub center: u64,
+    pub format: Format,
+    pub gain: Option<f32>,
+    pub ppm: i32,
+    pub device: usize,
+    pub repeat: bool,
+}
+impl Default for SourceConfig {
+    fn default() -> Self {
+        Self {
+            kind: Input::Demo,
+            address: String::new(),
+            rate: 1024000,
+            center: 100000000,
+            format: Format::Cu8,
+            gain: None,
+            ppm: 0,
+            device: 0,
+            repeat: false,
+        }
+    }
+}
+impl SourceConfig {
+    pub fn paced(&self) -> bool {
+        matches!(self.kind, Input::Demo | Input::Raw | Input::Wav)
+    }
+    pub fn open(&self) -> Result<Box<dyn Source>> {
+        if !matches!(self.kind, Input::Wav | Input::Sdrpp) {
+            validate_rate(self.rate)?;
+        }
+        let rate = self.rate;
+        let addr = &self.address;
+        match self.kind {
+            Input::Demo => Ok(Box::new(Demo::new(rate))),
+            Input::Raw | Input::Wav => {
+                let mut src = FileInput {
+                    cfg: self.clone(),
+                    reader: FileReader::open(self)?,
+                };
+                if let FileReader::Wav(w) = &src.reader {
+                    src.cfg.rate = w.spec().sample_rate;
+                }
+                validate_rate(src.rate())?;
+                Ok(Box::new(src))
+            }
+            Input::RtlTcp | Input::Tcp => {
+                let mut stream = connect(addr)?;
+                let rtl = self.kind == Input::RtlTcp;
+                if rtl {
+                    let mut header = [0; 12];
+                    stream.read_exact(&mut header)?;
+                    ensure!(
+                        &header[..4] == b"RTL0",
+                        "Expected rtl_tcp dongle information"
+                    );
+                    rtl_cmd(&mut stream, 2, rate)?;
+                    rtl_cmd(&mut stream, 1, self.center.try_into()?)?;
+                    rtl_cmd(&mut stream, 5, self.ppm as u32)?;
+                    rtl_cmd(&mut stream, 3, self.gain.is_some() as u32)?;
+                    if let Some(g) = self.gain {
+                        rtl_cmd(&mut stream, 4, (g * 10.).round() as i32 as u32)?;
+                    }
+                }
+                Ok(Box::new(TcpInput {
+                    reader: BufReader::new(stream),
+                    rate,
+                    rtl,
+                    format: if rtl { Format::Cu8 } else { self.format },
+                }))
+            }
+            Input::Udp => {
+                let socket = UdpSocket::bind(addr)?;
+                socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+                Ok(Box::new(UdpInput {
+                    socket,
+                    rate,
+                    format: self.format,
+                    buf: vec![0; 65536],
+                    pos: 0,
+                    len: 0,
+                }))
+            }
+            Input::Sdrpp => Ok(Box::new(protocol::Client::open(
+                connect(addr)?,
+                self.center,
+            )?)),
+            #[cfg(all(
+                feature = "rtl",
+                any(target_os = "linux", target_os = "macos", target_os = "windows")
+            ))]
+            Input::Rtl => rtl::open(self),
+            #[cfg(feature = "soapy")]
+            Input::Soapy => soapy::open(self),
+            #[cfg(feature = "audio")]
+            Input::Soundcard => crate::audio::input(rate),
+            #[allow(unreachable_patterns)]
+            _ => bail!("The {:?} input is unavailable in this build", self.kind),
+        }
+    }
+}
+pub fn validate_rate(rate: u32) -> Result<()> {
+    ensure!(
+        (8000..=50000000).contains(&rate),
+        "I/Q rate must be 8 kHz to 50 MHz"
+    );
+    Ok(())
+}
+fn connect(address: &str) -> Result<TcpStream> {
+    let mut last = None;
+    for addr in address.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+            Ok(s) => {
+                s.set_read_timeout(Some(Duration::from_secs(2)))?;
+                s.set_write_timeout(Some(Duration::from_secs(2)))?;
+                s.set_nodelay(true)?;
+                return Ok(s);
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    bail!(
+        "Could not connect to {address} ({})",
+        last.context("No addresses found")?
+    )
+}
+pub trait Source {
+    fn rate(&self) -> u32;
+    /// Return zero only at end of input.
+    fn read(&mut self, dst: &mut [C]) -> Result<usize>;
+    fn tune(&mut self, _hz: u64) -> Result<()> {
+        bail!("Input has a fixed center frequency")
+    }
+}
+
+struct Demo {
+    rate: u32,
+    t: u32,
+    random: u32,
+}
+impl Demo {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            t: 0,
+            random: 99,
+        }
+    }
+}
+impl Source for Demo {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+        for v in &mut *dst {
+            let t = TAU * self.t as f32 / self.rate as f32;
+            self.t = (self.t + 1) % self.rate;
+            let mut noise = || {
+                self.random = self.random.wrapping_mul(1664525).wrapping_add(1013904223);
+                self.random as i32 as f32 * (0.009 / i32::MAX as f32)
+            };
+            *v = C::new(noise(), noise()) + C::from_polar(0.38, 1.8 * (1000. * t).sin());
+            if self.rate >= 150000 {
+                *v += C::from_polar(0.16 + 0.09 * (600. * t).sin(), -60000. * t);
+            }
+            if self.rate >= 200000 && (self.t * 4 / self.rate).is_multiple_of(2) {
+                *v += C::from_polar(0.18, 85000. * t);
+            }
+            if self.rate >= 700000 {
+                *v += C::from_polar(0.22, 245000. * t + 55. * (800. * t).sin());
+            }
+        }
+        Ok(dst.len())
+    }
+}
+
+enum FileReader {
+    Wav(hound::WavReader<BufReader<File>>),
+    Raw(BufReader<File>),
+}
+impl FileReader {
+    fn open(cfg: &SourceConfig) -> Result<Self> {
+        let f = BufReader::new(
+            File::open(&cfg.address).with_context(|| format!("Opening {}", cfg.address))?,
+        );
+        if cfg.kind == Input::Raw {
+            return Ok(Self::Raw(f));
+        }
+        let w = hound::WavReader::new(f)?;
+        ensure!(w.spec().channels == 2, "Expected a two-channel I/Q WAV");
+        Ok(Self::Wav(w))
+    }
+    fn read(&mut self, dst: &mut [C], format: Format) -> Result<usize> {
+        match self {
+            Self::Raw(r) => raw_read(r, format, dst),
+            Self::Wav(w) => {
+                let spec = w.spec();
+                let div = 2f32.powi(spec.bits_per_sample as i32 - 1);
+                let mut next = || -> Result<Option<f32>> {
+                    if spec.sample_format == hound::SampleFormat::Float {
+                        Ok(w.samples::<f32>().next().transpose()?)
+                    } else {
+                        Ok(w.samples::<i32>()
+                            .next()
+                            .transpose()?
+                            .map(|s| s as f32 / div))
+                    }
+                };
+                for (i, x) in dst.iter_mut().enumerate() {
+                    let Some(re) = next()? else { return Ok(i) };
+                    *x = C::new(re, next()?.context("Missing Q sample")?);
+                }
+                Ok(dst.len())
+            }
+        }
+    }
+}
+struct FileInput {
+    cfg: SourceConfig,
+    reader: FileReader,
+}
+impl Source for FileInput {
+    fn rate(&self) -> u32 {
+        self.cfg.rate
+    }
+    fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+        let n = self.reader.read(dst, self.cfg.format)?;
+        if n == 0 && self.cfg.repeat {
+            self.reader = FileReader::open(&self.cfg)?;
+            return self.reader.read(dst, self.cfg.format);
+        }
+        Ok(n)
+    }
+}
+
+fn raw_read(r: &mut impl Read, fmt: Format, dst: &mut [C]) -> Result<usize> {
+    let mut bytes = [0; 8];
+    for (i, x) in dst.iter_mut().enumerate() {
+        if r.read(&mut bytes[..1])? == 0 {
+            return Ok(i);
+        }
+        r.read_exact(&mut bytes[1..fmt.width()])
+            .context("Incomplete I/Q pair")?;
+        *x = fmt.decode(&bytes);
+    }
+    Ok(dst.len())
+}
+fn rtl_cmd(w: &mut impl Write, op: u8, v: u32) -> Result<()> {
+    let mut packet = [op; 5];
+    packet[1..].copy_from_slice(&v.to_be_bytes());
+    w.write_all(&packet)?;
+    Ok(())
+}
+struct TcpInput {
+    reader: BufReader<TcpStream>,
+    rate: u32,
+    rtl: bool,
+    format: Format,
+}
+impl Source for TcpInput {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+        raw_read(&mut self.reader, self.format, dst)
+    }
+    fn tune(&mut self, hz: u64) -> Result<()> {
+        ensure!(self.rtl, "Raw TCP has no tuning command");
+        rtl_cmd(self.reader.get_mut(), 1, hz.try_into()?)
+    }
+}
+struct UdpInput {
+    socket: UdpSocket,
+    rate: u32,
+    format: Format,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+}
+impl Source for UdpInput {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+        let width = self.format.width();
+        if self.pos == self.len {
+            self.len = self.socket.recv(&mut self.buf)?;
+            self.pos = 0;
+            ensure!(
+                self.len > 0 && self.len.is_multiple_of(width),
+                "Invalid UDP I/Q length"
+            );
+        }
+        let count = ((self.len - self.pos) / width).min(dst.len());
+        for x in &mut dst[..count] {
+            *x = self.format.decode(&self.buf[self.pos..]);
+            self.pos += width;
+        }
+        Ok(count)
+    }
+}
+
+#[cfg(all(
+    feature = "rtl",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+mod rtl {
+    use super::*;
+    use rtlsdr_nusb::{Device, GainConfig, MaybeFuture, RxStream};
+    struct Rtl {
+        rx: RxStream,
+        device: Device,
+        rate: u32,
+    }
+    pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
+        let device = Device::builder()
+            .index(cfg.device)
+            .frequency_hz(cfg.center)
+            .sample_rate_hz(cfg.rate)
+            .correction_ppm(cfg.ppm)
+            .gain(cfg.gain.map_or(GainConfig::Auto, GainConfig::Manual))
+            .open()
+            .wait()?;
+        let mut rx = device.rx_stream()?;
+        rx.start().wait()?;
+        Ok(Box::new(Rtl {
+            rx,
+            device,
+            rate: cfg.rate,
+        }))
+    }
+    impl Source for Rtl {
+        fn rate(&self) -> u32 {
+            self.rate
+        }
+        fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+            let n = self.rx.read(dst, Some(Duration::from_secs(1))).wait()?;
+            ensure!(n > 0, "RTL-SDR timeout");
+            Ok(n)
+        }
+        fn tune(&mut self, hz: u64) -> Result<()> {
+            self.rx.stop().wait()?;
+            self.device.set_frequency_hz(hz).wait()?;
+            self.rx.start().wait()?;
+            Ok(())
+        }
+    }
+}
+#[cfg(feature = "soapy")]
+mod soapy {
+    use super::*;
+    use soapysdr::{Device, Direction::Rx, RxStream};
+    struct Soapy {
+        rx: RxStream<C>,
+        device: Device,
+        rate: u32,
+    }
+    pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
+        let device = Device::new(cfg.address.as_str())?;
+        device.set_sample_rate(Rx, 0, cfg.rate as f64)?;
+        device.set_frequency(Rx, 0, cfg.center as f64, ())?;
+        if device.has_gain_mode(Rx, 0)? {
+            device.set_gain_mode(Rx, 0, cfg.gain.is_none())?;
+        }
+        if let Some(db) = cfg.gain {
+            device.set_gain(Rx, 0, db as f64)?;
+        }
+        let rate = device.sample_rate(Rx, 0)?.round() as u32;
+        validate_rate(rate)?;
+        let mut rx = device.rx_stream::<C>(&[0])?;
+        rx.activate(None)?;
+        Ok(Box::new(Soapy { rx, device, rate }))
+    }
+    impl Source for Soapy {
+        fn rate(&self) -> u32 {
+            self.rate
+        }
+        fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+            Ok(self.rx.read(&mut [dst], 1_000_000)?)
+        }
+        fn tune(&mut self, hz: u64) -> Result<()> {
+            self.device.set_frequency(Rx, 0, hz as f64, ())?;
+            Ok(())
+        }
+    }
+}

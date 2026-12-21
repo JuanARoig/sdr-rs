@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Build a local debug APK without Gradle. The only application code is libsdrpp.so.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sdk="${ANDROID_HOME:?Set ANDROID_HOME to your Android SDK}"
+ndk="${ANDROID_NDK_HOME:-$sdk/ndk/28.2.13676358}"
+tools="$sdk/build-tools/35.0.0"
+case "$(uname)" in
+  Darwin) host=darwin-x86_64 ;;
+  Linux) host=linux-x86_64 ;;
+  *) echo "Use a Linux or macOS build host" >&2; exit 1 ;;
+esac
+llvm="$ndk/toolchains/llvm/prebuilt/$host/bin"
+out="$PWD/target/apk"
+mkdir -p "$out"
+targets=("${@:-arm64-v8a}")
+libs=()
+for abi in "${targets[@]}"; do
+  case "$abi" in
+    arm64-v8a) target=aarch64-linux-android ;;
+    armeabi-v7a) target=armv7-linux-androideabi ;;
+    x86_64) target=x86_64-linux-android ;;
+    x86) target=i686-linux-android ;;
+    *) echo "Unknown Android ABI $abi" >&2; exit 1 ;;
+  esac
+  triple=${target/armv7-/armv7a-}
+  key=$(echo "$target" | tr '[:lower:]-' '[:upper:]_')
+  export "CARGO_TARGET_${key}_LINKER=$llvm/${triple}28-clang"
+  cargo build --locked --lib --release --target "$target"
+  mkdir -p "$out/lib/$abi"
+  cp "target/$target/release/libsdrpp.so" "$out/lib/$abi/"
+  libs+=("lib/$abi/libsdrpp.so")
+done
+"$tools/aapt2" link -I "$sdk/platforms/android-35/android.jar" \
+    --manifest android/app/src/main/AndroidManifest.xml -o "$out/raw.apk"
+cd "$out"
+zip -q -0 raw.apk "${libs[@]}"
+"$tools/zipalign" -f -P 16 4 raw.apk aligned.apk
+if [[ ! -f debug.keystore ]]; then
+    keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
+        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Android Debug'
+fi
+"$tools/apksigner" sign --ks debug.keystore --ks-pass pass:android --out sdrpp-debug.apk aligned.apk
+"$tools/apksigner" verify --verbose sdrpp-debug.apk

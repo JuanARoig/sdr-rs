@@ -1,0 +1,434 @@
+//! Streaming receiver. A VFO retains its filter, oscillator and clock state across input blocks.
+use rustfft::{Fft, FftPlanner, num_complex::Complex32 as C};
+use serde::{Deserialize, Serialize};
+use std::{
+    f32::consts::{PI, TAU},
+    sync::Arc,
+};
+
+pub const AUDIO_RATE: u32 = 48_000;
+pub type Frame = [f32; 2];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, clap::ValueEnum)]
+#[allow(clippy::upper_case_acronyms)]
+pub enum Mode {
+    NFM,
+    WFM,
+    AM,
+    USB,
+    LSB,
+    DSB,
+    CW,
+    RAW,
+}
+
+impl Mode {
+    pub const ALL: [Self; 8] = [
+        Self::NFM,
+        Self::WFM,
+        Self::AM,
+        Self::USB,
+        Self::LSB,
+        Self::DSB,
+        Self::CW,
+        Self::RAW,
+    ];
+    pub fn bandwidth(self) -> u32 {
+        match self {
+            Self::NFM => 12500,
+            Self::WFM => 180000,
+            Self::AM => 10000,
+            Self::USB | Self::LSB => 2700,
+            Self::DSB => 5400,
+            Self::CW => 500,
+            Self::RAW => 40000,
+        }
+    }
+    pub fn shift(self, bw: u32) -> f32 {
+        match self {
+            Self::USB => bw as f32 * 0.5 + 150.,
+            Self::LSB => -(bw as f32 * 0.5 + 150.),
+            _ => 0.,
+        }
+    }
+}
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vfo {
+    pub offset: i32,
+    pub mode: Mode,
+    pub bandwidth: u32,
+    pub squelch: f32,
+    pub volume: f32,
+    pub muted: bool,
+    pub stereo: bool,
+    pub deemphasis: u32,
+    pub pitch: u32,
+    pub agc: bool,
+}
+impl Default for Vfo {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            mode: Mode::NFM,
+            bandwidth: 12500,
+            squelch: -120.,
+            volume: 0.45,
+            muted: false,
+            stereo: true,
+            deemphasis: 75,
+            pitch: 700,
+            agc: true,
+        }
+    }
+}
+impl Vfo {
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.bandwidth = mode.bandwidth();
+    }
+    pub fn limits(&self) -> (f32, f32) {
+        let c = self.offset as f32 + self.mode.shift(self.bandwidth);
+        (
+            c - self.bandwidth as f32 * 0.5,
+            c + self.bandwidth as f32 * 0.5,
+        )
+    }
+}
+
+struct Osc {
+    value: C,
+    step: C,
+    count: u16,
+}
+impl Osc {
+    fn new(hz: f32, rate: f32) -> Self {
+        Self {
+            value: C::ONE,
+            step: C::from_polar(1., TAU * hz / rate),
+            count: 0,
+        }
+    }
+    fn tick(&mut self) -> C {
+        let v = self.value;
+        self.value *= self.step;
+        self.count += 1;
+        if self.count == 1024 {
+            self.value /= self.value.norm();
+            self.count = 0;
+        }
+        v
+    }
+}
+
+// Symmetric half-band FIR. Only alternate taps and the center have nonzero coefficients.
+#[derive(Default)]
+struct HalfBand {
+    ring: [C; 32],
+    next: usize,
+}
+impl HalfBand {
+    #[inline]
+    fn push(&mut self, x: C) -> Option<C> {
+        let i = self.next;
+        self.ring[i] = x;
+        self.next = (i + 1) & 31;
+        if i & 1 == 0 {
+            return None;
+        }
+        let at = |d: usize| self.ring[(i + 32 - d) & 31];
+        let mut y = at(15) * 0.5;
+        for (k, w) in [
+            -0.0017004, 0.0029373, -0.0067301, 0.0140939, -0.026785, 0.049098, -0.096938, 0.31562,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            y += (at(k * 2) + at(30 - k * 2)) * w;
+        }
+        Some(y)
+    }
+}
+
+// Windowed-sinc polyphase FIR. Integer scheduling avoids drift for arbitrary device rates.
+// Each bank filters and interpolates in the same dot product, after coarse decimation.
+struct Resampler {
+    history: Vec<C>,
+    bank: Vec<Vec<f32>>,
+    cursor: usize,
+    clock: u64,
+    input: u64,
+    output: u64,
+}
+impl Resampler {
+    fn new(input: u32, divider: u32, output: u32, cutoff: f32, taps: usize) -> Self {
+        let input_rate = input as f32 / divider as f32;
+        let fc = (cutoff / input_rate)
+            .min(0.475)
+            .min(0.475 * output as f32 / input_rate);
+        let phases = if input == output * divider { 1 } else { 64 };
+        let bank = (0..phases)
+            .map(|p| {
+                let mut coeff: Vec<_> = (0..taps)
+                    .map(|i| {
+                        let t = i as f32 - (taps / 2) as f32 + p as f32 / phases as f32;
+                        let sinc = if t.abs() < 1e-6 {
+                            2. * fc
+                        } else {
+                            (TAU * fc * t).sin() / (PI * t)
+                        };
+                        sinc * (0.54 - 0.46 * (TAU * i as f32 / (taps - 1) as f32).cos())
+                    })
+                    .collect();
+                let sum = coeff.iter().sum::<f32>();
+                for c in &mut coeff {
+                    *c /= sum;
+                }
+                coeff
+            })
+            .collect();
+        Self {
+            history: vec![C::ZERO; taps * 2],
+            bank,
+            cursor: 0,
+            clock: 0,
+            input: input as u64,
+            output: output as u64 * divider as u64,
+        }
+    }
+    #[inline]
+    fn push(&mut self, x: C, mut emit: impl FnMut(C)) {
+        let n = self.history.len() / 2;
+        self.history[self.cursor] = x;
+        self.history[self.cursor + n] = x;
+        self.cursor = (self.cursor + 1) % n;
+        self.clock += self.output;
+        while self.clock >= self.input {
+            self.clock -= self.input;
+            let p = (self.clock * self.bank.len() as u64 / self.output) as usize;
+            let mut y = C::ZERO;
+            for (&s, &w) in self.history[self.cursor..self.cursor + n]
+                .iter()
+                .zip(&self.bank[p])
+            {
+                y += s * w;
+            }
+            emit(y);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Detector {
+    previous: C,
+    dc: C,
+    level: f32,
+    envelope: f32,
+    deemph: C,
+    pilot: C,
+    phase: f32,
+    blend: f32,
+}
+impl Detector {
+    fn detect(&mut self, x: C, config: &Vfo, bfo: &mut Osc, rate: f32) -> C {
+        self.level += (x.norm_sqr() - self.level) * (60. / rate);
+        match config.mode {
+            Mode::RAW => x,
+            Mode::AM => C::new(x.norm(), 0.),
+            Mode::CW | Mode::USB | Mode::LSB | Mode::DSB => C::new((x * bfo.tick()).re, 0.),
+            Mode::WFM | Mode::NFM => {
+                let dev = if config.mode == Mode::WFM {
+                    75000.
+                } else {
+                    2500.
+                };
+                let audio = (x * self.previous.conj()).arg() * (rate / (TAU * dev));
+                self.previous = x;
+                if config.mode == Mode::WFM && config.stereo {
+                    // Quadrature lock-in tracks the 19 kHz pilot. Recreate the 38 kHz
+                    // suppressed carrier from twice the pilot phase and blend on lock.
+                    let reference = C::from_polar(1., self.phase);
+                    self.phase = (self.phase + TAU * 19000. / rate) % TAU;
+                    self.pilot += (reference.conj() * audio - self.pilot) * (TAU * 30. / rate);
+                    let power = self.pilot.norm_sqr();
+                    let target = ((power - 0.0001) * 1500.).clamp(0., 1.);
+                    self.blend += (target - self.blend) * (25. / rate);
+                    let p = self.pilot * reference;
+                    let carrier = 2. * p.re * p.im / power.max(1e-8);
+                    C::new(audio, audio * carrier * 2. * self.blend)
+                } else {
+                    C::new(audio, 0.)
+                }
+            }
+        }
+    }
+    fn finish(&mut self, mut x: C, config: &Vfo) -> Frame {
+        if config.mode != Mode::RAW {
+            self.dc += (x - self.dc) * 0.0039;
+            x -= self.dc;
+            if matches!(config.mode, Mode::WFM | Mode::NFM) && config.deemphasis > 0 {
+                self.deemph += (x - self.deemph) / (1. + 0.048 * config.deemphasis as f32);
+                x = self.deemph;
+            }
+            x = C::new(x.re + x.im, x.re - x.im);
+            if config.agc {
+                let peak = x.re.abs().max(x.im.abs());
+                self.envelope +=
+                    (peak - self.envelope) * if peak > self.envelope { 0.04 } else { 0.0001 };
+                x *= 0.65 / self.envelope.max(0.0065);
+            }
+        }
+        let g = if config.muted
+            || (config.squelch > -120. && self.level < 10_f32.powf(config.squelch / 10.))
+        {
+            0.
+        } else {
+            config.volume
+        };
+        [(x.re * g).clamp(-1., 1.), (x.im * g).clamp(-1., 1.)]
+    }
+}
+
+pub struct Channel {
+    config: Vfo,
+    mixer: Osc,
+    bfo: Osc,
+    coarse: Vec<HalfBand>,
+    channel: Resampler,
+    detector: Detector,
+    audio: Option<Resampler>,
+    rate: u32,
+}
+impl Channel {
+    pub fn new(config: &Vfo, sample_rate: u32) -> Self {
+        let bw = config.bandwidth.clamp(100, 350000);
+        let shift = config.mode.shift(bw);
+        let rate = if config.mode == Mode::WFM {
+            240000
+        } else {
+            AUDIO_RATE
+        };
+        let mut div = 1;
+        let mut coarse = vec![];
+        while sample_rate / (div * 2) >= rate.max(2 * bw) {
+            coarse.push(HalfBand::default());
+            div *= 2;
+        }
+        let taps = match config.mode {
+            Mode::CW => 385,
+            Mode::USB | Mode::LSB => 255,
+            Mode::WFM => 79,
+            _ => 127,
+        };
+        Self {
+            config: config.clone(),
+            mixer: Osc::new(-(config.offset as f32 + shift), sample_rate as f32),
+            bfo: Osc::new(
+                if config.mode == Mode::CW {
+                    config.pitch as f32
+                } else {
+                    shift
+                },
+                rate as f32,
+            ),
+            coarse,
+            channel: Resampler::new(sample_rate, div, rate, bw as f32 * 0.5, taps),
+            detector: Detector::default(),
+            rate,
+            audio: match config.mode {
+                Mode::WFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 15000., 161)),
+                Mode::NFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 3600., 63)),
+                _ => None,
+            },
+        }
+    }
+    pub fn update(&mut self, config: &Vfo, rate: u32) {
+        let c = &self.config;
+        if (config.offset, config.mode, config.bandwidth, config.pitch)
+            != (c.offset, c.mode, c.bandwidth, c.pitch)
+        {
+            *self = Self::new(config, rate)
+        } else {
+            self.config = config.clone();
+        }
+    }
+    pub fn level(&self) -> f32 {
+        10. * self.detector.level.max(1e-15).log10()
+    }
+    pub fn process(&mut self, input: &[C], out: &mut Vec<Frame>) {
+        out.clear();
+        let Self {
+            mixer,
+            coarse,
+            channel,
+            detector,
+            bfo,
+            config,
+            rate,
+            audio,
+        } = self;
+        'samples: for &sample in input {
+            let mut x = sample * mixer.tick();
+            for stage in &mut *coarse {
+                let Some(y) = stage.push(x) else {
+                    continue 'samples;
+                };
+                x = y;
+            }
+            channel.push(x, |iq| {
+                let detected = detector.detect(iq, config, bfo, *rate as f32);
+                if let Some(filter) = audio {
+                    filter.push(detected, |s| out.push(detector.finish(s, config)));
+                } else {
+                    out.push(detector.finish(detected, config));
+                }
+            });
+        }
+    }
+}
+
+pub struct Spectrum {
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    history: Vec<C>,
+    buf: Vec<C>,
+    scratch: Vec<C>,
+    cursor: usize,
+}
+impl Spectrum {
+    pub fn new(size: usize) -> Self {
+        let fft = FftPlanner::new().plan_fft_forward(size);
+        let scratch = vec![C::ZERO; fft.get_inplace_scratch_len()];
+        let window = (0..size)
+            .map(|i| (1. - (TAU * i as f32 / size as f32).cos()) / size as f32)
+            .collect();
+        Self {
+            fft,
+            window,
+            history: vec![C::ZERO; size],
+            buf: vec![C::ZERO; size],
+            scratch,
+            cursor: 0,
+        }
+    }
+    pub fn feed(&mut self, input: &[C]) {
+        let n = self.buf.len();
+        for &x in &input[input.len().saturating_sub(n)..] {
+            self.history[self.cursor] = x;
+            self.cursor = (self.cursor + 1) % n;
+        }
+    }
+    pub fn bins(&mut self) -> Vec<f32> {
+        let n = self.buf.len();
+        for (i, x) in self.buf.iter_mut().enumerate() {
+            *x = self.history[(i + self.cursor) % n] * self.window[i];
+        }
+        self.fft
+            .process_with_scratch(&mut self.buf, &mut self.scratch);
+        self.buf.rotate_left(n / 2);
+        self.buf
+            .iter()
+            .map(|x| 10. * x.norm_sqr().max(1e-16).log10())
+            .collect()
+    }
+}

@@ -1,0 +1,101 @@
+use rustfft::num_complex::Complex32 as C;
+use sdrpp::dsp::{Channel, Frame, Mode, Spectrum, Vfo};
+use std::f32::consts::TAU;
+
+fn generate(rate: u32, hz: f32, mode: Mode) -> Vec<C> {
+    (0..rate / 4)
+        .map(|i| {
+            let t = i as f32 * TAU / rate as f32;
+            let audio = (t * 1000.).sin();
+            let (amp, modulation) = match mode {
+                Mode::NFM => (0.7, 1.5 * audio),
+                Mode::WFM => (0.7, 50. * audio),
+                Mode::AM => (0.5 + 0.3 * audio, 0.),
+                Mode::CW => (0.7, 0.),
+                Mode::LSB => (0.7, -1000. * t),
+                _ => (0.7, 1000. * t),
+            };
+            C::from_polar(amp, hz * t + modulation)
+        })
+        .collect()
+}
+fn tone(frames: &[Frame], hz: f32) -> f32 {
+    let last = &frames[frames.len() - 4800..];
+    last.iter()
+        .enumerate()
+        .map(|(i, f)| C::from_polar(f[0], hz * TAU * i as f32 / 48000.))
+        .sum::<C>()
+        .norm()
+        / 2400.
+}
+#[test]
+fn every_radio_mode_recovers_its_test_tone() {
+    for mode in Mode::ALL {
+        let vfo = Vfo {
+            mode,
+            bandwidth: mode.bandwidth(),
+            offset: 180000,
+            ..Default::default()
+        };
+        let mut channel = Channel::new(&vfo, 1024000);
+        let mut out = vec![];
+        channel.process(&generate(1024000, 180000., mode), &mut out);
+        assert_eq!(out.len(), 12000, "{mode:?}");
+        let target = tone(&out, if mode == Mode::CW { 700. } else { 1000. });
+        let noise = tone(&out, 1200.);
+        assert!(
+            target > 0.10 && target > noise * 40.,
+            "{mode:?} {target} {noise}"
+        );
+    }
+}
+#[test]
+fn rejects_opposite_sideband_and_obeys_squelch() {
+    let input = generate(240000, 0., Mode::USB);
+    let mut vfo = Vfo {
+        mode: Mode::LSB,
+        bandwidth: 2700,
+        agc: false,
+        ..Default::default()
+    };
+    let mut out = vec![];
+    Channel::new(&vfo, 240000).process(&input, &mut out);
+    assert!(tone(&out, 1000.) < 0.005);
+    vfo.mode = Mode::USB;
+    vfo.squelch = 0.;
+    Channel::new(&vfo, 240000).process(&input, &mut out);
+    assert!(out.iter().all(|&x| x == [0.; 2]));
+}
+#[test]
+fn arbitrary_block_boundaries_preserve_phase_and_rate() {
+    let input = generate(250003, 0., Mode::NFM);
+    let mut reference = vec![];
+    Channel::new(&Vfo::default(), 250003).process(&input, &mut reference);
+    let mut channel = Channel::new(&Vfo::default(), 250003);
+    let mut actual = vec![];
+    let mut block = vec![];
+    for part in input.chunks(137) {
+        channel.process(part, &mut block);
+        actual.extend_from_slice(&block);
+    }
+    assert_eq!(actual, reference);
+    assert!(actual.len().abs_diff(input.len() * 48000 / 250003) <= 1);
+}
+#[test]
+fn calibrated_fft_orders_negative_frequencies_first() {
+    let mut fft = Spectrum::new(4096);
+    let tone: Vec<_> = (0..4096)
+        .map(|i| C::from_polar(0.5, -TAU * 100. * i as f32 / 4096.))
+        .collect();
+    for block in tone.chunks(79) {
+        fft.feed(block);
+    }
+    let bins = fft.bins();
+    let (i, db) = bins
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap();
+    assert_eq!(i, 1948);
+    assert!((*db + 6.0206).abs() < 0.01);
+}
