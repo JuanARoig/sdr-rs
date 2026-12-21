@@ -11042,11 +11042,11 @@ io	cfg1	1	0	0	static any_tone_starts_and_rejects_unlisted_tones: TestDescAndFn =
 io	cfg5	3	2	0	fn any_tone_starts_and_rejects_unlisted_tones::{closure#0}(_1: &{closure@tests/io.rs:891:1: 908:2}) -> Result<(), std::string::String>
 io	cfg860	27	40	13	fn any_tone_starts_and_rejects_unlisted_tones() -> Result<(), anyhow::Error>
 io	cfg1	1	0	0	static toggle_rig_and_plugins_without_reopening_input: TestDescAndFn =
-io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#0}(_1: &{closure@tests/io.rs:911:1: 983:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#0}(_1: &{closure@tests/io.rs:911:1: 985:2}) -> Result<(), std::string::String>
 io	cfg861	476	849	207	fn toggle_rig_and_plugins_without_reopening_input() -> Result<(), anyhow::Error>
-io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#0}(_1: &{closure@tests/io.rs:936:16: 936:18}) -> Result<Event, std::sync::mpmc::RecvTimeoutError>
-io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#1}(_1: &{closure@tests/io.rs:940:16: 940:21}, _2: Control) -> ()
-io	cfg862	7	7	2	fn toggle_rig_and_plugins_without_reopening_input::{closure#2}(_1: &{closure@tests/io.rs:963:17: 963:22}, _2: Vec<std::string::String>) -> ()
+io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#0}(_1: &{closure@tests/io.rs:938:16: 938:18}) -> Result<Event, std::sync::mpmc::RecvTimeoutError>
+io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#1}(_1: &{closure@tests/io.rs:942:16: 942:21}, _2: Control) -> ()
+io	cfg862	7	7	2	fn toggle_rig_and_plugins_without_reopening_input::{closure#2}(_1: &{closure@tests/io.rs:965:17: 965:22}, _2: Vec<std::string::String>) -> ()
 io	cfg10	2	1	0	fn main() -> ExitCode
 plugin	cfg863	5	4	1	fn sdr_rs_create_v1(_1: u32) -> *mut c_void
 plugin	cfg864	12	12	0	fn sdr_rs_process_v1(_1: *mut c_void, _2: *mut f32, _3: usize, _4: u64) -> i32

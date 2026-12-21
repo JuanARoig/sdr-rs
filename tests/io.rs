@@ -914,6 +914,8 @@ fn toggle_rig_and_plugins_without_reopening_input() -> Result<()> {
     let local = TcpListener::bind("127.0.0.1:0")?;
     let addr = local.local_addr()?;
     let mut s = Settings {
+        // A missing audio device would insert a warning among the rig events.
+        audio: false,
         rigctl: addr.to_string(),
         ..Default::default()
     };
