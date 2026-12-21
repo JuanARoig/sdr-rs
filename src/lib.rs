@@ -3,9 +3,11 @@ pub mod audio;
 pub mod dsp;
 pub mod engine;
 pub mod protocol;
+mod rds;
 mod rig;
 pub mod sink;
 pub mod source;
+mod spyserver;
 
 #[cfg(feature = "gui")]
 pub mod gui;

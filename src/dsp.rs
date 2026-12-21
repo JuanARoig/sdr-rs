@@ -228,6 +228,7 @@ struct Detector {
     pilot: C,
     phase: f32,
     blend: f32,
+    rds: Option<Box<crate::rds::Decoder>>,
 }
 impl Detector {
     fn detect(&mut self, x: C, config: &Vfo, bfo: &mut Osc, rate: f32) -> C {
@@ -244,6 +245,9 @@ impl Detector {
                 };
                 let audio = (x * self.previous.conj()).arg() * (rate / (TAU * dev));
                 self.previous = x;
+                if let Some(rds) = &mut self.rds {
+                    rds.push(audio);
+                }
                 if config.mode == Mode::WFM && config.stereo {
                     // Quadrature lock-in tracks the 19 kHz pilot. Recreate the 38 kHz
                     // suppressed carrier from twice the pilot phase and blend on lock.
@@ -254,7 +258,9 @@ impl Detector {
                     let target = ((power - 0.0001) * 1500.).clamp(0., 1.);
                     self.blend += (target - self.blend) * (25. / rate);
                     let p = self.pilot * reference;
-                    let carrier = 2. * p.re * p.im / power.max(1e-8);
+                    // The pilot is a sine. Its analytic phase is delayed by π/2,
+                    // so doubling its phase also flips the subcarrier sign.
+                    let carrier = -2. * p.re * p.im / power.max(1e-8);
                     C::new(audio, audio * carrier * 2. * self.blend)
                 } else {
                     C::new(audio, 0.)
@@ -333,7 +339,10 @@ impl Channel {
             ),
             coarse,
             channel: Resampler::new(sample_rate, div, rate, bw as f32 * 0.5, taps),
-            detector: Detector::default(),
+            detector: Detector {
+                rds: (config.mode == Mode::WFM).then(Box::default),
+                ..Default::default()
+            },
             rate,
             audio: match config.mode {
                 Mode::WFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 15000., 161)),
@@ -351,6 +360,9 @@ impl Channel {
         } else {
             self.config = config.clone();
         }
+    }
+    pub fn station(&self) -> Option<String> {
+        self.detector.rds.as_ref()?.station()
     }
     pub fn level(&self) -> f32 {
         10. * self.detector.level.max(1e-15).log10()

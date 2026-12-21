@@ -178,6 +178,11 @@ fn main() -> Result<()> {
                     "{} I/Q samples, {} stereo frames, channel levels (dBFS) {:?}",
                     report.samples, report.frames, report.levels
                 );
+                for (i, name) in report.stations.iter().enumerate() {
+                    if let Some(station) = name {
+                        println!("VFO {} RDS {station}", i + 1);
+                    }
+                }
                 return Ok(());
             }
         }

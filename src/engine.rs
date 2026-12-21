@@ -72,7 +72,7 @@ impl Settings {
 pub fn tunable(kind: Input) -> bool {
     matches!(
         kind,
-        Input::RtlTcp | Input::Rtl | Input::Soapy | Input::Sdrpp
+        Input::RtlTcp | Input::Rtl | Input::Soapy | Input::Sdrpp | Input::Spyserver
     )
 }
 pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tune: bool) -> bool {
@@ -91,6 +91,8 @@ pub enum Control {
     Stop,
     Tune(Tuning),
     Record(Paths),
+    #[cfg(feature = "audio")]
+    Playback(bool),
 }
 pub enum Event {
     Started(u32),
@@ -100,6 +102,7 @@ pub enum Event {
 }
 pub struct Display {
     pub bins: Vec<f32>,
+    pub stations: Vec<Option<String>>,
     pub levels: Vec<f32>,
     pub samples: u64,
 }
@@ -108,6 +111,7 @@ pub struct Report {
     pub rate: u32,
     pub samples: u64,
     pub frames: u64,
+    pub stations: Vec<Option<String>>,
     pub levels: Vec<f32>,
 }
 #[derive(Default)]
@@ -172,17 +176,15 @@ fn run(
     let udp_iq = UdpSink::open(&settings.udp_iq)?;
     let mut rig = Rig::bind(&settings.rigctl)?;
     #[cfg(feature = "audio")]
-    let mut speaker = if settings.audio {
-        match crate::audio::Speaker::open() {
-            Ok(s) => Some(s),
-            Err(e) => {
-                events.send(Event::Warning(format!("Audio disabled ({e:#})")))?;
-                None
-            }
+    let open_audio = || match crate::audio::Speaker::open() {
+        Ok(s) => Some(s),
+        Err(e) => {
+            let _ = events.send(Event::Warning(format!("Audio disabled ({e:#})")));
+            None
         }
-    } else {
-        None
     };
+    #[cfg(feature = "audio")]
+    let mut speaker = settings.audio.then(open_audio).flatten();
     #[cfg(not(feature = "audio"))]
     ensure!(
         !settings.audio,
@@ -210,6 +212,12 @@ fn run(
                     changed = true;
                 }
                 Control::Record(paths) => recorder.set(paths, rate)?,
+                #[cfg(feature = "audio")]
+                Control::Playback(enabled) => {
+                    settings.audio = enabled;
+                    speaker = enabled.then(open_audio).flatten();
+                    deadline = Instant::now();
+                }
             }
         }
         if let Some(rig) = &mut rig
@@ -286,6 +294,7 @@ fn run(
         if Instant::now() >= screen {
             let _ = display.try_send(Display {
                 bins: fft.bins(),
+                stations: channels.iter().map(Channel::station).collect(),
                 levels: channels.iter().map(Channel::level).collect(),
                 samples: report.samples,
             });
@@ -301,6 +310,7 @@ fn run(
     if let Some(s) = speaker {
         s.drain();
     }
+    report.stations = channels.iter().map(Channel::station).collect();
     report.levels = channels.iter().map(Channel::level).collect();
     Ok(report)
 }

@@ -229,13 +229,7 @@ fn session(mut socket: TcpStream, cfg: &SourceConfig) -> Result<()> {
                     STOP => running = false,
                     TUNE if data.len() == 12 => {
                         let hz = f64::from_le_bytes(data[4..].try_into()?) as u64;
-                        if matches!(
-                            cfg.kind,
-                            crate::source::Input::Rtl
-                                | crate::source::Input::RtlTcp
-                                | crate::source::Input::Soapy
-                                | crate::source::Input::Sdrpp
-                        ) {
+                        if crate::engine::tunable(cfg.kind) {
                             src.tune(hz)?;
                         }
                         command(&mut socket, ACK, TUNE, &[])?;

@@ -4,15 +4,17 @@
 
 An independent Rust port of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) for receiving, exploring and recording radio signals. This is an early release. The radio, native UI, streaming inputs, CLI and recorder share one Rust engine. See [port coverage](#port-coverage) for remaining work.
 
+![SDR++ Rust receiving the built-in test signals on macOS](docs/receiver.png)
+
 ## Try the receiver
 
-Install a current stable Rust toolchain. On Linux, install the native dependencies below. Then run
+Prebuilt binaries and a debug APK are available in the artifacts of a successful [Receiver workflow run](https://github.com/JuanARoig/sdrpp_rust_rewrite/actions/workflows/build.yml). To build locally, install a current stable Rust toolchain. On Linux, install the native dependencies below. Then run
 
 ```sh
 cargo run --locked --release
 ```
 
-On first launch the receiver opens on a silent signal generator. Press **Stop** to switch inputs, enable **Play audio**, and press **Start**. Select the modulation in the toolbar. Click or drag in the spectrum or waterfall to tune, scroll to zoom, and double-click to fit the entire passband. Click the frequency to type a value in Hz. Use **+** to monitor another channel simultaneously. Each VFO has its own filter, detector, mute, volume and squelch.
+On first launch the receiver opens on a silent signal generator. Enable **Play audio** to listen. Press **Stop** to switch inputs, then **Start** to resume. Select the modulation in the toolbar. Click or drag in the spectrum or waterfall to tune, scroll to zoom, and double-click to fit the entire passband. Click the frequency to type a value in Hz. Use **+** to monitor another channel simultaneously. Each VFO has its own filter, detector, mute, volume and squelch.
 
 | Demo offset | Mode | Expected sound |
 | ---: | --- | --- |
@@ -50,6 +52,7 @@ File and demo input run offline at full speed unless you specify `--listen` or `
 * `raw`, `tcp` and `udp` accept interleaved CU8, CS8, CS16 or CF32 pairs. Multibyte samples are little-endian. TCP connects to the given address. UDP binds to it.
 * `--udp-iq HOST:PORT` sends CF32. `--udp-audio HOST:PORT` sends 48 kHz stereo PCM16. Both are headerless little-endian streams.
 * `--rigctl 127.0.0.1:4532` enables a subset of the Hamlib line protocol for the first VFO (`f`, `F`, `m`, `M`, `v`, `q`).
+* `--source spyserver --address 127.0.0.1:5555` requests the closest available sample rate. Use `--gain` for a device gain index. The client supports U8, I16, I24 and float I/Q.
 * SDR++ server support covers tuning and uncompressed I8, I16 and F32 packets. Configure hardware at the server. The remote device menu and Zstandard compression are not implemented. These protocols have no access controls. Bind to loopback or use a trusted private network.
 
 ## Building
@@ -70,10 +73,10 @@ Run `cargo test --locked --release` for generated-signal, DSP, protocol and reso
 
 ## Port coverage
 
-Implemented radio modes include NFM, WFM with stereo decoding, AM, USB, LSB, DSB, CW and raw stereo I/Q. Up to eight VFOs share the input. The DSP uses frequency translation, half-band decimation, polyphase filtering and resampling, squelch, automatic audio gain, de-emphasis and a windowed FFT. Display options include peak hold, zoom, band plans and waterfall palettes.
+Implemented radio modes include NFM, WFM with stereo and RDS program service name and RadioText decoding, AM, USB, LSB, DSB, CW and raw stereo I/Q. Up to eight VFOs share the input. The DSP uses frequency translation, half-band decimation, polyphase filtering and resampling, squelch, automatic audio gain, de-emphasis and a windowed FFT. Display options include peak hold, zoom, band plans and waterfall palettes.
 
-This port does not load upstream C++ plugins or read the upstream configuration. Dedicated drivers beyond RTL-SDR, direct Android USB access, SpyServer, the full server and rigctl interfaces, and the specialized digital and video decoders (including M17, Meteor and ATV) remain unported. SoapySDR and network sources cover some of those radios. No hardware compatibility or performance equivalence is implied.
+This port does not load upstream C++ plugins or read the upstream configuration. Dedicated drivers beyond RTL-SDR, direct Android USB access, the full server and rigctl interfaces, and the specialized digital and video decoders (including M17, Meteor and ATV) remain unported. SoapySDR and network sources cover some of those radios. No hardware compatibility or performance equivalence is implied.
 
 ## License and credits
 
-Distributed under the [GNU GPL version 3](LICENSE) (`GPL-3.0-only`). This independent project is based on the work of Alexandre Rouma and the SDR++ contributors. The original [band plans and color maps](https://github.com/AlexandreRouma/SDRPlusPlus/tree/cd06c7d19214b6c5250d9d46c21d5294f8d89fa0/root/res) are included under `assets/` with their original metadata. The protocol implementation follows the [upstream wire definitions](https://github.com/AlexandreRouma/SDRPlusPlus/blob/cd06c7d19214b6c5250d9d46c21d5294f8d89fa0/core/src/server_protocol.h) at that revision. Rust dependencies retain their respective licenses.
+Distributed under the [GNU GPL version 3](LICENSE) (`GPL-3.0-only`). This independent project is based on the work of Alexandre Rouma and the SDR++ contributors. The original [band plans and color maps](https://github.com/AlexandreRouma/SDRPlusPlus/tree/cd06c7d19214b6c5250d9d46c21d5294f8d89fa0/root/res) are included under `assets/` with their original metadata. The SpyServer client follows [Youssef Touil’s protocol with SDR++ corrections](https://github.com/AlexandreRouma/SDRPlusPlus/blob/cd06c7d19214b6c5250d9d46c21d5294f8d89fa0/source_modules/spyserver_source/src/spyserver_protocol.h). The SDR++ server implementation follows the [upstream wire definitions](https://github.com/AlexandreRouma/SDRPlusPlus/blob/cd06c7d19214b6c5250d9d46c21d5294f8d89fa0/core/src/server_protocol.h) at that revision. Rust dependencies retain their respective licenses.

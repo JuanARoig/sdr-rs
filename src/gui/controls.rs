@@ -75,6 +75,16 @@ impl Radio {
                     .add(
                         DragValue::new(&mut hz)
                             .speed(self.prefs.step)
+                            .custom_formatter(|v, _| {
+                                let hz = v as u64;
+                                format!(
+                                    "{} {:03} {:03}",
+                                    hz / 1000000,
+                                    (hz / 1000) % 1000,
+                                    hz % 1000
+                                )
+                            })
+                            .custom_parser(|v| v.replace([' ', ','], "").parse().ok())
                             .range(0..=100000000000u64)
                             .suffix(" Hz"),
                     )
@@ -182,6 +192,7 @@ impl Radio {
                         (Input::Soundcard, "Soundcard · stereo I/Q"),
                         (Input::RtlTcp, "RTL-TCP"),
                         (Input::Sdrpp, "SDR++ server"),
+                        (Input::Spyserver, "SpyServer"),
                         (Input::Tcp, "Raw TCP"),
                         (Input::Udp, "Raw UDP"),
                     ] {
@@ -192,6 +203,7 @@ impl Radio {
                 src.address = match src.kind {
                     Input::RtlTcp => "127.0.0.1:1234",
                     Input::Sdrpp => "127.0.0.1:5259",
+                    Input::Spyserver => "127.0.0.1:5555",
                     Input::Tcp | Input::Udp => "127.0.0.1:7355",
                     _ => "",
                 }
@@ -238,15 +250,35 @@ impl Radio {
                     }
                 });
             }
-            if matches!(src.kind, Input::Rtl | Input::RtlTcp | Input::Soapy) {
+            if src.kind == Input::Spyserver {
+                ui.small("Nearest supported sample rate is used.");
+            }
+            if matches!(
+                src.kind,
+                Input::Rtl | Input::RtlTcp | Input::Soapy | Input::Spyserver
+            ) {
                 let mut auto = src.gain.is_none();
-                if ui.checkbox(&mut auto, "Automatic gain").changed() {
+                if ui
+                    .checkbox(
+                        &mut auto,
+                        if src.kind == Input::Spyserver {
+                            "Keep server gain"
+                        } else {
+                            "Automatic gain"
+                        },
+                    )
+                    .changed()
+                {
                     src.gain = if auto { None } else { Some(20.) };
                 }
                 if let Some(g) = &mut src.gain {
-                    ui.add(Slider::new(g, 0.0..=52.5).suffix(" dB"));
+                    if src.kind == Input::Spyserver {
+                        ui.add(Slider::new(g, 0.0..=64.0).integer().text("Index"));
+                    } else {
+                        ui.add(Slider::new(g, 0.0..=52.5).suffix(" dB"));
+                    }
                 }
-                if src.kind != Input::Soapy {
+                if matches!(src.kind, Input::Rtl | Input::RtlTcp) {
                     ui.add(DragValue::new(&mut src.ppm).suffix(" ppm"));
                 }
             }
@@ -261,9 +293,13 @@ impl Radio {
                     );
                 });
             }
-            #[cfg(feature = "audio")]
-            ui.checkbox(&mut s.audio, "Play audio");
         });
+        #[cfg(feature = "audio")]
+        if ui.checkbox(&mut s.audio, "Play audio").changed()
+            && let Some(session) = &self.session
+        {
+            let _ = session.commands.send(Control::Playback(s.audio));
+        }
         ui.add_enabled_ui(!live || tunable(src.kind), |ui| {
             ui.horizontal(|ui| {
                 ui.label("Center");
@@ -280,7 +316,7 @@ impl Radio {
             ui.checkbox(&mut s.tuning.dc_block, "Block DC");
         });
         if live {
-            ui.small("Stop to change input or audio device.");
+            ui.small("Stop to change the input.");
         }
     }
     fn channel_controls(&mut self, ui: &mut Ui) {

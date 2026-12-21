@@ -99,3 +99,39 @@ fn calibrated_fft_orders_negative_frequencies_first() {
     assert_eq!(i, 1948);
     assert!((*db + 6.0206).abs() < 0.01);
 }
+
+#[test]
+fn wfm_recovers_a_left_only_signal() {
+    let vfo = Vfo {
+        mode: Mode::WFM,
+        bandwidth: 200000,
+        agc: false,
+        deemphasis: 0,
+        volume: 1.,
+        ..Default::default()
+    };
+    let mut phase = 0.0;
+    let rate = 480000;
+    let input: Vec<_> = (0..rate / 2)
+        .map(|i| {
+            let t = std::f64::consts::TAU * i as f64 / rate as f64;
+            let pilot = (19000. * t).sin();
+            let sum = 0.12 * (1000. * t).sin();
+            let mpx = sum + 0.09 * pilot + sum * (38000. * t).sin();
+            phase = (phase + mpx * std::f64::consts::TAU * 75000. / rate as f64)
+                % std::f64::consts::TAU;
+            C::from_polar(0.8, phase as f32)
+        })
+        .collect();
+    let mut out = vec![];
+    Channel::new(&vfo, rate).process(&input, &mut out);
+    let left = tone(&out, 1000.);
+    for f in &mut out {
+        f.swap(0, 1);
+    }
+    let right = tone(&out, 1000.);
+    assert!(
+        left > 0.18 && right < left * 0.05,
+        "left {left} right {right}"
+    );
+}

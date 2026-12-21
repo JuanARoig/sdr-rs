@@ -20,6 +20,7 @@ pub enum Input {
     Tcp,
     Udp,
     Sdrpp,
+    Spyserver,
     Rtl,
     Soapy,
     Soundcard,
@@ -138,6 +139,10 @@ impl SourceConfig {
                     len: 0,
                 }))
             }
+            Input::Spyserver => Ok(Box::new(crate::spyserver::Client::open(
+                connect(addr)?,
+                self,
+            )?)),
             Input::Sdrpp => Ok(Box::new(protocol::Client::open(
                 connect(addr)?,
                 self.center,
@@ -210,21 +215,27 @@ impl Source for Demo {
     }
     fn read(&mut self, dst: &mut [C]) -> Result<usize> {
         for v in &mut *dst {
-            let t = TAU * self.t as f32 / self.rate as f32;
+            // Keep carrier phase inside one turn. Large f32 angles otherwise raise
+            // the synthetic noise floor as time advances.
+            let phase = |hz: u64| {
+                ((self.t as u64 * hz) % self.rate as u64) as f32 * (TAU / self.rate as f32)
+            };
+            let (fm, am, cw, wide) = (phase(1000), phase(600), phase(85000), phase(245000));
+            let (carrier, modulator) = (phase(60000), phase(800));
             self.t = (self.t + 1) % self.rate;
             let mut noise = || {
                 self.random = self.random.wrapping_mul(1664525).wrapping_add(1013904223);
                 self.random as i32 as f32 * (0.009 / i32::MAX as f32)
             };
-            *v = C::new(noise(), noise()) + C::from_polar(0.38, 1.8 * (1000. * t).sin());
+            *v = C::new(noise(), noise()) + C::from_polar(0.38, 1.8 * fm.sin());
             if self.rate >= 150000 {
-                *v += C::from_polar(0.16 + 0.09 * (600. * t).sin(), -60000. * t);
+                *v += C::from_polar(0.16 + 0.09 * am.sin(), -carrier);
             }
             if self.rate >= 200000 && (self.t * 4 / self.rate).is_multiple_of(2) {
-                *v += C::from_polar(0.18, 85000. * t);
+                *v += C::from_polar(0.18, cw);
             }
             if self.rate >= 700000 {
-                *v += C::from_polar(0.22, 245000. * t + 55. * (800. * t).sin());
+                *v += C::from_polar(0.22, wide + 55. * modulator.sin());
             }
         }
         Ok(dst.len())

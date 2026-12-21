@@ -36,10 +36,10 @@ impl Scope {
         if self.bins.len() != bins.len() {
             self.bins = bins.to_vec();
             self.peak = bins.to_vec();
-            self.pixels = vec![BG; W * H];
+            self.pixels = vec![BG; W];
             self.texture = Some(ctx.load_texture(
                 "Waterfall",
-                ColorImage::new([W, H], self.pixels.clone()),
+                ColorImage::new([W, H], vec![BG; W * H]),
                 TextureOptions::LINEAR,
             ));
             self.row = 0;

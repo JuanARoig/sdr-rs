@@ -86,9 +86,9 @@ impl Default for Preferences {
             settings: Settings::default(),
             step: 1000,
             plan: 7,
-            palette: 0,
-            floor: -100.,
-            range: 100.,
+            palette: 10,
+            floor: -90.,
+            range: 90.,
             zoom: 1.,
             split: 0.45,
             smoothing: 0.5,
@@ -106,6 +106,7 @@ struct Radio {
     rate: u32,
     active: usize,
     levels: Vec<f32>,
+    stations: Vec<Option<String>>,
     samples: u64,
     note: String,
     scope: scope::Scope,
@@ -149,14 +150,16 @@ impl Radio {
         prefs.palette = prefs.palette.min(palettes.len() - 1);
         prefs.zoom = prefs.zoom.clamp(1., 128.);
         prefs.step = prefs.step.clamp(1, 1000000);
+        let dir_has_config = dir.join("receiver.json").is_file();
         let demo = prefs.settings.source.kind == Input::Demo;
         let mut radio = Self {
-            rate: prefs.settings.source.rate,
+            rate: prefs.settings.source.rate.clamp(8000, 50000000),
             prefs,
             dir,
             session: None,
             active: 0,
             levels: vec![],
+            stations: vec![],
             samples: 0,
             note: String::new(),
             scope: Default::default(),
@@ -171,7 +174,11 @@ impl Radio {
         if demo {
             // A new installation opens on a live test signal with no sound or external I/O.
             let s = &radio.prefs.settings;
-            if s.udp_audio.is_empty() && s.udp_iq.is_empty() && s.rigctl.is_empty() {
+            if s.udp_audio.is_empty()
+                && s.udp_iq.is_empty()
+                && s.rigctl.is_empty()
+                && (!dir_has_config || !s.audio)
+            {
                 radio.prefs.settings.audio = false;
                 radio.start();
             }
@@ -192,10 +199,12 @@ impl Radio {
         }
     }
     fn start(&mut self) {
+        self.prefs.settings.source.center = self.prefs.settings.tuning.center;
         self.store();
         self.scope = Default::default();
         self.samples = 0;
         self.levels.clear();
+        self.stations.clear();
         self.stopping = false;
         self.note = "Opening source…".into();
         self.session = Some(Session::start(
@@ -232,7 +241,10 @@ impl Radio {
                     }
                 }
                 Event::Warning(w) => self.note = w,
-                Event::Remote(t) => self.prefs.settings.tuning = t,
+                Event::Remote(t) => {
+                    self.active = self.active.min(t.vfos.len() - 1);
+                    self.prefs.settings.tuning = t;
+                }
                 Event::Ended(res) => {
                     self.note = match res {
                         Ok(report) => format!("Stopped · {} samples", report.samples),
@@ -244,6 +256,7 @@ impl Radio {
         }
         for frame in s.display.try_iter() {
             self.levels = frame.levels;
+            self.stations = frame.stations;
             self.samples = frame.samples;
             self.scope.push(
                 ctx,
@@ -317,6 +330,9 @@ impl eframe::App for Radio {
                     self.rate as f32 / 1e6,
                     self.samples as f64 / self.rate.max(1) as f64
                 ));
+                if let Some(Some(station)) = self.stations.get(self.active) {
+                    ui.colored_label(MINT, format!("RDS  {station}"));
+                }
                 if self.recording != Paths::default() {
                     ui.colored_label(Color32::LIGHT_RED, "● REC");
                 }
@@ -364,6 +380,9 @@ impl eframe::App for Radio {
             };
             src.address = file.to_string_lossy().into_owned();
             self.show_controls = true;
+        }
+        if old.center != self.prefs.settings.tuning.center {
+            self.prefs.settings.source.center = self.prefs.settings.tuning.center;
         }
         if old != self.prefs.settings.tuning {
             self.send(Control::Tune(self.prefs.settings.tuning.clone()));
