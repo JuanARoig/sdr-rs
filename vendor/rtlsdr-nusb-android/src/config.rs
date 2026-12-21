@@ -71,6 +71,8 @@ pub(crate) struct Settings {
     pub sample_rate_hz: u32,
     pub gain: GainConfig,
     pub correction_ppm: i32,
+    pub digital_agc: bool,
+    pub offset_tuning: bool,
     pub bias_tee: bool,
     pub direct_sampling: DirectSampling,
 }
@@ -81,6 +83,8 @@ impl Default for Settings {
             sample_rate_hz: 2_048_000,
             gain: GainConfig::Auto,
             correction_ppm: 0,
+            digital_agc: false,
+            offset_tuning: false,
             bias_tee: false,
             direct_sampling: DirectSampling::Off,
         }
@@ -204,6 +208,16 @@ impl<M: SampleMode> ConfigBuilder<M> {
     /// Set crystal correction in parts per million.
     pub fn correction_ppm(mut self, value: i32) -> Self {
         self.config.settings.correction_ppm = value;
+        self
+    }
+    /// Control the RTL2832U digital AGC independently of the tuner.
+    pub fn digital_agc(mut self, value: bool) -> Self {
+        self.config.settings.digital_agc = value;
+        self
+    }
+    /// Shift both the local oscillator and IF by 125 kHz in tuner mode.
+    pub fn offset_tuning(mut self, value: bool) -> Self {
+        self.config.settings.offset_tuning = value;
         self
     }
     /// Enable or disable GPIO 0 RF bias power (off by default).

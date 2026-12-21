@@ -1,7 +1,8 @@
 use crate::{
     dsp::{AUDIO_RATE, Channel, Frame, Spectrum, Vfo},
     rig::Rig,
-    sink::{Paths, Recorders, UdpSink},
+    scan::{ScanRange, Scanner},
+    sink::{Paths, RecordOptions, Recorders, UdpSink},
     source::{Input, SourceConfig},
 };
 use anyhow::{Context, Result, ensure};
@@ -38,6 +39,7 @@ pub struct Settings {
     pub source: SourceConfig,
     pub tuning: Tuning,
     pub audio: bool,
+    pub recording: RecordOptions,
     pub fft: usize,
     pub rigctl: String,
     pub udp_audio: String,
@@ -48,6 +50,7 @@ impl Default for Settings {
         Self {
             source: SourceConfig::default(),
             tuning: Tuning::default(),
+            recording: RecordOptions::default(),
             audio: cfg!(feature = "audio"),
             fft: 4096,
             rigctl: String::new(),
@@ -66,6 +69,17 @@ impl Settings {
             (1..=MAX_VFOS).contains(&self.tuning.vfos.len()),
             "Expected 1 to {MAX_VFOS} VFOs"
         );
+        for v in &self.tuning.vfos {
+            ensure!(
+                v.ctcss
+                    .is_none_or(|t| t == 0 || crate::filters::TONES.contains(&t)),
+                "Unsupported CTCSS tone"
+            );
+            ensure!(
+                v.fm_nr <= 100 && v.blanker_db <= 60,
+                "Invalid noise controls"
+            );
+        }
         Ok(())
     }
 }
@@ -93,12 +107,16 @@ pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tu
 pub enum Control {
     Stop,
     Tune(Tuning),
-    Record(Paths),
+    Record(Paths, RecordOptions),
+    Rtl(SourceConfig),
+    Scan(Option<(usize, ScanRange)>),
+    Skip,
     #[cfg(feature = "audio")]
     Playback(bool),
 }
 pub enum Event {
     Started(u32),
+    ScanStopped,
     Remote(Tuning),
     Warning(String),
     Ended(Result<Report>),
@@ -107,6 +125,7 @@ pub struct Display {
     pub bins: Vec<f32>,
     pub stations: Vec<Option<String>>,
     pub levels: Vec<f32>,
+    pub tones: Vec<Option<u16>>,
     pub samples: u64,
 }
 #[derive(Default, Debug)]
@@ -116,10 +135,12 @@ pub struct Report {
     pub frames: u64,
     pub stations: Vec<Option<String>>,
     pub levels: Vec<f32>,
+    pub tones: Vec<Option<u16>>,
 }
 #[derive(Default)]
 pub struct RunOptions {
     pub record: Paths,
+    pub scan: Option<ScanRange>,
     pub seconds: Option<f64>,
     pub realtime: bool,
     #[cfg(all(target_os = "android", feature = "rtl"))]
@@ -156,6 +177,12 @@ impl Drop for Session {
         }
     }
 }
+#[cfg(feature = "audio")]
+struct OutputBus {
+    speaker: Option<crate::audio::Speaker>,
+    frames: Vec<Frame>,
+}
+
 fn run(
     mut settings: Settings,
     opts: RunOptions,
@@ -192,21 +219,24 @@ fn run(
     let udp_iq = UdpSink::open(&settings.udp_iq)?;
     let mut rig = Rig::bind(&settings.rigctl)?;
     #[cfg(feature = "audio")]
-    let open_audio = || match crate::audio::Speaker::open_for_source(!settings.source.paced()) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            let _ = events.send(Event::Warning(format!("Audio disabled ({e:#})")));
-            None
-        }
-    };
-    #[cfg(feature = "audio")]
-    let mut speaker = settings.audio.then(open_audio).flatten();
+    let mut outputs = std::collections::HashMap::<String, OutputBus>::new();
     #[cfg(not(feature = "audio"))]
     ensure!(
         !settings.audio,
         "Rebuild with the audio feature for playback"
     );
-    recorder.set(opts.record, rate)?;
+    let can_tune = tunable(settings.source.kind);
+    let mut scanner = opts
+        .scan
+        .map(|r| Scanner::new(r, 0, rate, &tuning, can_tune))
+        .transpose()?;
+    let mut selected = Vec::new();
+    if opts.record.audio.is_some()
+        && let Some(i) = settings.recording.vfo
+    {
+        ensure!(i < tuning.vfos.len(), "Recording VFO unavailable");
+    }
+    recorder.configure(opts.record, rate, settings.recording)?;
     events.send(Event::Started(rate))?;
     let mut channels = Vec::<Channel>::new();
     let mut scratch = Vec::new();
@@ -220,26 +250,69 @@ fn run(
     let mut changed = true;
     'rx: while report.samples < limit {
         let old_center = tuning.center;
+        let mut rtl = None;
         for cmd in commands.try_iter() {
             match cmd {
                 Control::Stop => break 'rx,
                 Control::Tune(t) => {
                     ensure!((1..=MAX_VFOS).contains(&t.vfos.len()), "Invalid VFO count");
+                    if let Some(scan) = &scanner
+                        && (t.center != tuning.center
+                            || t.vfos.len() != tuning.vfos.len()
+                            || t.vfos[scan.index].offset != tuning.vfos[scan.index].offset
+                            || t.vfos[scan.index].mode != tuning.vfos[scan.index].mode
+                            || t.vfos[scan.index].bandwidth != tuning.vfos[scan.index].bandwidth
+                            || t.vfos[scan.index].ctcss != tuning.vfos[scan.index].ctcss)
+                    {
+                        scanner = None;
+                        events.send(Event::ScanStopped)?;
+                    }
                     tuning = t;
                     changed = true;
                 }
-                Control::Record(paths) => recorder.set(paths, rate)?,
+                Control::Record(paths, opts) => recorder.configure(paths, rate, opts)?,
+                Control::Rtl(cfg) => rtl = Some(cfg),
+                Control::Scan(plan) => {
+                    scanner = match plan {
+                        Some((index, range)) => {
+                            match Scanner::new(range, index, rate, &tuning, can_tune) {
+                                Ok(scan) => Some(scan),
+                                Err(e) => {
+                                    events.send(Event::Warning(e.to_string()))?;
+                                    events.send(Event::ScanStopped)?;
+                                    None
+                                }
+                            }
+                        }
+                        None => None,
+                    }
+                }
+                Control::Skip => {
+                    if let Some(s) = &mut scanner {
+                        s.skip();
+                    }
+                }
                 #[cfg(feature = "audio")]
                 Control::Playback(enabled) => {
                     settings.audio = enabled;
-                    speaker = enabled.then(open_audio).flatten();
+                    changed = true;
                     deadline = Instant::now();
                 }
             }
         }
         if let Some(rig) = &mut rig
-            && rig.poll(&mut tuning, rate, tunable(settings.source.kind))
+            && rig.poll(&mut tuning, rate, can_tune)
         {
+            if scanner.take().is_some() {
+                events.send(Event::ScanStopped)?;
+            }
+            events.send(Event::Remote(tuning.clone()))?;
+            changed = true;
+        }
+        if let Some(scan) = &mut scanner
+            && scan.pending
+        {
+            scan.tune(&mut tuning, rate);
             events.send(Event::Remote(tuning.clone()))?;
             changed = true;
         }
@@ -248,7 +321,47 @@ fn run(
             dc = C::ZERO;
             channels.clear();
         }
+        if let Some(mut cfg) = rtl {
+            cfg.center = tuning.center;
+            src.configure_rtl(&cfg)
+                .context("Applying live RTL controls")?;
+        }
         if changed {
+            #[cfg(feature = "audio")]
+            {
+                use crate::dsp::Route;
+                outputs.retain(|name, _| {
+                    settings.audio
+                        && tuning
+                            .vfos
+                            .iter()
+                            .any(|v| v.route != Route::Silent && v.output == *name)
+                });
+                if settings.audio {
+                    for v in &tuning.vfos {
+                        if v.route == Route::Silent || outputs.contains_key(&v.output) {
+                            continue;
+                        }
+                        let speaker = match crate::audio::Speaker::open_for_source(
+                            !settings.source.paced(),
+                            &v.output,
+                        ) {
+                            Ok(s) => Some(s),
+                            Err(e) => {
+                                events.send(Event::Warning(format!("Audio disabled ({e:#})")))?;
+                                None
+                            }
+                        };
+                        outputs.insert(
+                            v.output.clone(),
+                            OutputBus {
+                                speaker,
+                                frames: Vec::new(),
+                            },
+                        );
+                    }
+                }
+            }
             channels.truncate(tuning.vfos.len());
             for (i, cfg) in tuning.vfos.iter().enumerate() {
                 if let Some(ch) = channels.get_mut(i) {
@@ -283,12 +396,36 @@ fn run(
         frame_phase = ticks % rate as u64;
         mix.clear();
         mix.resize(due, [0.; 2]);
-        for ch in &mut channels {
+        #[cfg(feature = "audio")]
+        for bus in outputs.values_mut() {
+            bus.frames.clear();
+            bus.frames.resize(due, [0.; 2]);
+        }
+        let record_vfo = recorder.selected();
+        ensure!(
+            record_vfo.is_none_or(|i| i < channels.len()),
+            "Recording VFO unavailable"
+        );
+        for (i, ch) in channels.iter_mut().enumerate() {
             ch.process(iq, &mut scratch);
             ensure!(
                 scratch.len() == due,
                 "Channel audio clock lost synchronization"
             );
+            if record_vfo == Some(i) {
+                selected.clone_from(&scratch);
+            }
+            #[cfg(feature = "audio")]
+            {
+                let v = &tuning.vfos[i];
+                if let Some(bus) = outputs.get_mut(&v.output) {
+                    for (a, &b) in bus.frames.iter_mut().zip(&scratch) {
+                        let frame = v.route.apply(b);
+                        a[0] += frame[0];
+                        a[1] += frame[1];
+                    }
+                }
+            }
             for (a, b) in mix.iter_mut().zip(&scratch) {
                 a[0] += b[0];
                 a[1] += b[1];
@@ -299,7 +436,21 @@ fn run(
         }
         report.samples += n as u64;
         report.frames += mix.len() as u64;
-        recorder.write(iq, &mix)?;
+        if let Some(scan) = &mut scanner {
+            let ch = &channels[scan.index];
+            let v = &tuning.vfos[scan.index];
+            let open = v.mode != crate::dsp::Mode::NFM
+                || v.ctcss.is_none_or(|t| t == 0 || ch.tone() == Some(t));
+            scan.observe(n, ch.level(), open);
+        }
+        recorder.write(
+            iq,
+            if record_vfo.is_some() {
+                &selected
+            } else {
+                &mix
+            },
+        )?;
         if let Some(sink) = &udp_audio {
             sink.audio(&mix)?;
         }
@@ -307,17 +458,23 @@ fn run(
             sink.iq(iq)?;
         }
         #[cfg(feature = "audio")]
-        if let Some(s) = &mut speaker
-            && let Err(e) = s.write(&mix)
-        {
-            events.send(Event::Warning(e.to_string()))?;
-            speaker = None;
+        for bus in outputs.values_mut() {
+            for x in bus.frames.iter_mut().flatten() {
+                *x = x.clamp(-1., 1.);
+            }
+            if let Some(s) = &mut bus.speaker
+                && let Err(e) = s.write(&bus.frames)
+            {
+                events.send(Event::Warning(e.to_string()))?;
+                bus.speaker = None;
+            }
         }
         if Instant::now() >= screen {
             let _ = display.try_send(Display {
                 bins: fft.bins(),
                 stations: channels.iter().map(Channel::station).collect(),
                 levels: channels.iter().map(Channel::level).collect(),
+                tones: channels.iter().map(Channel::tone).collect(),
                 samples: report.samples,
             });
             screen = Instant::now() + Duration::from_millis(30);
@@ -329,10 +486,11 @@ fn run(
     }
     recorder.set(Paths::default(), rate)?;
     #[cfg(feature = "audio")]
-    if let Some(s) = speaker {
+    for s in outputs.into_values().filter_map(|b| b.speaker) {
         s.drain();
     }
     report.stations = channels.iter().map(Channel::station).collect();
     report.levels = channels.iter().map(Channel::level).collect();
+    report.tones = channels.iter().map(Channel::tone).collect();
     Ok(report)
 }

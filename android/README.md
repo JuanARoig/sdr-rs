@@ -15,6 +15,14 @@ Omit the ABI arguments to build only for ARM64. The script compiles the Java USB
 
 Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views on narrow screens. Use the demo, an SDR++ server, rtl_tcp, raw TCP/UDP, or an accessible file path. Use the app's external files directory for recordings and input files. Microphone input and the system document picker are unavailable. No background service is provided.
 
+## Upgrading
+
+The public v0.3.0 APK uses a different debug signing certificate from the public v0.2.0 APK. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+
+## v0.3.0 controls
+
+The Android controls share the desktop receiver's [RTL-SDR, channel, scanner and recording options](../README.md#new-in-v030). Tap **Controls** to open the panel. Android routes playback to the current system output. The two-step bias tee switch is available during local USB reception only. It supplies DC on compatible boards and resets on stop.
+
 ## Direct RTL-SDR USB reception in v0.2.0
 
 Use a USB host capable Android device, an appropriate USB data adapter, and an RTL2832U receiver with a supported R82xx tuner. The device list includes Realtek IDs `0bda:2832` and `0bda:2838`. A powered USB hub may help if the receiver disconnects under load. The USB host feature is optional for the other sources.
@@ -36,7 +44,11 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 
 ### Pixel 6 Pro with Android 16
 
-A local v0.2.0 build received 99.9 FM directly from a Nooelec NESDR SMArt v5 through a USB-C adapter. Android granted access through the system USB prompt. The receiver used automatic gain at 1.024 MS/s, a center frequency of 99.655 MHz and a WFM channel offset of +245 kHz. It decoded RDS program identification code `6FF2`.
+**v0.3.0** received KISS99.9 with a Nooelec NESDR SMArt v5 plugged directly into the Pixel through a USB-C adapter. Android granted USB permission to sdr-rs and routed audio to the built-in speaker. At 1.024 MS/s, the receiver used a center frequency of 99.655 MHz, a +245 kHz WFM offset and 180 kHz bandwidth. Tuner gain was automatic. Digital AGC, offset tuning, the blanker, FM IF noise reduction and bias tee were off.
+
+The app displayed RDS PI `6FF2` and station name `KISS99.9`. The listener confirmed clear station audio. In 70.1 seconds the app delivered 3,364,800 frames at 48 kHz, with zero missing frames, zero dropped frames and zero Android speaker-track underruns. This test used the locally built universal debug APK.
+
+**v0.2.0** also received 99.9 FM directly from a Nooelec NESDR SMArt v5 through a USB-C adapter. Android granted access through the system USB prompt. The receiver used automatic gain at 1.024 MS/s, a center frequency of 99.655 MHz and a WFM channel offset of +245 kHz. It decoded RDS program identification code `6FF2`.
 
 Android routed the 48 kHz stream to the built-in speaker and the listener confirmed clear audio. Over 5 minutes 31 seconds, the app delivered 15,897,600 frames without a playback restart. The queue reported zero missing or dropped frames, and Android reported zero underruns for the app's speaker track. These counters measure playback on this setup. They do not measure RF sample loss or establish compatibility with other phones or tuners.
 

@@ -3,6 +3,7 @@ use crate::dsp::{AUDIO_RATE, Frame};
 use anyhow::{Context, Result, ensure};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use rustfft::num_complex::Complex32 as C;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::BufWriter,
@@ -15,13 +16,90 @@ pub struct Paths {
     pub audio: Option<PathBuf>,
     pub iq: Option<PathBuf>,
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+pub enum Encoding {
+    Pcm8,
+    Pcm16,
+    Pcm24,
+    Pcm32,
+    Float32,
+}
+impl Encoding {
+    pub const ALL: [Self; 5] = [
+        Self::Pcm8,
+        Self::Pcm16,
+        Self::Pcm24,
+        Self::Pcm32,
+        Self::Float32,
+    ];
+    fn bits(self) -> u16 {
+        match self {
+            Self::Pcm8 => 8,
+            Self::Pcm16 => 16,
+            Self::Pcm24 => 24,
+            _ => 32,
+        }
+    }
+    fn write(self, w: &mut Wav, x: f32) -> Result<()> {
+        if self == Self::Float32 {
+            w.write_sample(x)?;
+        } else {
+            let peak = ((1u64 << (self.bits() - 1)) - 1) as f64;
+            w.write_sample((x.clamp(-1., 1.) as f64 * peak).round() as i32)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RecordOptions {
+    pub audio: Encoding,
+    pub iq: Encoding,
+    pub mono: bool,
+    /// Zero-based channel, or None for the whole mix.
+    pub vfo: Option<usize>,
+    pub skip_silence: bool,
+    pub threshold_db: f32,
+    pub hang_ms: u32,
+}
+impl Default for RecordOptions {
+    fn default() -> Self {
+        Self {
+            audio: Encoding::Pcm16,
+            iq: Encoding::Float32,
+            mono: false,
+            vfo: None,
+            skip_silence: false,
+            threshold_db: -60.,
+            hang_ms: 250,
+        }
+    }
+}
+#[derive(Default)]
+struct SilenceGate {
+    remaining: u32,
+}
+impl SilenceGate {
+    fn keep(&mut self, peak: f32, threshold: f32, hang: u32) -> bool {
+        if peak >= threshold {
+            self.remaining = hang;
+            true
+        } else if self.remaining > 0 {
+            self.remaining -= 1;
+            true
+        } else {
+            false
+        }
+    }
+}
 type Wav = WavWriter<BufWriter<File>>;
-fn wav(path: &Path, rate: u32, float: bool) -> Result<Wav> {
+fn wav(path: &Path, rate: u32, encoding: Encoding, channels: u16) -> Result<Wav> {
     let spec = WavSpec {
-        channels: 2,
+        channels,
         sample_rate: rate,
-        bits_per_sample: if float { 32 } else { 16 },
-        sample_format: if float {
+        bits_per_sample: encoding.bits(),
+        sample_format: if encoding == Encoding::Float32 {
             SampleFormat::Float
         } else {
             SampleFormat::Int
@@ -34,56 +112,93 @@ fn wav(path: &Path, rate: u32, float: bool) -> Result<Wav> {
 fn pcm(x: f32) -> i16 {
     (x.clamp(-1., 1.) * 32767.).round() as i16
 }
+fn capacity(w: &Wav, count: usize) -> Result<()> {
+    let spec = w.spec();
+    let bytes = (w.len() as u64 + u64::from(spec.channels) * count as u64)
+        * u64::from(spec.bits_per_sample / 8);
+    ensure!(bytes < 4294967200, "WAV reached the RIFF size limit");
+    Ok(())
+}
 
 #[derive(Default)]
 pub struct Recorders {
     audio: Option<Wav>,
     iq: Option<Wav>,
     paths: Paths,
+    opts: RecordOptions,
+    gate: SilenceGate,
 }
 impl Recorders {
     pub fn set(&mut self, paths: Paths, rate: u32) -> Result<()> {
-        for (path, old, writer, r, float) in [
+        self.configure(paths, rate, self.opts)
+    }
+    pub fn selected(&self) -> Option<usize> {
+        self.audio.as_ref().and(self.opts.vfo)
+    }
+    pub fn configure(&mut self, paths: Paths, rate: u32, opts: RecordOptions) -> Result<()> {
+        ensure!(
+            self.opts == opts || self.paths == Paths::default(),
+            "Stop recording to change format"
+        );
+        ensure!(
+            (-120.0..=0.).contains(&opts.threshold_db) && opts.hang_ms <= 60000,
+            "Invalid silence gate"
+        );
+        if paths.audio != self.paths.audio {
+            self.gate = SilenceGate::default();
+        }
+        for (path, old, writer, r, encoding, channels) in [
             (
                 &paths.audio,
                 &self.paths.audio,
                 &mut self.audio,
                 AUDIO_RATE,
-                false,
+                opts.audio,
+                if opts.mono { 1 } else { 2 },
             ),
-            (&paths.iq, &self.paths.iq, &mut self.iq, rate, true),
+            (&paths.iq, &self.paths.iq, &mut self.iq, rate, opts.iq, 2),
         ] {
             if path != old {
                 if let Some(w) = writer.take() {
                     w.finalize()?;
                 }
                 if let Some(path) = path {
-                    *writer = Some(wav(path, r, float)?);
+                    *writer = Some(wav(path, r, encoding, channels)?);
                 }
             }
         }
+        self.opts = opts;
         self.paths = paths;
         Ok(())
     }
     pub fn write(&mut self, iq: &[C], audio: &[Frame]) -> Result<()> {
         if let Some(w) = &mut self.iq {
-            ensure!(
-                (w.len() as u64 + 2 * iq.len() as u64) * 4 < 4294967200,
-                "I/Q WAV reached the RIFF size limit"
-            );
+            capacity(w, iq.len())?;
             for x in iq {
-                w.write_sample(x.re)?;
-                w.write_sample(x.im)?;
+                self.opts.iq.write(w, x.re)?;
+                self.opts.iq.write(w, x.im)?;
             }
         }
         if let Some(w) = &mut self.audio {
-            ensure!(
-                (w.len() as u64 + 2 * audio.len() as u64) * 2 < 4294967200,
-                "Audio WAV reached the RIFF size limit"
-            );
-            for f in audio {
-                w.write_sample(pcm(f[0]))?;
-                w.write_sample(pcm(f[1]))?;
+            capacity(w, audio.len())?;
+            let threshold = 10f32.powf(self.opts.threshold_db / 20.);
+            let hang = self.opts.hang_ms * (AUDIO_RATE / 1000);
+            for &[l, r] in audio {
+                let avg = (l + r) * 0.5;
+                let peak = if self.opts.mono {
+                    avg.abs()
+                } else {
+                    l.abs().max(r.abs())
+                };
+                if self.opts.skip_silence && !self.gate.keep(peak, threshold, hang) {
+                    continue;
+                }
+                if self.opts.mono {
+                    self.opts.audio.write(w, avg)?;
+                } else {
+                    self.opts.audio.write(w, l)?;
+                    self.opts.audio.write(w, r)?;
+                }
             }
         }
         Ok(())

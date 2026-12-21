@@ -5,6 +5,7 @@ mod scope;
 use crate::{
     dsp::{Mode, Vfo},
     engine::{Control, Event, MAX_VFOS, RunOptions, Session, Settings, select_frequency, tunable},
+    scan::ScanRange,
     sink::Paths,
     source::{Format, Input},
 };
@@ -90,6 +91,7 @@ struct Preferences {
     hold: bool,
     bookmarks: Vec<Bookmark>,
     scan_db: f32,
+    scan_range: ScanRange,
     record_dir: String,
 }
 impl Default for Preferences {
@@ -107,6 +109,7 @@ impl Default for Preferences {
             hold: false,
             bookmarks: vec![],
             scan_db: -45.,
+            scan_range: ScanRange::default(),
             record_dir: ".".into(),
         }
     }
@@ -121,6 +124,11 @@ struct Radio {
     active: usize,
     levels: Vec<f32>,
     stations: Vec<Option<String>>,
+    tones: Vec<Option<u16>>,
+    scanning_range: bool,
+    confirm_bias: bool,
+    #[cfg(all(feature = "audio", not(target_os = "android")))]
+    outputs: Vec<String>,
     samples: u64,
     note: String,
     scope: scope::Scope,
@@ -188,6 +196,11 @@ impl Radio {
             active: 0,
             levels: vec![],
             stations: vec![],
+            tones: vec![],
+            scanning_range: false,
+            confirm_bias: false,
+            #[cfg(all(feature = "audio", not(target_os = "android")))]
+            outputs: vec![],
             samples: 0,
             note: String::new(),
             scope: Default::default(),
@@ -238,6 +251,7 @@ impl Radio {
             self.samples = 0;
             self.levels.clear();
             self.stations.clear();
+            self.tones.clear();
         }
         #[cfg(all(target_os = "android", feature = "rtl"))]
         let usb = if self.prefs.settings.source.kind == Input::Rtl {
@@ -276,6 +290,8 @@ impl Radio {
             self.note = "USB request cancelled".into();
             return;
         }
+        self.confirm_bias = false;
+        self.scanning_range = false;
         self.send(Control::Stop);
         self.stopping = true;
         self.scan = None;
@@ -305,6 +321,7 @@ impl Radio {
                         self.note.clear();
                     }
                 }
+                Event::ScanStopped => self.scanning_range = false,
                 Event::Warning(w) => self.note = w,
                 Event::Remote(t) => {
                     self.active = self.active.min(t.vfos.len() - 1);
@@ -320,6 +337,7 @@ impl Radio {
             }
         }
         for frame in s.display.try_iter() {
+            self.tones = frame.tones;
             self.levels = frame.levels;
             self.stations = frame.stations;
             self.samples = frame.samples;
@@ -331,6 +349,9 @@ impl Radio {
             );
         }
         if ended {
+            self.prefs.settings.source.bias_tee = false;
+            self.confirm_bias = false;
+            self.scanning_range = false;
             self.session = None;
             self.stopping = false;
             self.scan = None;
@@ -401,7 +422,13 @@ impl eframe::App for Radio {
                 if self.recording != Paths::default() {
                     ui.colored_label(Color32::LIGHT_RED, "● REC");
                 }
-                if self.scan.is_some() {
+                if let Some(Some(tone)) = self.tones.get(self.active) {
+                    ui.colored_label(MINT, format!("CTCSS {:.1} Hz", *tone as f32 / 10.));
+                }
+                if self.prefs.settings.source.bias_tee {
+                    ui.colored_label(AMBER, "BIAS ON");
+                }
+                if self.scan.is_some() || self.scanning_range {
                     ui.colored_label(AMBER, "SCAN");
                 }
                 if !self.note.is_empty() {

@@ -123,14 +123,29 @@ pub struct Speaker {
     #[cfg(target_os = "android")]
     last_log: Instant,
 }
+pub fn output_names() -> Result<Vec<String>> {
+    let mut names: Vec<_> = cpal::default_host()
+        .output_devices()?
+        .filter_map(|dev| dev.name().ok())
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
 impl Speaker {
     pub fn open() -> Result<Self> {
-        Self::open_for_source(false)
+        Self::open_for_source(false, "")
     }
-    pub(crate) fn open_for_source(live: bool) -> Result<Self> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .context("No default audio output")?;
+    pub(crate) fn open_for_source(live: bool, name: &str) -> Result<Self> {
+        let host = cpal::default_host();
+        let device = if name.is_empty() {
+            host.default_output_device()
+                .context("No default audio output")?
+        } else {
+            host.output_devices()?
+                .find(|d| d.name().as_deref().ok() == Some(name))
+                .with_context(|| format!("Audio output unavailable ({name})"))?
+        };
         let default = device.default_output_config()?;
         // Prefer the DSP's native rate where supported by Android's mixer.
         #[cfg(target_os = "android")]

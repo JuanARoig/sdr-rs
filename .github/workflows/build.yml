@@ -31,6 +31,7 @@ jobs:
       - run: rustup default stable
       - run: cargo build --locked --release
       - run: cargo test --locked --release
+      - run: cargo test --locked --release -p rtlsdr-nusb-android --lib
       - if: matrix.os == 'ubuntu-latest'
         run: |
           python3 verification/tools/snapshot.py

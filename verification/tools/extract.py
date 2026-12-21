@@ -115,6 +115,7 @@ profiles = [
     "dsp",
     "io",
     "unit",
+    "desktop_driver",
     "usb_driver",
 ]
 stats = {}
@@ -134,6 +135,41 @@ for sig, k in graphs.items():
     out += cert("cfg" + str(k), "Graph", graph(sig), "valid")
 (dst / "Graphs.lean").write_text(out + "end Radio.Extracted\n")
 checks = [
+    (
+        "scanValidation",
+        "desktop",
+        r"^fn scan::.*::new\(_1: ScanRange,",
+        r"ScanRange::validate\(",
+        r" = Scanner \{",
+    ),
+    (
+        "levelBeforeScan",
+        "desktop",
+        r"^fn run\(",
+        r"Channel::level\(",
+        r"Scanner::observe\(",
+    ),
+    (
+        "capacityBeforeEncoding",
+        "desktop",
+        r"^fn sink::.*::write\(_1: &mut Recorders,",
+        r"sink::capacity\(",
+        r"Encoding::write\(",
+    ),
+    (
+        "androidLiveConfig",
+        "android",
+        r"^fn rtl::.*::configure_rtl\(",
+        r"DeviceBuilder::config\(",
+        r"Device::configure\(",
+    ),
+    (
+        "desktopLiveConfig",
+        "desktop",
+        r"^fn rtl::.*::configure_rtl\(",
+        r"DeviceBuilder::config\(",
+        r"Device::configure\(",
+    ),
     (
         "silenceBeforePlayback",
         "android",
@@ -343,7 +379,7 @@ def lookup(profile, method, names):
     for i in range(len(names)):
         body = bs[int(cases.get(str(i), cases["otherwise"]))][4].strip()
         m = re.fullmatch(
-            r"_0 = const (true|false|[0-9]+)(?:_usize|_u32)?;\s+goto -> bb(\d+);", body
+            r"_0 = const (true|false|[0-9]+)(?:_usize|_u32|_u16)?;\s+goto -> bb(\d+);", body
         )
         assert m and bs[int(m[2])][4].strip() == "return;", body
         values.append(m[1])
@@ -354,9 +390,10 @@ out = "import Std\nnamespace Radio.Tables\n"
 for enumName, filename, methods in [
     ("Mode", "dsp.rs", ["bandwidth"]),
     ("Encoding", "source.rs", ["width"]),
+    ("WavEncoding", "sink.rs", ["bits"]),
     ("Input", "source.rs", ["paced", "tunable"]),
 ]:
-    names = variants(filename, "Format" if enumName == "Encoding" else enumName)
+    names = variants(filename, {"Encoding": "Format", "WavEncoding": "Encoding"}.get(enumName, enumName))
     out += (
         "inductive "
         + enumName
@@ -393,10 +430,21 @@ for var, path in [
     ("AUDIO_RATE", "dsp.rs"),
     ("MAX_VFOS", "engine.rs"),
     ("PERIOD", "source.rs"),
+    ("BLANK_LIMIT", "filters.rs"),
+    ("IF_WEIGHT", "filters.rs"),
+    ("DECIMATION", "filters.rs"),
+    ("IF_HZ", "../vendor/rtlsdr-nusb-android/src/tuners/mod.rs"),
+    ("XTAL_HZ", "../vendor/rtlsdr-nusb-android/src/tuners/mod.rs"),
+    ("LO_SHIFT", "../vendor/rtlsdr-nusb-android/src/rtl2832u.rs"),
 ]:
     raw = (repo / "src" / path).read_text()
-    val = re.search("const " + var + r": (?:usize|u32) = ([0-9_]+);", raw)[1]
+    val = re.search("const " + var + r": (?:usize|u32|u64|u8) = ([0-9_]+);", raw)[1]
     out += f"def {var} : Nat := {int(val)}\n"
+tones = re.search(r"pub const TONES: \[u16; (\d+)\] = \[([0-9,\s]+)\];",
+                  (repo / "src/filters.rs").read_text())
+values = [int(n) for n in tones[2].strip().rstrip(",").split(",")]
+assert len(values) == int(tones[1])
+out += f"def tones : List Nat := {values}\n"
 bridge = (repo / "android/app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java").read_text()
 statuses = re.findall(r"\b([A-Z_]+) = (-\d+)", bridge)
 assert [k for k, _ in statuses] == [

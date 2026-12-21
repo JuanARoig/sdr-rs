@@ -17,5 +17,6 @@ extract_mir dsp --test dsp
 extract_mir io --test io
 extract_mir core --lib --crate-type rlib --no-default-features
 extract_mir android --lib --crate-type rlib --target aarch64-linux-android
+extract_mir desktop_driver -p rtlsdr-nusb-android --lib
 extract_mir usb_driver -p rtlsdr-nusb-android --lib --target aarch64-linux-android
 cargo rustc --offline --locked --profile bench --lib -- -Copt-level=0 -Coverflow-checks=yes --emit="mir=$D/logs/unit.mir"

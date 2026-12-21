@@ -101,13 +101,18 @@ impl Tuner {
             }
         }
     }
-    pub async fn tune<C: ControlBackend>(&mut self, com: &Com<'_, C>, hz: u64) -> Result<u64> {
+    pub async fn tune<C: ControlBackend>(
+        &mut self,
+        com: &Com<'_, C>,
+        hz: u64,
+        if_hz: u64,
+    ) -> Result<u64> {
         let upconvert = if self.blog_v4 && hz < XTAL_HZ {
             XTAL_HZ
         } else {
             0
         };
-        let lo = hz + upconvert + IF_HZ;
+        let lo = hz + upconvert + if_hz;
         let &(_, drain, filter, corner) = STANDARD_MUX
             .iter()
             .rev()
@@ -170,7 +175,7 @@ impl Tuner {
                 self.input = Some(input);
             }
         }
-        Ok(actual_lo.saturating_sub(IF_HZ + upconvert))
+        Ok(actual_lo.saturating_sub(if_hz + upconvert))
     }
     async fn calibrate<C: ControlBackend>(&mut self, com: &Com<'_, C>) -> Result<u8> {
         for attempt in 0..2 {
@@ -322,7 +327,7 @@ mod tests {
             (433_920_000, 0x41, 0),
             (7_100_000, 0x40, 0),
         ] {
-            futures_lite::future::block_on(tuner.tune(&Com(&control), hz)).unwrap();
+            futures_lite::future::block_on(tuner.tune(&Com(&control), hz, IF_HZ)).unwrap();
             assert_eq!(tuner.shadow[0x1a - 5] & 0xc3, filter, "RF frequency {hz}");
             assert_eq!(tuner.shadow[0x1b - 5], corner, "RF frequency {hz}");
             // Preserve the PLL autotune bits while selecting the RF mux.
@@ -354,7 +359,7 @@ mod tests {
             (83_000_000, 8),
             (1_000_000, 0),
         ] {
-            futures_lite::future::block_on(tuner.tune(&Com(&control), hz)).unwrap();
+            futures_lite::future::block_on(tuner.tune(&Com(&control), hz, IF_HZ)).unwrap();
             let writes = control.state.control_out_requests.lock().unwrap();
             let value = writes
                 .iter()
@@ -372,7 +377,7 @@ mod tests {
             control.state.tuner_address.store(address, Ordering::SeqCst);
             let mut tuner = Tuner::new(kind, false);
             for (hz, drain) in [(50_000_000, 8), (83_000_000, 0)] {
-                futures_lite::future::block_on(tuner.tune(&Com(&control), hz)).unwrap();
+                futures_lite::future::block_on(tuner.tune(&Com(&control), hz, IF_HZ)).unwrap();
                 assert_eq!(tuner.shadow[0x17 - 5] & 8, drain);
             }
         }

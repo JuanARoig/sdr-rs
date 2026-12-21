@@ -176,3 +176,51 @@ fn missing_vfo_cannot_change_tuning() {
     assert!(select_frequency(&mut tuning, 0, 99900000, 1024000, true));
     assert_eq!((tuning.center, tuning.vfos[0].offset), (100000000, -100000));
 }
+
+#[test]
+fn ctcss_gates_nfm_across_chunks_and_resets_on_retune() {
+    let input: Vec<_> = (0..48000)
+        .map(|i| {
+            let t = i as f32 * TAU / 48000.;
+            C::from_polar(0.5, 3.0 * (100. * t).sin() + 1.1 * (1000. * t).sin())
+        })
+        .collect();
+    for requested in [0, 974, 1000, 1035] {
+        let mut v = Vfo {
+            ctcss: Some(requested),
+            fm_nr: 60,
+            blanker_db: 15,
+            ..Default::default()
+        };
+        let mut ch = Channel::new(&v, 48000);
+        let mut out = Vec::new();
+        let mut chunk = Vec::new();
+        for block in input.chunks(997) {
+            ch.process(block, &mut chunk);
+            out.extend_from_slice(&chunk);
+        }
+        assert_eq!(ch.tone(), Some(1000));
+        assert_eq!(out.len(), 48000);
+        if requested != 0 {
+            assert!(out[..23999].iter().all(|&x| x == [0.; 2]));
+        }
+        if requested == 1000 || requested == 0 {
+            assert!(tone(&out, 1000.) > 0.1);
+        } else {
+            assert!(out.iter().all(|&x| x == [0.; 2]));
+        }
+        v.offset = 2000;
+        ch.update(&v, 48000);
+        assert_eq!(ch.tone(), None);
+    }
+}
+
+#[test]
+fn routes_preserve_stereo_and_isolate_sides() {
+    use sdr_rs::dsp::Route;
+    let stereo = [0.75, -0.25];
+    assert_eq!(Route::Stereo.apply(stereo), stereo);
+    assert_eq!(Route::Left.apply(stereo), [0.25, 0.]);
+    assert_eq!(Route::Right.apply(stereo), [0., 0.25]);
+    assert_eq!(Route::Silent.apply(stereo), [0., 0.]);
+}

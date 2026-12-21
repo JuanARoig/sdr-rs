@@ -2235,18 +2235,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rtlsdr-nusb"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e094e68ce53fe06c23e3e19872528614115b8c730fb7eb95201458e9859572f8"
-dependencies = [
- "futures-lite",
- "num-complex",
- "nusb",
- "wasm-bindgen-futures",
-]
-
-[[package]]
 name = "rtlsdr-nusb-android"
 version = "0.3.1"
 dependencies = [
@@ -2345,7 +2333,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdr-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "android-activity",
  "anyhow",
@@ -2356,7 +2344,6 @@ dependencies = [
  "hound",
  "jni 0.22.5",
  "ringbuf",
- "rtlsdr-nusb",
  "rtlsdr-nusb-android",
  "rustfft",
  "serde",

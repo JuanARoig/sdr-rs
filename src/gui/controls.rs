@@ -1,4 +1,7 @@
 use super::*;
+#[cfg(feature = "audio")]
+use crate::dsp::Route;
+use crate::{sink::Encoding, source::Direct};
 use egui::{Button, CollapsingHeader, ComboBox, DragValue, Slider, TextEdit, Ui};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -57,12 +60,21 @@ impl Radio {
                 });
             }
             if t.vfos.len() > 1
+                && self.recording == Paths::default()
+                && !self.scanning_range
                 && ui
                     .button("−")
                     .on_hover_text("Remove selected receiver")
                     .clicked()
             {
                 t.vfos.remove(self.active);
+                s.recording.vfo = s.recording.vfo.and_then(|i| {
+                    if i == self.active {
+                        None
+                    } else {
+                        Some(i - usize::from(i > self.active))
+                    }
+                });
                 self.active = self.active.saturating_sub(1);
             }
             let c = color(self.active);
@@ -151,6 +163,7 @@ impl Radio {
         ui.separator();
         heading("Recorder").show(ui, |ui| self.record_controls(ui));
         ui.separator();
+        ui.collapsing("Range scanner", |ui| self.range_controls(ui));
         ui.collapsing("Frequency manager", |ui| self.bookmarks(ui));
         ui.collapsing("Spectrum and waterfall", |ui| self.display_controls(ui));
         ui.collapsing("Network outputs", |ui| {
@@ -261,6 +274,21 @@ impl Radio {
             if src.kind == Input::Spyserver {
                 ui.small("Nearest supported sample rate is used.");
             }
+            if !matches!(src.kind, Input::Wav | Input::Sdrpp) {
+                ui.horizontal(|ui| {
+                    ui.label("Rate");
+                    ui.add(
+                        DragValue::new(&mut src.rate)
+                            .range(8000..=50000000)
+                            .speed(1000)
+                            .suffix(" S/s"),
+                    );
+                });
+            }
+        });
+        let before = src.clone();
+        let rtl = matches!(src.kind, Input::Rtl | Input::RtlTcp);
+        ui.add_enabled_ui(!live || (rtl && self.samples > 0 && !self.stopping), |ui| {
             if matches!(
                 src.kind,
                 Input::Rtl | Input::RtlTcp | Input::Soapy | Input::Spyserver
@@ -272,7 +300,7 @@ impl Radio {
                         if src.kind == Input::Spyserver {
                             "Keep server gain"
                         } else {
-                            "Automatic gain"
+                            "Automatic tuner gain"
                         },
                     )
                     .changed()
@@ -287,21 +315,45 @@ impl Radio {
                     }
                 }
                 if matches!(src.kind, Input::Rtl | Input::RtlTcp) {
-                    ui.add(DragValue::new(&mut src.ppm).suffix(" ppm"));
+                    ui.add(DragValue::new(&mut src.ppm).range(-488..=488).suffix(" ppm"));
                 }
             }
-            if !matches!(src.kind, Input::Wav | Input::Sdrpp) {
-                ui.horizontal(|ui| {
-                    ui.label("Rate");
-                    ui.add(
-                        DragValue::new(&mut src.rate)
-                            .range(8000..=50000000)
-                            .speed(1000)
-                            .suffix(" S/s"),
-                    );
-                });
+            if rtl {
+                ui.checkbox(&mut src.digital_agc, "RTL digital AGC");
+                ui.checkbox(&mut src.offset_tuning, "Offset tuning")
+                    .on_hover_text("USB shifts the tuner LO and IF together by 125 kHz. Server support varies.");
+                ComboBox::from_label("Direct sampling")
+                    .selected_text(format!("{:?}", src.direct))
+                    .show_ui(ui, |ui| {
+                        for mode in [Direct::Off, Direct::I, Direct::Q] {
+                            ui.selectable_value(&mut src.direct,mode,format!("{mode:?}"));
+                        }
+                    });
+                if src.kind == Input::Rtl {
+                    ui.small("I/Q below 28.8 MHz requires compatible wiring. Leave Off for Blog V4.");
+                    if src.bias_tee {
+                        if ui.button("Disable bias tee").clicked() { src.bias_tee = false; }
+                    } else if self.confirm_bias {
+                        ui.colored_label(AMBER,"Bias tee applies DC to the antenna port. Enable only for compatible equipment.");
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Enable DC power").clicked() {
+                                src.bias_tee = true;
+                                self.confirm_bias = false;
+                            }
+                            if ui.button("Cancel").clicked() { self.confirm_bias = false; }
+                        });
+                    } else if ui.add_enabled(live,Button::new("Bias tee…")).clicked() {
+                        self.confirm_bias = true;
+                    }
+                }
             }
         });
+        if rtl
+            && *src != before
+            && let Some(session) = &self.session
+        {
+            let _ = session.commands.send(Control::Rtl(src.clone()));
+        }
         #[cfg(feature = "audio")]
         if ui.checkbox(&mut s.audio, "Play audio").changed()
             && let Some(session) = &self.session
@@ -371,11 +423,116 @@ impl Radio {
                 }
             });
         }
+        ui.add(
+            Slider::new(&mut v.blanker_db, 0..=40)
+                .text("Blanker dB")
+                .custom_formatter(|n, _| {
+                    if n == 0. {
+                        "Off".into()
+                    } else {
+                        format!("{n:.0}")
+                    }
+                }),
+        );
+        if matches!(v.mode, Mode::NFM | Mode::WFM) {
+            ui.add(
+                Slider::new(&mut v.fm_nr, 0..=100)
+                    .suffix("%")
+                    .text("FM IF noise filter"),
+            );
+        }
+        if v.mode == Mode::NFM {
+            let label = |t: Option<u16>| match t {
+                None => "Off".to_owned(),
+                Some(0) => "Monitor".to_owned(),
+                Some(t) => format!("{:.1} Hz", t as f32 / 10.),
+            };
+            ComboBox::from_label("CTCSS")
+                .selected_text(label(v.ctcss))
+                .show_ui(ui, |ui| {
+                    for t in [None, Some(0)]
+                        .into_iter()
+                        .chain(crate::filters::TONES.into_iter().map(Some))
+                    {
+                        ui.selectable_value(&mut v.ctcss, t, label(t));
+                    }
+                });
+        }
+        #[cfg(feature = "audio")]
+        ui.collapsing("Speaker routing", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for r in [Route::Stereo, Route::Left, Route::Right, Route::Silent] {
+                    ui.selectable_value(&mut v.route, r, format!("{r:?}"));
+                }
+            });
+            ui.small("Silent keeps this VFO in recordings and UDP audio.");
+            #[cfg(not(target_os = "android"))]
+            {
+                if ui.button("Refresh audio outputs").clicked() {
+                    match crate::audio::output_names() {
+                        Ok(names) => self.outputs = names,
+                        Err(e) => self.note = e.to_string(),
+                    }
+                }
+                ComboBox::from_id_salt("audio-device")
+                    .width(ui.available_width())
+                    .selected_text(if v.output.is_empty() {
+                        "System default"
+                    } else {
+                        &v.output
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut v.output, String::new(), "System default");
+                        for name in &self.outputs {
+                            ui.selectable_value(&mut v.output, name.clone(), name);
+                        }
+                    });
+            }
+        });
         if v.mode == Mode::CW {
             ui.add(Slider::new(&mut v.pitch, 200..=1800).text("Pitch · Hz"));
         }
     }
     fn record_controls(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(self.recording == Paths::default(), |ui| {
+            let options = &mut self.prefs.settings.recording;
+            ComboBox::from_label("Record audio")
+                .selected_text(
+                    options
+                        .vfo
+                        .map_or("Mix".to_owned(), |i| format!("VFO {}", i.saturating_add(1))),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut options.vfo, None, "Mix");
+                    for i in 0..self.prefs.settings.tuning.vfos.len() {
+                        ui.selectable_value(&mut options.vfo, Some(i), format!("VFO {}", i + 1));
+                    }
+                });
+            for (label, enc) in [
+                ("Audio WAV", &mut options.audio),
+                ("I/Q WAV", &mut options.iq),
+            ] {
+                ComboBox::from_label(label)
+                    .selected_text(format!("{enc:?}"))
+                    .show_ui(ui, |ui| {
+                        for e in Encoding::ALL {
+                            ui.selectable_value(enc, e, format!("{e:?}"));
+                        }
+                    });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut options.mono, "Mono audio");
+                ui.checkbox(&mut options.skip_silence, "Skip silence");
+            });
+            if options.skip_silence {
+                ui.add(Slider::new(&mut options.threshold_db, -110.0..=0.).text("Gate dBFS"));
+                ui.add(
+                    DragValue::new(&mut options.hang_ms)
+                        .range(0..=60000)
+                        .suffix(" ms tail"),
+                );
+            }
+        });
         field(ui, "Output directory", &mut self.prefs.record_dir);
         ui.add_enabled_ui(self.session.is_some() && !self.stopping, |ui| {
             ui.horizontal(|ui| {
@@ -402,11 +559,66 @@ impl Radio {
                             );
                             Some(PathBuf::from(&self.prefs.record_dir).join(name))
                         };
-                        self.send(Control::Record(self.recording.clone()));
+                        self.send(Control::Record(
+                            self.recording.clone(),
+                            self.prefs.settings.recording,
+                        ));
                     }
                 }
             });
         });
+    }
+    fn range_controls(&mut self, ui: &mut Ui) {
+        let plan = &mut self.prefs.scan_range;
+        ui.add_enabled_ui(!self.scanning_range, |ui| {
+            for (label, value, min) in [
+                ("Start", &mut plan.start, 0),
+                ("Stop", &mut plan.stop, 0),
+                ("Step", &mut plan.step, 1),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.add(
+                        DragValue::new(value)
+                            .range(min..=100_000_000_000u64)
+                            .speed(1000)
+                            .suffix(" Hz"),
+                    );
+                });
+            }
+            ui.add(
+                DragValue::new(&mut plan.dwell_ms)
+                    .range(100..=60000)
+                    .suffix(" ms dwell"),
+            );
+            ui.add(
+                DragValue::new(&mut plan.linger_ms)
+                    .range(0..=60000)
+                    .suffix(" ms linger"),
+            );
+            ui.add(Slider::new(&mut plan.threshold, -110.0..=0.).text("Hold dBFS"));
+        });
+        let plan = *plan;
+        if self.scanning_range {
+            ui.horizontal(|ui| {
+                if ui.button("Stop scan").clicked() {
+                    self.scanning_range = false;
+                    self.send(Control::Scan(None));
+                }
+                if ui.button("Skip").clicked() {
+                    self.send(Control::Skip);
+                }
+            });
+        } else if ui
+            .add_enabled(
+                self.session.is_some() && !self.stopping && self.scan.is_none(),
+                Button::new(format!("Scan on VFO {}", self.active + 1)),
+            )
+            .clicked()
+        {
+            self.scanning_range = true;
+            self.send(Control::Scan(Some((self.active, plan))));
+        }
     }
     fn bookmarks(&mut self, ui: &mut Ui) {
         field(ui, "Station name", &mut self.name);
@@ -447,7 +659,7 @@ impl Radio {
         ui.add(Slider::new(&mut self.prefs.scan_db, -110.0..=0.).text("Hold dBFS"));
         if ui
             .add_enabled(
-                self.session.is_some() && !self.prefs.bookmarks.is_empty(),
+                self.session.is_some() && !self.scanning_range && !self.prefs.bookmarks.is_empty(),
                 Button::new(if self.scan.is_some() {
                     "Stop scan"
                 } else {

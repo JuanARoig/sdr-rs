@@ -1,4 +1,5 @@
 //! Streaming receiver. A VFO retains its filter, oscillator and clock state across input blocks.
+use crate::filters::{Blanker, Ctcss, FmFilter};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32 as C};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -52,6 +53,24 @@ impl Mode {
         }
     }
 }
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Route {
+    #[default]
+    Stereo,
+    Left,
+    Right,
+    Silent,
+}
+impl Route {
+    pub fn apply(self, [l, r]: Frame) -> Frame {
+        match self {
+            Self::Stereo => [l, r],
+            Self::Left => [(l + r) * 0.5, 0.],
+            Self::Right => [0., (l + r) * 0.5],
+            Self::Silent => [0., 0.],
+        }
+    }
+}
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vfo {
@@ -65,6 +84,13 @@ pub struct Vfo {
     pub deemphasis: u32,
     pub pitch: u32,
     pub agc: bool,
+    /// Impulse threshold above running mean power, in dB. Zero bypasses it.
+    pub blanker_db: u8,
+    pub fm_nr: u8,
+    /// None disables, zero monitors, positive selects a tone in 0.1 Hz.
+    pub ctcss: Option<u16>,
+    pub route: Route,
+    pub output: String,
 }
 impl Default for Vfo {
     fn default() -> Self {
@@ -79,6 +105,11 @@ impl Default for Vfo {
             deemphasis: 75,
             pitch: 700,
             agc: true,
+            blanker_db: 0,
+            fm_nr: 0,
+            ctcss: None,
+            route: Route::Stereo,
+            output: String::new(),
         }
     }
 }
@@ -223,6 +254,8 @@ impl Resampler {
 #[derive(Default)]
 struct Detector {
     previous: C,
+    nr: FmFilter,
+    ctcss: Option<Box<Ctcss>>,
     dc: C,
     level: f32,
     envelope: f32,
@@ -245,8 +278,16 @@ impl Detector {
                 } else {
                     2500.
                 };
+                let x = if config.fm_nr > 0 {
+                    self.nr.push(x, config.fm_nr)
+                } else {
+                    x
+                };
                 let audio = (x * self.previous.conj()).arg() * (rate / (TAU * dev));
                 self.previous = x;
+                if let Some(ctcss) = &mut self.ctcss {
+                    ctcss.push(audio);
+                }
                 if let Some(rds) = &mut self.rds {
                     rds.push(audio);
                 }
@@ -286,7 +327,12 @@ impl Detector {
                 x *= 0.65 / self.envelope.max(0.0065);
             }
         }
+        let tone_closed = config.mode == Mode::NFM
+            && config
+                .ctcss
+                .is_some_and(|t| t != 0 && self.ctcss.as_ref().and_then(|c| c.tone) != Some(t));
         let g = if config.muted
+            || tone_closed
             || (config.squelch > -120. && self.level < 10_f32.powf(config.squelch / 10.))
         {
             0.
@@ -299,6 +345,7 @@ impl Detector {
 
 pub struct Channel {
     config: Vfo,
+    blanker: Blanker,
     mixer: Osc,
     bfo: Osc,
     coarse: Vec<HalfBand>,
@@ -350,6 +397,7 @@ impl Channel {
         }
         Self {
             config: config.clone(),
+            blanker: Blanker::default(),
             mixer: Osc::new(-(config.offset as f32 + shift), sample_rate as f32),
             bfo: Osc::new(
                 if config.mode == Mode::CW {
@@ -362,6 +410,7 @@ impl Channel {
             coarse,
             channel,
             detector: Detector {
+                ctcss: (config.mode == Mode::NFM && config.ctcss.is_some()).then(Box::default),
                 rds: (config.mode == Mode::WFM).then(Box::default),
                 ..Default::default()
             },
@@ -377,9 +426,16 @@ impl Channel {
             *self = Self::new(config, rate);
         } else if (config.offset, config.mode, config.bandwidth, config.pitch)
             != (c.offset, c.mode, c.bandwidth, c.pitch)
+            || config.ctcss != c.ctcss
         {
             *self = Self::with_phase(config, rate, self.frame_phase)
         } else {
+            if config.blanker_db != c.blanker_db {
+                self.blanker = Blanker::default();
+            }
+            if config.fm_nr != c.fm_nr {
+                self.detector.nr = FmFilter::default();
+            }
             self.config = config.clone();
             if config.muted && self.pending.is_some() {
                 self.pending = Some([0.; 2]);
@@ -388,6 +444,9 @@ impl Channel {
     }
     pub fn station(&self) -> Option<String> {
         self.detector.rds.as_ref()?.station()
+    }
+    pub fn tone(&self) -> Option<u16> {
+        self.detector.ctcss.as_ref()?.tone
     }
     pub fn level(&self) -> f32 {
         10. * self.detector.level.max(1e-15).log10()
@@ -399,6 +458,7 @@ impl Channel {
         self.frame_phase = (ticks % self.channel.input as u128) as u64;
         out.extend(self.pending.take());
         let Self {
+            blanker,
             mixer,
             coarse,
             channel,
@@ -409,7 +469,14 @@ impl Channel {
             audio,
             ..
         } = self;
+        let threshold =
+            (config.blanker_db != 0).then(|| 10_f32.powf(config.blanker_db as f32 / 10.));
         'samples: for &sample in input {
+            let sample = if let Some(ratio) = threshold {
+                blanker.push(sample, ratio)
+            } else {
+                sample
+            };
             let mut x = sample * mixer.tick();
             for stage in &mut *coarse {
                 let Some(y) = stage.push(x) else {

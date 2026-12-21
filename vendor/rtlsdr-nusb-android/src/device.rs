@@ -208,6 +208,16 @@ impl<M: SampleMode> DeviceBuilder<M> {
         self.config = self.config.correction_ppm(value);
         self
     }
+    /// Control RTL2832U digital AGC.
+    pub fn digital_agc(mut self, value: bool) -> Self {
+        self.config = self.config.digital_agc(value);
+        self
+    }
+    /// Shift the local oscillator and IF together in tuner mode.
+    pub fn offset_tuning(mut self, value: bool) -> Self {
+        self.config = self.config.offset_tuning(value);
+        self
+    }
     /// Enable or disable RF bias power.
     pub fn bias_tee(mut self, value: bool) -> Self {
         self.config = self.config.bias_tee(value);

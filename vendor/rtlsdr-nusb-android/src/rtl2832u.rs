@@ -1,13 +1,14 @@
 //! Demodulator initialization and complete hardware configuration.
 
 use crate::{
-    DeviceDescriptor, DirectSampling, Error, GainConfig, Result,
+    DeviceDescriptor, DirectSampling, Error, Result,
     config::Settings,
     protocol::Com,
     tuners::{IF_HZ, Tuner, TunerKind, XTAL_HZ},
     usb::ControlBackend,
 };
 
+const LO_SHIFT: u64 = 125_000;
 const DEMOD_INIT: &[(u8, u8, u16, usize)] = &[
     (1, 1, 20, 1),
     (1, 1, 16, 1),
@@ -158,25 +159,15 @@ impl Hardware {
                 1,
             )
             .await?;
-            com.demod(
-                0,
-                0x19,
-                if config.gain == GainConfig::Auto {
-                    0x25
-                } else {
-                    5
-                },
-                1,
-            )
-            .await?;
         } else {
             com.demod(1, 0xb1, 0x1a, 1).await?;
             com.demod(0, 0x08, 0x4d, 1).await?;
             com.demod(1, 0x15, 1, 1).await?;
             com.demod(0, 0x06, 0x80, 1).await?;
-            com.demod(0, 0x19, 5, 1).await?;
             tuner.set_gain(com, config.gain).await?;
         }
+        com.demod(0, 0x19, if config.digital_agc { 0x25 } else { 0x05 }, 1)
+            .await?;
         self.direct = direct;
         // Sampling correction is applied by these registers, so the resampler
         // divider below must continue to use the nominal crystal frequency.
@@ -187,12 +178,20 @@ impl Hardware {
         com.demod(1, 0x9f, (ratio >> 16) as u16, 2).await?;
         com.demod(1, 0xa1, ratio as u16, 2).await?;
         // Tuner accesses precede closing/resetting the repeater.
+        // Keep RF filter selection at the requested frequency. Moving LO and
+        // the demodulator IF by the same amount preserves the I/Q center.
+        let if_frequency = if direct {
+            config.frequency_hz
+        } else if config.offset_tuning {
+            IF_HZ + LO_SHIFT
+        } else {
+            IF_HZ
+        };
         let frequency_hz = if direct {
             config.frequency_hz
         } else {
-            tuner.tune(com, config.frequency_hz).await?
+            tuner.tune(com, config.frequency_hz, if_frequency).await?
         };
-        let if_frequency = if direct { config.frequency_hz } else { IF_HZ };
         let word = if_word(if_frequency, crystal);
         com.demod(1, 0x19, ((word >> 16) & 0x3f) as u16, 1).await?;
         com.demod(1, 0x1a, ((word >> 8) & 0xff) as u16, 1).await?;
@@ -251,6 +250,68 @@ fn if_word(hz: u64, crystal: u64) -> u32 {
 mod tests {
     use super::*;
     use crate::test_support::FakeTransport;
+    #[test]
+    fn independent_agc_offset_direct_inputs_and_bias_cleanup() {
+        use futures_lite::future::block_on;
+        let control = FakeTransport::default();
+        let descriptor = DeviceDescriptor {
+            index: 0,
+            vid: 0x0bda,
+            pid: 0x2838,
+            serial: None,
+            manufacturer: None,
+            product: None,
+        };
+        let mut hw = Hardware::default();
+        for (freq, direct, agc, offset, adc) in [
+            (99_900_000, DirectSampling::Off, false, false, 0x80),
+            (99_900_000, DirectSampling::Off, true, true, 0x80),
+            (7_100_000, DirectSampling::I, false, true, 0x80),
+            (7_100_000, DirectSampling::Q, true, false, 0x90),
+            (99_900_000, DirectSampling::Q, false, false, 0x80),
+        ] {
+            let cfg = Settings {
+                frequency_hz: freq,
+                direct_sampling: direct,
+                digital_agc: agc,
+                offset_tuning: offset,
+                bias_tee: true,
+                gain: crate::GainConfig::Manual(20.),
+                ..Default::default()
+            };
+            control.state.control_out_requests.lock().unwrap().clear();
+            let applied = block_on(hw.configure(&control, &cfg, &descriptor)).unwrap();
+            assert!(applied.frequency_hz.abs_diff(freq) < 1000);
+            let writes = control.state.control_out_requests.lock().unwrap();
+            let reg = |page: u16, r: u16| {
+                writes
+                    .iter()
+                    .rev()
+                    .find(|w| w.index == 0x10 + page && w.value == (r << 8 | 0x20))
+                    .unwrap()
+                    .data[0]
+            };
+            assert_eq!(reg(0, 0x19), if agc { 0x25 } else { 5 });
+            assert_eq!(reg(0, 6), adc);
+            let word = if_word(
+                if freq < XTAL_HZ {
+                    freq
+                } else if offset {
+                    IF_HZ + 125_000
+                } else {
+                    IF_HZ
+                },
+                XTAL_HZ,
+            );
+            assert_eq!(
+                [reg(1, 0x19), reg(1, 0x1a), reg(1, 0x1b)],
+                word.to_be_bytes()[1..]
+            );
+            assert_eq!(control.state.sys_registers.lock().unwrap()[&0x3001] & 1, 1);
+        }
+        block_on(hw.shutdown(&control)).unwrap();
+        assert_eq!(control.state.sys_registers.lock().unwrap()[&0x3001] & 1, 0);
+    }
     #[test]
     fn ppm_changes_correction_registers_without_changing_resampler_divider() {
         let control = FakeTransport::default();

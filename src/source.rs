@@ -51,7 +51,16 @@ impl Format {
         C::new(component(bytes), component(&bytes[self.width() / 2..]))
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[repr(u32)]
+pub enum Direct {
+    #[default]
+    Off = 0,
+    I = 1,
+    Q = 2,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SourceConfig {
     pub kind: Input,
@@ -61,6 +70,12 @@ pub struct SourceConfig {
     pub format: Format,
     pub gain: Option<f32>,
     pub ppm: i32,
+    pub digital_agc: bool,
+    pub offset_tuning: bool,
+    pub direct: Direct,
+    /// Applying power always requires explicit consent for this session.
+    #[serde(skip)]
+    pub bias_tee: bool,
     pub device: usize,
     pub repeat: bool,
 }
@@ -74,6 +89,10 @@ impl Default for SourceConfig {
             format: Format::Cu8,
             gain: None,
             ppm: 0,
+            digital_agc: false,
+            offset_tuning: false,
+            direct: Direct::Off,
+            bias_tee: false,
             device: 0,
             repeat: false,
         }
@@ -84,6 +103,10 @@ impl SourceConfig {
         matches!(self.kind, Input::Demo | Input::Raw | Input::Wav)
     }
     pub fn open(&self) -> Result<Box<dyn Source>> {
+        ensure!(
+            !self.bias_tee || self.kind == Input::Rtl,
+            "Bias power requires a local RTL-SDR"
+        );
         if !matches!(self.kind, Input::Wav | Input::Sdrpp) {
             validate_rate(self.rate)?;
         }
@@ -114,11 +137,7 @@ impl SourceConfig {
                     );
                     rtl_cmd(&mut stream, 2, rate)?;
                     rtl_cmd(&mut stream, 1, self.center.try_into()?)?;
-                    rtl_cmd(&mut stream, 5, self.ppm as u32)?;
-                    rtl_cmd(&mut stream, 3, self.gain.is_some() as u32)?;
-                    if let Some(g) = self.gain {
-                        rtl_cmd(&mut stream, 4, (g * 10.).round() as i32 as u32)?;
-                    }
+                    rtl_controls(&mut stream, self)?;
                 }
                 Ok(Box::new(TcpInput {
                     reader: BufReader::new(stream),
@@ -190,6 +209,9 @@ pub trait Source {
     fn rate(&self) -> u32;
     /// Return zero only at end of input.
     fn read(&mut self, dst: &mut [C]) -> Result<usize>;
+    fn configure_rtl(&mut self, _cfg: &SourceConfig) -> Result<()> {
+        bail!("This source has no RTL controls")
+    }
     fn tune(&mut self, _hz: u64) -> Result<()> {
         bail!("Input has a fixed center frequency")
     }
@@ -319,6 +341,17 @@ fn rtl_cmd(w: &mut impl Write, op: u8, v: u32) -> Result<()> {
     w.write_all(&packet)?;
     Ok(())
 }
+fn rtl_controls(w: &mut impl Write, cfg: &SourceConfig) -> Result<()> {
+    ensure!(!cfg.bias_tee, "Remote bias power is disabled");
+    rtl_cmd(w, 5, cfg.ppm as u32)?;
+    rtl_cmd(w, 3, cfg.gain.is_some() as u32)?;
+    if let Some(g) = cfg.gain {
+        rtl_cmd(w, 4, (g * 10.).round() as i32 as u32)?;
+    }
+    rtl_cmd(w, 8, cfg.digital_agc as u32)?;
+    rtl_cmd(w, 9, cfg.direct as u32)?;
+    rtl_cmd(w, 10, cfg.offset_tuning as u32)
+}
 struct TcpInput {
     reader: BufReader<TcpStream>,
     rate: u32,
@@ -335,6 +368,10 @@ impl Source for TcpInput {
     fn tune(&mut self, hz: u64) -> Result<()> {
         ensure!(self.rtl, "Raw TCP has no tuning command");
         rtl_cmd(self.reader.get_mut(), 1, hz.try_into()?)
+    }
+    fn configure_rtl(&mut self, cfg: &SourceConfig) -> Result<()> {
+        ensure!(self.rtl, "Raw TCP has no RTL controls");
+        rtl_controls(self.reader.get_mut(), cfg)
     }
 }
 struct UdpInput {
@@ -380,8 +417,22 @@ impl Source for UdpInput {
 pub(crate) mod rtl {
     use super::*;
     use rtlsdr_nusb::{Device, GainConfig, MaybeFuture, RxStream};
-    #[cfg(target_os = "android")]
-    use rtlsdr_nusb_android as rtlsdr_nusb;
+    fn builder(cfg: &SourceConfig) -> rtlsdr_nusb::DeviceBuilder {
+        Device::builder()
+            .index(cfg.device)
+            .frequency_hz(cfg.center)
+            .sample_rate_hz(cfg.rate)
+            .correction_ppm(cfg.ppm)
+            .digital_agc(cfg.digital_agc)
+            .offset_tuning(cfg.offset_tuning)
+            .bias_tee(cfg.bias_tee)
+            .direct_sampling(match cfg.direct {
+                Direct::Off => rtlsdr_nusb::DirectSampling::Off,
+                Direct::I => rtlsdr_nusb::DirectSampling::I,
+                Direct::Q => rtlsdr_nusb::DirectSampling::Q,
+            })
+            .gain(cfg.gain.map_or(GainConfig::Auto, GainConfig::Manual))
+    }
     struct Rtl {
         rx: RxStream,
         device: Device,
@@ -411,12 +462,7 @@ pub(crate) mod rtl {
         cfg: &SourceConfig,
         #[cfg(target_os = "android")] fd: std::os::fd::OwnedFd,
     ) -> Result<Box<dyn Source>> {
-        let builder = Device::builder()
-            .index(cfg.device)
-            .frequency_hz(cfg.center)
-            .sample_rate_hz(cfg.rate)
-            .correction_ppm(cfg.ppm)
-            .gain(cfg.gain.map_or(GainConfig::Auto, GainConfig::Manual));
+        let builder = builder(cfg);
         #[cfg(target_os = "android")]
         let device = builder.open_fd(fd).wait()?;
         #[cfg(not(target_os = "android"))]
@@ -441,6 +487,12 @@ pub(crate) mod rtl {
                 "RTL-SDR returned repeating samples. Unplug and reconnect the receiver."
             );
             Ok(n)
+        }
+        fn configure_rtl(&mut self, cfg: &SourceConfig) -> Result<()> {
+            ensure!(cfg.rate == self.rate, "Restart to change sample rate");
+            let config = builder(cfg).config()?;
+            self.device.configure(&config).wait()?;
+            Ok(())
         }
         fn tune(&mut self, hz: u64) -> Result<()> {
             self.rx.stop().wait()?;

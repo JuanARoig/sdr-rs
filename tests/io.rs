@@ -95,7 +95,15 @@ fn rtl_tcp_header_commands_and_sample_boundaries() -> Result<()> {
             (5, -12),
             (3, 1),
             (4, 143),
+            (8, 0),
+            (9, 0),
+            (10, 0),
             (1, 101000000),
+            (5, 13),
+            (3, 0),
+            (8, 1),
+            (9, 2),
+            (10, 1),
         ] {
             let mut cmd = [0; 5];
             socket.read_exact(&mut cmd)?;
@@ -115,6 +123,14 @@ fn rtl_tcp_header_commands_and_sample_boundaries() -> Result<()> {
     };
     let mut radio = cfg.open()?;
     radio.tune(101000000)?;
+    radio.configure_rtl(&SourceConfig {
+        ppm: 13,
+        gain: None,
+        digital_agc: true,
+        offset_tuning: true,
+        direct: sdr_rs::source::Direct::Q,
+        ..cfg
+    })?;
     let mut out = [C::ZERO; 2];
     assert_eq!(radio.read(&mut out)?, 2);
     assert_eq!(out, [C::new(-1., 1.), C::new(1., -1.)]);
@@ -163,5 +179,171 @@ fn short_mixed_capture_is_independent_of_channel_order() -> Result<()> {
         )?;
         assert_eq!((report.samples, report.frames), (22, 1));
     }
+    Ok(())
+}
+
+#[test]
+fn bias_requires_explicit_local_request_and_is_never_restored() -> Result<()> {
+    let cfg = SourceConfig {
+        kind: Input::RtlTcp,
+        bias_tee: true,
+        ..Default::default()
+    };
+    assert!(cfg.open().is_err());
+    let mut saved = serde_json::to_value(cfg)?;
+    assert!(saved.get("bias_tee").is_none());
+    saved["bias_tee"] = true.into();
+    assert!(!serde_json::from_value::<SourceConfig>(saved)?.bias_tee);
+    let old: Settings =
+        serde_json::from_str(r#"{"source":{"kind":"Rtl"},"tuning":{"vfos":[{"mode":"WFM"}]}}"#)?;
+    assert!(!old.source.bias_tee && !old.source.digital_agc);
+    assert_eq!(old.tuning.vfos[0].ctcss, None);
+    Ok(())
+}
+
+#[test]
+fn wave_encodings_skip_only_audio_and_keep_exact_tail() -> Result<()> {
+    use sdr_rs::sink::{Encoding, RecordOptions, Recorders};
+    let root = std::env::temp_dir().join(format!("sdr-rs-formats-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    for (enc, bits) in Encoding::ALL.into_iter().zip([8, 16, 24, 32, 32]) {
+        let audio = root.join(format!("{enc:?}.wav"));
+        let iq = root.join(format!("iq-{enc:?}.wav"));
+        let mut r = Recorders::default();
+        let opts = RecordOptions {
+            audio: enc,
+            iq: enc,
+            mono: true,
+            skip_silence: true,
+            hang_ms: 1,
+            ..Default::default()
+        };
+        r.configure(
+            Paths {
+                audio: Some(audio.clone()),
+                iq: Some(iq.clone()),
+            },
+            48000,
+            opts,
+        )?;
+        r.write(&[C::new(0.25, -0.5); 20], &[[0., 0.]; 20])?;
+        r.write(&[C::ONE], &[[0.75, 0.25]])?;
+        r.write(&[C::ZERO; 30], &[[0., 0.]; 30])?;
+        r.write(&[C::ZERO; 50], &[[0., 0.]; 50])?;
+        r.set(Paths::default(), 48000)?;
+        let reader = hound::WavReader::open(&audio)?;
+        assert_eq!(
+            (
+                reader.spec().bits_per_sample,
+                reader.spec().channels,
+                reader.duration()
+            ),
+            (bits, 1, 49)
+        );
+        let base = hound::WavReader::open(&iq)?;
+        assert_eq!(
+            (
+                base.spec().bits_per_sample,
+                base.spec().channels,
+                base.duration()
+            ),
+            (bits, 2, 101)
+        );
+        let cfg = SourceConfig {
+            kind: Input::Wav,
+            address: iq.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let mut input = cfg.open()?;
+        let mut buf = [C::ZERO; 101];
+        assert_eq!(input.read(&mut buf)?, 101);
+        assert!((buf[0] - C::new(0.25, -0.5)).norm() < 0.01);
+        drop((input, reader, base));
+        fs::remove_file(audio)?;
+        fs::remove_file(iq)?;
+    }
+    fs::remove_dir(root)?;
+    Ok(())
+}
+
+#[test]
+fn single_vfo_recording_is_independent_of_speaker_and_mix() -> Result<()> {
+    use sdr_rs::dsp::{Route, Vfo};
+    let audio = std::env::temp_dir().join(format!("sdr-rs-vfo-{}.wav", std::process::id()));
+    let mut settings = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    settings.tuning.vfos.push(Vfo {
+        route: Route::Silent,
+        offset: -60000,
+        mode: Mode::AM,
+        bandwidth: 10000,
+        ..Default::default()
+    });
+    settings.recording.vfo = Some(1);
+    run(
+        settings,
+        RunOptions {
+            seconds: Some(0.2),
+            record: Paths {
+                audio: Some(audio.clone()),
+                iq: None,
+            },
+            ..Default::default()
+        },
+    )?;
+    let samples = hound::WavReader::open(&audio)?
+        .into_samples::<i16>()
+        .step_by(2)
+        .collect::<Result<Vec<_>, _>>()?;
+    let tone = |hz: f32| {
+        samples
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| C::from_polar(x as f32, std::f32::consts::TAU * i as f32 * hz / 48000.))
+            .sum::<C>()
+            .norm()
+    };
+    assert!(tone(600.) > 10. * tone(1000.));
+    fs::remove_file(audio)?;
+    Ok(())
+}
+
+#[test]
+fn range_scan_visits_every_step_in_sample_time_and_wraps() -> Result<()> {
+    use sdr_rs::scan::ScanRange;
+    let s = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    let scan = ScanRange {
+        start: 100000000,
+        stop: 100025000,
+        step: 10000,
+        dwell_ms: 100,
+        threshold: 0.,
+        ..Default::default()
+    };
+    let session = Session::start(
+        s,
+        RunOptions {
+            scan: Some(scan),
+            seconds: Some(0.35),
+            ..Default::default()
+        },
+    );
+    let mut offsets = Vec::new();
+    loop {
+        match session.events.recv_timeout(Duration::from_secs(5))? {
+            Event::Remote(t) => offsets.push(t.vfos[0].offset),
+            Event::Ended(r) => {
+                assert_eq!(r?.frames, 16800);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(offsets, [0, 10000, 20000, 0]);
     Ok(())
 }
