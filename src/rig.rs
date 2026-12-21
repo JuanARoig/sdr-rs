@@ -1,4 +1,4 @@
-//! Small, nonblocking subset of Hamlib rigctld for the first receiver.
+//! Hamlib rigctld server and external dial follower.
 use crate::{
     dsp::Mode,
     engine::{Tuning, select_frequency},
@@ -13,6 +13,8 @@ pub struct Rig {
     listener: TcpListener,
     client: Option<TcpStream>,
     input: Vec<u8>,
+    selected: usize,
+    remote_file: bool,
 }
 impl Rig {
     pub fn bind(addr: &str) -> Result<Option<Self>> {
@@ -25,14 +27,28 @@ impl Rig {
             listener,
             client: None,
             input: vec![],
+            selected: 0,
+            remote_file: false,
         }))
     }
-    pub fn poll(&mut self, t: &mut Tuning, rate: u32, can_tune: bool) -> bool {
+    pub fn poll(
+        &mut self,
+        t: &mut Tuning,
+        rate: u32,
+        can_tune: bool,
+        recorder: &mut crate::sink::Recorders,
+        dir: &str,
+        paused: &mut bool,
+    ) -> bool {
+        if self.selected >= t.vfos.len() {
+            self.selected = 0;
+        }
         if self.client.is_none()
             && let Ok((client, _)) = self.listener.accept()
             && client.set_nonblocking(true).is_ok()
         {
             self.client = Some(client);
+            self.selected = 0;
             self.input.clear();
         }
         let Some(c) = &mut self.client else {
@@ -43,7 +59,7 @@ impl Rig {
             Err(e) if e.kind() == ErrorKind::WouldBlock => return false,
             Ok(n) if n > 0 => n,
             _ => {
-                self.client = None;
+                self.disconnect(recorder, rate, paused);
                 return false;
             }
         };
@@ -52,38 +68,91 @@ impl Rig {
         while let Some(pos) = self.input.iter().position(|&b| b == b'\n') {
             let line: Vec<_> = self.input.drain(..=pos).collect();
             let request = String::from_utf8_lossy(&line);
-            if request.trim() == "q"
-                || c.write_all(answer(request.trim(), t, rate, can_tune).as_bytes())
-                    .is_err()
-            {
-                self.client = None;
+            let cmd = request.trim();
+            let report = |ok| {
+                if ok {
+                    "RPRT 0\n".to_owned()
+                } else {
+                    "RPRT -1\n".to_owned()
+                }
+            };
+            let reply = match cmd {
+                "\\get_powerstat" => format!("{}\n", u8::from(!*paused)),
+                "\\start" | "\\stop" => {
+                    *paused = cmd == "\\stop";
+                    report(true)
+                }
+                "\\chk_vfo" => "0\n".into(),
+                "AOS" | "\\recorder_start" if !dir.is_empty() && !recorder.active() => {
+                    let paths = crate::sink::Paths {
+                        audio: Some(std::path::Path::new(dir).join(format!(
+                            "rig-{}.wav",
+                            chrono::Utc::now().format("%Y%m%d-%H%M%S-%f")
+                        ))),
+                        iq: None,
+                    };
+                    self.remote_file = recorder.set(paths, rate).is_ok();
+                    report(self.remote_file)
+                }
+                "LOS" | "\\recorder_stop" if self.remote_file => {
+                    self.remote_file = false;
+                    report(recorder.set(Default::default(), rate).is_ok())
+                }
+                _ if cmd.starts_with("V ") || cmd.starts_with("\\set_vfo ") => {
+                    let idx = match cmd.split_whitespace().nth(1).unwrap_or("") {
+                        "VFOA" | "Main" | "VFO" => Some(0),
+                        "VFOB" | "Sub" => Some(1),
+                        s => s
+                            .strip_prefix("VFO")
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .and_then(|v| v.checked_sub(1)),
+                    };
+                    if let Some(i) = idx.filter(|&i| i < t.vfos.len()) {
+                        self.selected = i;
+                        report(true)
+                    } else {
+                        report(false)
+                    }
+                }
+                _ => answer(cmd, t, rate, can_tune, self.selected),
+            };
+            if matches!(cmd, "q" | "\\quit") || c.write_all(reply.as_bytes()).is_err() {
+                self.disconnect(recorder, rate, paused);
                 break;
             }
         }
         if self.input.len() > 1024 {
-            self.client = None;
+            self.disconnect(recorder, rate, paused);
         }
         before != *t
     }
+    fn disconnect(&mut self, recorder: &mut crate::sink::Recorders, rate: u32, paused: &mut bool) {
+        self.client = None;
+        self.input.clear();
+        *paused = false;
+        if std::mem::take(&mut self.remote_file) {
+            let _ = recorder.set(Default::default(), rate);
+        }
+    }
 }
-fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool) -> String {
+fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool, index: usize) -> String {
     let mut args = request.split_whitespace();
     match args.next() {
         Some("f" | "\\get_freq") => {
             return format!(
                 "{}\n",
-                t.center.saturating_add_signed(t.vfos[0].offset as i64)
+                t.center.saturating_add_signed(t.vfos[index].offset as i64)
             );
         }
         Some("F" | "\\set_freq") => {
             if let Some(hz) = args.next().and_then(|s| s.parse().ok())
-                && select_frequency(t, 0, hz, rate, can_tune)
+                && select_frequency(t, index, hz, rate, can_tune)
             {
                 return "RPRT 0\n".into();
             }
         }
         Some("m" | "\\get_mode") => {
-            let v = &t.vfos[0];
+            let v = &t.vfos[index];
             let mode = if v.mode == Mode::NFM {
                 "FM".into()
             } else {
@@ -97,16 +166,22 @@ fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool) -> String {
                 .into_iter()
                 .find(|m| format!("{m:?}") == mode || (*m == Mode::NFM && mode == "FM"))
             {
-                t.vfos[0].set_mode(found);
+                t.vfos[index].set_mode(found);
                 if let Some(bw) = args.next().and_then(|s| s.parse::<u32>().ok())
                     && (100..=350000).contains(&bw)
                 {
-                    t.vfos[0].bandwidth = bw;
+                    t.vfos[index].bandwidth = bw;
                 }
                 return "RPRT 0\n".into();
             }
         }
-        Some("v") => return "VFOA\n".into(),
+        Some("v" | "\\get_vfo") => {
+            return match index {
+                0 => "VFOA\n".into(),
+                1 => "VFOB\n".into(),
+                _ => format!("VFO{}\n", index + 1),
+            };
+        }
         _ => {}
     }
     "RPRT -1\n".into()
@@ -115,9 +190,159 @@ fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool) -> String {
 #[test]
 fn tune_inside_band() {
     let mut t = Tuning::default();
-    assert_eq!(answer("F 100005000", &mut t, 48000, false), "RPRT 0\n");
-    assert_eq!(answer("f", &mut t, 48000, false), "100005000\n");
-    assert_eq!(answer("F 105000000", &mut t, 48000, false), "RPRT -1\n");
-    assert_eq!(answer("M USB 2300", &mut t, 48000, false), "RPRT 0\n");
-    assert_eq!(answer("m", &mut t, 48000, false), "USB\n2300\n");
+    assert_eq!(answer("F 100005000", &mut t, 48000, false, 0), "RPRT 0\n");
+    assert_eq!(answer("f", &mut t, 48000, false, 0), "100005000\n");
+    assert_eq!(answer("F 105000000", &mut t, 48000, false, 0), "RPRT -1\n");
+    assert_eq!(answer("M USB 2300", &mut t, 48000, false, 0), "RPRT 0\n");
+    assert_eq!(answer("m", &mut t, 48000, false, 0), "USB\n2300\n");
+}
+impl Rig {
+    pub fn detach_recorder(&mut self) {
+        self.remote_file = false;
+    }
+}
+/// A single outstanding dial change. Network waits stay off the sample thread.
+pub(crate) struct Follower {
+    state: std::sync::Arc<std::sync::Mutex<Dial>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+#[derive(Default)]
+struct Dial {
+    write: Option<u64>,
+    read: Option<u64>,
+    error: Option<String>,
+    stop: bool,
+}
+impl Follower {
+    pub fn new(address: &str) -> Result<Option<Self>> {
+        if address.is_empty() {
+            return Ok(None);
+        }
+        let mut stream = crate::source::connect(address)?;
+        stream.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
+        let state = std::sync::Arc::new(std::sync::Mutex::new(Dial::default()));
+        let shared = state.clone();
+        let thread = std::thread::spawn(move || {
+            use std::io::BufRead;
+            let run = || -> Result<()> {
+                let mut input = std::io::BufReader::new(stream.try_clone()?);
+                let mut prev = None;
+                loop {
+                    let write = {
+                        let mut d = shared.lock().unwrap();
+                        if d.stop {
+                            return Ok(());
+                        }
+                        d.write.take()
+                    };
+                    let cmd = write.map_or_else(|| "f\n".to_string(), |f| format!("F {f}\n"));
+                    stream.write_all(cmd.as_bytes())?;
+                    let mut line = String::new();
+                    input.by_ref().take(128).read_line(&mut line)?;
+                    anyhow::ensure!(line.ends_with('\n'), "Invalid rigctld reply");
+                    if let Some(w) = write {
+                        anyhow::ensure!(line.trim() == "RPRT 0", "Rig rejected tuning");
+                        prev = Some(w);
+                    } else {
+                        let hz = line.trim().parse::<u64>()?;
+                        let mut d = shared.lock().unwrap();
+                        if d.write.is_none() && prev != Some(hz) {
+                            d.read = Some(hz);
+                        }
+                        prev = Some(hz);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+            };
+            let mut run = run;
+            if let Err(e) = run() {
+                shared.lock().unwrap().error = Some(e.to_string());
+            }
+        });
+        Ok(Some(Self {
+            state,
+            thread: Some(thread),
+        }))
+    }
+    pub fn tune(&self, freq: u64) {
+        let mut d = self.state.lock().unwrap();
+        d.write = Some(freq);
+        d.read = None;
+    }
+    pub fn latest(&self) -> Result<Option<u64>> {
+        let mut d = self.state.lock().unwrap();
+        if let Some(e) = d.error.take() {
+            anyhow::bail!("Rig client: {e}")
+        }
+        Ok(d.read.take())
+    }
+}
+impl Drop for Follower {
+    fn drop(&mut self) {
+        self.state.lock().unwrap().stop = true;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+#[test]
+fn remote_selection_and_recording() -> Result<()> {
+    use crate::sink::Recorders;
+    let dir = std::env::temp_dir().join(format!("sdr-rs-rig-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let mut r = Rig::bind("127.0.0.1:0")?.unwrap();
+    let mut socket = TcpStream::connect(r.listener.local_addr()?)?;
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+    let mut rec = Recorders::default();
+    let mut t = Tuning::default();
+    t.vfos.push(Default::default());
+    let mut paused = false;
+    for (cmd, expected, enabled, recording, stopped) in [
+        (
+            "V VFOB\nv\nF 100005000\nAOS\n",
+            "RPRT 0\nVFOB\nRPRT 0\nRPRT -1\n",
+            false,
+            false,
+            false,
+        ),
+        ("AOS\n\\stop\n", "RPRT 0\nRPRT 0\n", true, true, true),
+        (
+            "LOS\n\\start\nV VFO9\n",
+            "RPRT 0\nRPRT 0\nRPRT -1\n",
+            true,
+            false,
+            false,
+        ),
+    ] {
+        socket.write_all(cmd.as_bytes())?;
+        let mut buf = vec![0; expected.len()];
+        for _ in 0..100 {
+            r.poll(
+                &mut t,
+                48000,
+                false,
+                &mut rec,
+                if enabled { dir.to_str().unwrap() } else { "" },
+                &mut paused,
+            );
+            socket.set_nonblocking(true)?;
+            if socket.peek(&mut buf).is_ok_and(|n| n >= expected.len()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        socket.set_nonblocking(false)?;
+        socket.read_exact(&mut buf)?;
+        assert_eq!(buf, expected.as_bytes());
+        assert_eq!((rec.active(), paused), (recording, stopped));
+    }
+    assert_eq!((t.vfos[0].offset, t.vfos[1].offset), (0, 5000));
+    paused = true;
+    r.disconnect(&mut rec, 48000, &mut paused);
+    assert!(!paused && r.client.is_none());
+    let paths = std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    assert_eq!(paths.len(), 1);
+    std::fs::remove_file(paths[0].path())?;
+    std::fs::remove_dir(dir)?;
+    Ok(())
 }

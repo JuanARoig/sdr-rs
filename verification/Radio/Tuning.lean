@@ -37,6 +37,39 @@ theorem requestedStation :
     select ⟨100000000, 0⟩ 99900000 1024000 true = (true, ⟨100000000, -100000⟩) := by
   decide +kernel
 
+/- offset_control starts from the stored offset on each redraw. Only a
+   distinct request from the user is restricted to the effective band. -/
+def offsetControl (s : State) (requested : Int) (rate : Nat) : State :=
+  let half : Int := ↑(rate / 2)
+  if requested = s.offset then s
+  else { s with offset := max (-half) (min requested half) }
+
+theorem rateChangesKeepStation (s : State) (rates : List Nat) :
+    let result := rates.foldl (fun t r => offsetControl t t.offset r) s
+    result = s ∧ displayed result = displayed s := by
+  induction rates with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons r rs ih => simpa only [List.foldl_cons, offsetControl, if_true] using ih
+
+theorem editedOffsetInCapture (s : State) (requested : Int) (rate : Nat)
+    (changed : requested ≠ s.offset) :
+    let next := offsetControl s requested rate
+    next.center = s.center ∧ 2 * next.offset.natAbs ≤ rate ∧
+    (2 * requested.natAbs ≤ rate → next.offset = requested) := by
+  simp [offsetControl, changed]
+  omega
+
+theorem captureBoundary (offset : Int) (rate : Nat) :
+    offset.natAbs ≤ rate / 2 ↔ - (rate : Int) ≤ 2*offset ∧ 2*offset ≤ rate := by
+  omega
+
+theorem pixelRateEdit :
+    let station : State := ⟨99655000, 245000⟩
+    let rates := [1024000, 2048000, 2048000 / 2, 2048000 / 8, 1024000]
+    displayed (rates.foldl (fun t r => offsetControl t t.offset r) station) = 99900000 ∧
+    station.offset.natAbs > (2048000 / 8) / 2 ∧
+    station.offset.natAbs ≤ (2048000 / 2) / 2 := by decide +kernel
+
 theorem boundedRead (limit samples cap n : Nat) (hl : limit < 2^64)
     (hs : samples < limit) (hc : 64 ≤ cap ∧ cap ≤ 32768)
     (hn : n ≤ min (limit - samples) cap) :
@@ -67,12 +100,12 @@ theorem mutePolicy (muted below enabled : Bool) (gain : Int)
 
 /- CLI config override, GUI first launch. Bool flags represent presence
    of a persistent config and of each configured external endpoint. -/
-def autoStart (demo udpAudioEmpty udpIqEmpty tcpAudioEmpty tcpIqEmpty rigEmpty config audio : Bool) :=
-  demo && udpAudioEmpty && udpIqEmpty && tcpAudioEmpty && tcpIqEmpty && rigEmpty && (!config || !audio)
+def autoStart (demo udpAudioEmpty udpIqEmpty tcpAudioEmpty tcpIqEmpty rigEmpty extrasIdle config audio : Bool) :=
+  demo && udpAudioEmpty && udpIqEmpty && tcpAudioEmpty && tcpIqEmpty && rigEmpty && extrasIdle && (!config || !audio)
 
-theorem noExternalAutostart (d a i ta ti r c sound : Bool)
-    (h : autoStart d a i ta ti r c sound = true) :
-    d = true ∧ a = true ∧ i = true ∧ ta = true ∧ ti = true ∧ r = true ∧ (c = true → sound = false) := by
+theorem noExternalAutostart (d a i ta ti r x c sound : Bool)
+    (h : autoStart d a i ta ti r x c sound = true) :
+    d = true ∧ a = true ∧ i = true ∧ ta = true ∧ ti = true ∧ r = true ∧ x = true ∧ (c = true → sound = false) := by
   simp [autoStart] at h
   grind
 

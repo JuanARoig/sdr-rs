@@ -1,13 +1,263 @@
 [
   [
+    "desktopRateOnCommit",
+    "desktop",
+    "fn rate_control(_1: &mut Ui, _2: &mut u32) -> Response {",
+    [
+      3
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "desktopOffsetOnCommit",
+    "desktop",
+    "fn offset_control(_1: &mut Ui, _2: &mut i32, _3: i32, _4: u32) -> () {",
+    [
+      2
+    ],
+    [
+      4
+    ]
+  ],
+  [
+    "desktopCaptureBeforeMix",
+    "desktop",
+    "fn dsp::<impl at src/dsp.rs:408:1: 408:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    [
+      5
+    ],
+    [
+      20
+    ]
+  ],
+  [
+    "androidRateOnCommit",
+    "android",
+    "fn rate_control(_1: &mut Ui, _2: &mut u32) -> Response {",
+    [
+      3
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "androidOffsetOnCommit",
+    "android",
+    "fn offset_control(_1: &mut Ui, _2: &mut i32, _3: i32, _4: u32) -> () {",
+    [
+      2
+    ],
+    [
+      4
+    ]
+  ],
+  [
+    "androidCaptureBeforeMix",
+    "android",
+    "fn dsp::<impl at src/dsp.rs:408:1: 408:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    [
+      5
+    ],
+    [
+      20
+    ]
+  ],
+  [
+    "rspVersionBeforeEnumeration",
+    "desktop",
+    "fn sdrplay::open(_1: &source::SourceConfig) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    [
+      77
+    ],
+    [
+      88
+    ]
+  ],
+  [
+    "vendorLibraryFile",
+    "desktop",
+    "fn native::load(_1: &[&str]) -> std::result::Result<libloading::Library, anyhow::Error> {",
+    [
+      34
+    ],
+    [
+      36
+    ]
+  ],
+  [
+    "moduleBeforeHost",
+    "desktop",
+    "fn host::open(_1: &source::SourceConfig) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    [
+      42
+    ],
+    [
+      151
+    ]
+  ],
+  [
+    "installPath",
+    "desktop",
+    "fn install(_1: &std::path::Path, _2: &std::path::Path) -> std::result::Result<std::path::PathBuf, anyhow::Error> {",
+    [
+      0
+    ],
+    [
+      27
+    ]
+  ],
+  [
+    "pluginPath",
+    "desktop",
+    "fn plugins::<impl at src/plugins.rs:53:1: 53:11>::open(_1: &[std::string::String], _2: u32) -> std::result::Result<plugins::Chain, anyhow::Error> {",
+    [
+      13
+    ],
+    [
+      16
+    ]
+  ],
+  [
+    "filterBeforeDemod",
+    "desktop",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      415
+    ],
+    [
+      431,
+      433,
+      465
+    ]
+  ],
+  [
+    "decoderVfo",
+    "desktop",
+    "fn decoder::<impl at src/decoder.rs:52:1: 52:13>::new(_1: &options::Options, _2: u32, _3: &Tuning) -> std::result::Result<std::option::Option<decoder::Decoder>, anyhow::Error> {",
+    [
+      10
+    ],
+    [
+      14
+    ]
+  ],
+  [
+    "decoderFilter",
+    "desktop",
+    "fn decoder::<impl at src/decoder.rs:52:1: 52:13>::process(_1: &mut decoder::Decoder, _2: &[rustfft::num_complex::Complex<f32>], _3: &dsp::Vfo, _4: u64, _5: &mut [[f32; 2]]) -> std::result::Result<std::option::Option<decoder::Update>, anyhow::Error> {",
+    [
+      12
+    ],
+    [
+      17,
+      41,
+      79,
+      128
+    ]
+  ],
+  [
+    "voiceHeader",
+    "desktop",
+    "fn decoder::<impl at src/decoder.rs:214:1: 214:12>::link(_1: &mut Speech, _2: LsfFrame) -> std::option::Option<std::string::String> {",
+    [
+      0
+    ],
+    [
+      7
+    ]
+  ],
+  [
+    "segmentBeforeVoice",
+    "desktop",
+    "fn decoder::<impl at src/decoder.rs:214:1: 214:12>::stream(_1: &mut Speech, _2: StreamFrame) -> std::option::Option<std::string::String> {",
+    [
+      8
+    ],
+    [
+      31
+    ]
+  ],
+  [
+    "rateBeforeDecimation",
+    "desktop",
+    "fn frontend::<impl at src/frontend.rs:32:1: 32:11>::new(_1: Box<dyn source::Source>, _2: u32, _3: i64) -> std::result::Result<Front, anyhow::Error> {",
+    [
+      1
+    ],
+    [
+      9
+    ]
+  ],
+  [
+    "offsetBeforeRetune",
+    "desktop",
+    "fn frontend::<impl at src/frontend.rs:50:1: 50:22>::tune(_1: &mut Front, _2: u64) -> std::result::Result<(), anyhow::Error> {",
+    [
+      0
+    ],
+    [
+      4
+    ]
+  ],
+  [
+    "exportSelection",
+    "desktop",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      302
+    ],
+    [
+      310
+    ]
+  ],
+  [
+    "profileLimit",
+    "desktop",
+    "fn gui::profile::read(_1: &std::path::Path) -> std::result::Result<serde_json::Value, anyhow::Error> {",
+    [
+      18
+    ],
+    [
+      32
+    ]
+  ],
+  [
+    "validateExtras",
+    "desktop",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      0
+    ],
+    [
+      55,
+      61,
+      71,
+      76
+    ]
+  ],
+  [
+    "recordBeforePortAudio",
+    "desktop",
+    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      553
+    ],
+    [
+      600
+    ]
+  ],
+  [
     "fftReadyBeforeSearch",
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      395
+      541
     ],
     [
-      399
+      545
     ]
   ],
   [
@@ -24,7 +274,7 @@
   [
     "validateBeforeListExport",
     "desktop",
-    "fn bookmarks::<impl at src/gui/bookmarks.rs:94:1: 94:13>::file(_1: &mut Library, _2: std::path::PathBuf, _3: std::option::Option<bool>) -> std::result::Result<std::string::String, anyhow::Error> {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:94:1: 94:13>::file(_1: &mut gui::bookmarks::Library, _2: std::path::PathBuf, _3: std::option::Option<bool>) -> std::result::Result<std::string::String, anyhow::Error> {",
     [
       1
     ],
@@ -35,7 +285,7 @@
   [
     "limitBeforeListImport",
     "desktop",
-    "fn bookmarks::<impl at src/gui/bookmarks.rs:94:1: 94:13>::file(_1: &mut Library, _2: std::path::PathBuf, _3: std::option::Option<bool>) -> std::result::Result<std::string::String, anyhow::Error> {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:94:1: 94:13>::file(_1: &mut gui::bookmarks::Library, _2: std::path::PathBuf, _3: std::option::Option<bool>) -> std::result::Result<std::string::String, anyhow::Error> {",
     [
       38
     ],
@@ -115,10 +365,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      391
+      537
     ],
     [
-      392
+      538
     ]
   ],
   [
@@ -140,7 +390,7 @@
   [
     "androidLiveConfig",
     "android",
-    "fn rtl::<impl at src/source.rs:538:5: 538:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:542:5: 542:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -151,7 +401,7 @@
   [
     "desktopLiveConfig",
     "desktop",
-    "fn rtl::<impl at src/source.rs:538:5: 538:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:542:5: 542:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -175,10 +425,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      423
+      569
     ],
     [
-      471
+      637
     ]
   ],
   [
@@ -197,16 +447,16 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      10
+      14
     ],
     [
-      14
+      18
     ]
   ],
   [
     "usbOpenBeforeStream",
     "android",
-    "fn open(_1: &source::SourceConfig, _2: OwnedFd) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    "fn rtl::open(_1: &source::SourceConfig, _2: OwnedFd) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
     [
       1
     ],
@@ -218,7 +468,7 @@
   [
     "usbClaimBeforeStart",
     "android",
-    "fn open(_1: &source::SourceConfig, _2: OwnedFd) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    "fn rtl::open(_1: &source::SourceConfig, _2: OwnedFd) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
     [
       6
     ],
@@ -229,7 +479,7 @@
   [
     "usbReadBeforePeriodCheck",
     "android",
-    "fn rtl::<impl at src/source.rs:538:5: 538:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:542:5: 542:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       1
     ],
@@ -240,7 +490,7 @@
   [
     "usbPeriodCheckBeforeSuccess",
     "android",
-    "fn rtl::<impl at src/source.rs:538:5: 538:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:542:5: 542:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       13
     ],
@@ -273,12 +523,12 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:165:1: 165:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:187:1: 187:11>::start(_1: &mut gui::Radio) -> () {",
     [
-      9
+      17
     ],
     [
-      21
+      34
     ]
   ],
   [
@@ -301,14 +551,14 @@
       0
     ],
     [
-      4,
-      48,
-      53,
-      66,
-      101,
-      105,
-      268,
-      407
+      8,
+      85,
+      90,
+      103,
+      142,
+      146,
+      376,
+      553
     ]
   ],
   [
@@ -336,7 +586,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:195:1: 195:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:221:1: 221:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -358,7 +608,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:165:1: 165:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:263:23: 263:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:187:1: 187:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:297:23: 297:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -374,8 +624,8 @@
       6
     ],
     [
-      98,
-      115
+      111,
+      128
     ]
   ],
   [
@@ -413,13 +663,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      274
+      382,
+      397
     ],
     [
-      407,
-      429,
-      434,
-      455
+      553,
+      580,
+      585,
+      621
     ]
   ],
   [
@@ -427,11 +678,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      101,
-      105
+      142,
+      146
     ],
     [
-      274
+      382,
+      397
     ]
   ]
 ]

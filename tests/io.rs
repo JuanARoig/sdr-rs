@@ -347,3 +347,77 @@ fn range_scan_visits_every_step_in_sample_time_and_wraps() -> Result<()> {
     assert_eq!(offsets, [0, 10000, 20000, 0]);
     Ok(())
 }
+#[test]
+fn channel_export_and_full_band_file_have_distinct_clocks() -> Result<()> {
+    let rx = UdpSocket::bind("127.0.0.1:0")?;
+    rx.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut s = Settings {
+        audio: false,
+        udp_iq: rx.local_addr()?.to_string(),
+        ..Default::default()
+    };
+    s.extra.decimate = 2;
+    s.extra.iq_rate = 12000;
+    s.extra.iq_vfo = Some(1);
+    s.tuning.vfos[0].offset = -60000;
+    let path = std::env::temp_dir().join(format!("sdr-rs-clock-{}.wav", std::process::id()));
+    let r = run(
+        s,
+        RunOptions {
+            seconds: Some(0.01),
+            record: Paths {
+                iq: Some(path.clone()),
+                audio: None,
+            },
+            ..Default::default()
+        },
+    )?;
+    let mut bytes = [0; 1300];
+    assert_eq!(rx.recv(&mut bytes)?, 120 * 8);
+    assert_eq!(r.rate, 512000);
+    let file = hound::WavReader::open(&path)?;
+    assert_eq!((file.spec().sample_rate, file.duration()), (512000, 5120));
+    drop(file);
+    fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
+fn fixed_if_follows_rig_and_sends_dial_changes() -> Result<()> {
+    use sdr_rs::engine::Control;
+    use std::io::{BufRead, BufReader};
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let mut settings = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    settings.extra.rig_client = server.local_addr()?.to_string();
+    settings.extra.rig_if = 10_700_000;
+    let session = Session::start(
+        settings,
+        RunOptions {
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    let (mut socket, _) = server.accept()?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut lines = BufReader::new(socket.try_clone()?).lines();
+    assert_eq!(lines.next().unwrap()?, "f");
+    socket.write_all(b"99900000\n")?;
+    loop {
+        match session.events.recv_timeout(Duration::from_secs(2))? {
+            Event::Remote(mut t) => {
+                assert_eq!(t.center, 99900000);
+                t.center = 100100000;
+                session.commands.send(Control::Tune(t))?;
+                break;
+            }
+            Event::Ended(e) => anyhow::bail!("{e:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(lines.next().unwrap()?, "F 100100000");
+    socket.write_all(b"RPRT 0\n")?;
+    session.commands.send(Control::Stop)?;
+    Ok(())
+}

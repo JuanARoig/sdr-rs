@@ -1,4 +1,6 @@
 //! Shared desktop and Android front end.
+mod profile;
+pub use profile::import_profile;
 mod assets;
 mod bookmarks;
 mod controls;
@@ -81,6 +83,13 @@ struct Bookmark {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
+    converters: std::collections::BTreeMap<String, i64>,
+    scale: f32,
+    decay: f32,
+    menu_width: f32,
+    band_pos: u8,
+    order: Vec<usize>,
+    open: [bool; 9],
     settings: Settings,
     step: i32,
     plan: usize,
@@ -106,6 +115,13 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            converters: Default::default(),
+            scale: 1.,
+            decay: 8.,
+            menu_width: 294.,
+            band_pos: 0,
+            order: (0..9).collect(),
+            open: [true, true, true, false, false, false, false, false, false],
             settings: Settings::default(),
             step: 1000,
             plan: 7,
@@ -132,6 +148,12 @@ impl Default for Preferences {
 struct Radio {
     #[cfg(all(target_os = "android", feature = "rtl"))]
     usb: crate::android_usb::Access,
+    layout_epoch: u64,
+    decoded: String,
+    preview: Option<egui::TextureHandle>,
+    profile_path: String,
+    plugin_path: String,
+    converter_name: String,
     prefs: Preferences,
     dir: PathBuf,
     session: Option<Session>,
@@ -202,6 +224,10 @@ impl Radio {
         if cfg!(target_os = "android") && prefs.record_dir == "." {
             prefs.record_dir = dir.to_string_lossy().into_owned();
         }
+        profile::normalize(&mut prefs.order);
+        prefs.scale = prefs.scale.clamp(0.75, 2.);
+        prefs.menu_width = prefs.menu_width.clamp(240., 440.);
+        ctx.set_zoom_factor(prefs.scale);
         prefs.library.migrate(&mut prefs.bookmarks);
         prefs.plan = prefs.plan.min(plans.len() - 1);
         prefs.palette = prefs.palette.min(palettes.len() - 1);
@@ -212,7 +238,14 @@ impl Radio {
         let mut radio = Self {
             #[cfg(all(target_os = "android", feature = "rtl"))]
             usb: crate::android_usb::Access::new(activity),
-            rate: prefs.settings.source.rate.clamp(8000, 50000000),
+            layout_epoch: 0,
+            decoded: String::new(),
+            preview: None,
+            profile_path: String::new(),
+            plugin_path: String::new(),
+            converter_name: String::new(),
+            rate: (prefs.settings.source.rate / prefs.settings.extra.decimate)
+                .clamp(8000, 50000000),
             prefs,
             dir,
             session: None,
@@ -250,6 +283,7 @@ impl Radio {
                 && s.tcp_audio.address.is_empty()
                 && s.tcp_iq.address.is_empty()
                 && s.rigctl.is_empty()
+                && s.extra.idle_safe()
                 && (!dir_has_config || !s.audio)
             {
                 radio.prefs.settings.audio = false;
@@ -281,6 +315,8 @@ impl Radio {
         if !self.waiting_usb() {
             self.scope = Default::default();
             self.samples = 0;
+            self.decoded.clear();
+            self.preview = None;
             self.levels.clear();
             self.details.clear();
             self.stations.clear();
@@ -303,11 +339,17 @@ impl Radio {
             None
         };
         self.prefs.settings.source.center = self.prefs.settings.tuning.center;
+        if self.prefs.settings.source.kind == Input::Native {
+            self.prefs.settings.source.remote_setup =
+                crate::native::hosted(&self.prefs.settings.source.address);
+        }
         self.store();
         self.stopping = false;
         self.note = "Opening source…".into();
         self.menu = None;
-        self.preparing = self.prefs.settings.source.kind == Input::Sdrpp
+        self.preparing = (self.prefs.settings.source.kind == Input::Sdrpp
+            || (self.prefs.settings.source.kind == Input::Native
+                && crate::native::hosted(&self.prefs.settings.source.address)))
             && self.prefs.settings.source.remote_setup;
         self.session = Some(Session::start(
             self.prefs.settings.clone(),
@@ -344,19 +386,30 @@ impl Radio {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
         let Some(s) = &self.session else {
-            self.rate = self.prefs.settings.source.rate.clamp(8000, 50000000);
+            self.rate = (self.prefs.settings.source.rate / self.prefs.settings.extra.decimate)
+                .clamp(8000, 50000000);
             return;
         };
         let mut ended = false;
         for e in s.events.try_iter() {
             match e {
+                Event::Decoded(u) => {
+                    self.decoded = u.message;
+                    if let Some((size, data)) = u.image {
+                        self.preview = Some(ctx.load_texture(
+                            "ATV",
+                            egui::ColorImage::from_gray(size, &data),
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
                 Event::Menu(menu) => {
                     self.menu = Some(menu);
                 }
                 Event::Started(rate) => {
                     self.preparing = false;
                     self.rate = rate;
-                    self.prefs.settings.source.rate = rate;
+                    self.prefs.settings.source.rate = rate * self.prefs.settings.extra.decimate;
                     if self.note.starts_with("Opening") {
                         self.note.clear();
                     }
@@ -414,7 +467,9 @@ impl Radio {
             self.active,
             b.hz,
             self.rate,
-            tunable(p.settings.source.kind) || self.session.is_none(),
+            tunable(p.settings.source.kind)
+                || p.settings.extra.rig_if != 0
+                || self.session.is_none(),
         ) {
             let v = &mut p.settings.tuning.vfos[self.active];
             v.mode = b.mode;
@@ -463,6 +518,12 @@ impl eframe::App for Radio {
                     self.rate as f32 / 1e6,
                     self.samples as f64 / self.rate.max(1) as f64
                 ));
+                if !self.prefs.settings.tuning.vfos[self.active].in_capture(self.rate) {
+                    ui.colored_label(
+                        AMBER,
+                        "Channel outside capture. Increase the rate or reduce decimation.",
+                    );
+                }
                 if live && let Some(snr) = self.scope.snr.get(self.active) {
                     ui.monospace(format!("Est. SNR {snr:.1} dB"));
                 }
@@ -489,7 +550,7 @@ impl eframe::App for Radio {
         if self.show_controls && !compact {
             egui::SidePanel::left("controls")
                 .resizable(false)
-                .exact_width(294.)
+                .exact_width(self.prefs.menu_width)
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
                 });

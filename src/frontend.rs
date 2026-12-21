@@ -1,0 +1,114 @@
+use crate::{
+    dsp::Tap,
+    source::{Source, SourceConfig, validate_rate},
+};
+use anyhow::{Context, Result, ensure};
+use rustfft::num_complex::Complex32 as C;
+
+pub fn hardware_hz(dial: u64, offset: i64) -> Result<u64> {
+    dial.checked_add_signed(offset)
+        .context("Converter offset puts the tuner frequency out of range")
+}
+pub fn effective_rate(input: u32, div: u32) -> Result<u32> {
+    ensure!(
+        div.is_power_of_two() && div <= 64,
+        "Decimation must be a power of two through 64"
+    );
+    ensure!(
+        input.is_multiple_of(div),
+        "Sample rate must divide exactly by the decimation factor"
+    );
+    validate_rate(input / div)?;
+    Ok(input / div)
+}
+pub struct Front {
+    inner: Box<dyn Source>,
+    converter: i64,
+    rate: u32,
+    tap: Option<Tap>,
+    raw: Vec<C>,
+    reduced: Vec<C>,
+}
+impl Front {
+    pub fn new(inner: Box<dyn Source>, div: u32, converter: i64) -> Result<Self> {
+        let rate = effective_rate(inner.rate(), div)?;
+        let tap = if div == 1 {
+            None
+        } else {
+            Some(Tap::new(inner.rate(), rate, 0)?)
+        };
+        Ok(Self {
+            inner,
+            converter,
+            rate,
+            tap,
+            raw: vec![],
+            reduced: vec![],
+        })
+    }
+}
+impl Source for Front {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+        let Some(tap) = &mut self.tap else {
+            return self.inner.read(dst);
+        };
+        self.raw.resize(
+            (dst.len() * (self.inner.rate() / self.rate) as usize).min(32768),
+            C::ZERO,
+        );
+        loop {
+            let n = self.inner.read(&mut self.raw)?;
+            if n == 0 {
+                return Ok(0);
+            }
+            for sample in &mut self.raw[..n] {
+                if !sample.norm_sqr().is_finite() || sample.norm_sqr() > 1e12 {
+                    *sample = C::ZERO;
+                }
+            }
+            tap.process(&self.raw[..n], &mut self.reduced);
+            let count = self.reduced.len();
+            if count > 0 {
+                dst[..count].copy_from_slice(&self.reduced);
+                return Ok(count);
+            }
+        }
+    }
+    fn menu(&mut self) -> Option<Vec<crate::remote::Widget>> {
+        self.inner.menu()
+    }
+    fn action(&mut self, a: crate::remote::Action) -> Result<()> {
+        self.inner.action(a)
+    }
+    fn tune(&mut self, hz: u64) -> Result<()> {
+        self.inner.tune(hardware_hz(hz, self.converter)?)?;
+        if self.tap.is_some() {
+            self.tap = Some(Tap::new(self.inner.rate(), self.rate, 0)?);
+        }
+        Ok(())
+    }
+    fn configure_rtl(&mut self, c: &SourceConfig) -> Result<()> {
+        let mut c = c.clone();
+        c.center = hardware_hz(c.center, self.converter)?;
+        self.inner.configure_rtl(&c)
+    }
+}
+#[test]
+fn offset_and_decimation() {
+    assert_eq!(
+        hardware_hz(11_700_000_000, -10_700_000_000).unwrap(),
+        1_000_000_000
+    );
+    assert!(hardware_hz(50, -51).is_err());
+    assert!(effective_rate(1024000, 3).is_err());
+    assert!(effective_rate(48000, 64).is_err());
+    for d in [1, 2, 4, 8, 16, 32, 64] {
+        let mut front = Front::new(SourceConfig::default().open().unwrap(), d, 0).unwrap();
+        let mut buf = vec![C::ZERO; 117];
+        assert_eq!(front.read(&mut buf).unwrap(), 117);
+        assert_eq!(front.rate(), 1024000 / d);
+    }
+}

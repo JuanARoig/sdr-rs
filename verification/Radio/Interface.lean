@@ -15,7 +15,7 @@ theorem rawPairFits (fmt : Encoding) :
 
 theorem tunableSources (kind : Input) :
     tunable kind = true ↔ kind = .RtlTcp ∨ kind = .Rtl ∨ kind = .Soapy ∨
-    kind = .Sdrpp ∨ kind = .Spyserver := by cases kind <;> decide +kernel
+    kind = .Sdrpp ∨ kind = .Spyserver ∨ kind = .Native := by cases kind <;> decide +kernel
 
 theorem pacedSources (kind : Input) :
     paced kind = true ↔ kind = .Demo ∨ kind = .Wav ∨ kind = .Raw := by

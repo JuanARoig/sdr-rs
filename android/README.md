@@ -17,9 +17,9 @@ Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views o
 
 ## Upgrading
 
-The public v0.4.0 APK uses the same debug signing certificate as v0.3.0. We installed it directly over v0.3.0 on the Pixel 6 Pro and retained the receiver settings. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+The public v0.5.0 APK uses the same debug signing certificate as v0.3.0 and v0.4.0. Installing the v0.5.0 test build over v0.4.0 on the Pixel 6 Pro preserved the receiver settings. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
 
-## Direct USB reception in v0.4.0
+## Direct USB reception
 
 The universal debug APK contains arm64-v8a, armeabi-v7a, x86_64 and x86. The build script supplies the NDK compiler and archiver for each ABI when building Zstandard. The source panel uses Android USB host enumeration to list available RTL receivers before requesting access. Select the device, press **Start** and approve access. On a narrow screen, toggle **Controls** to switch between settings and the spectrum.
 
@@ -51,6 +51,14 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 **v0.4.0, Android 15 ARM64 emulator.** The APK received live 99.9 MHz WFM over a private, Zstandard-compressed SDR++ connection to sdr-rs on macOS. The Mac owned the Nooelec USB receiver. Android showed 1.024 MS/s, PI `6FF2`, service `KISS99.9`, call sign `WKIS` and PTY 10 (Country). A second check used recorded I/Q over the same protocol. Both sessions ran with playback off.
 
 ### Pixel 6 Pro with Android 16
+
+**v0.5.0** received 99.9 FM from a Nooelec NESDR SMArt v5 connected through a USB-C adapter. The listener confirmed clear audio from the built-in speaker. RDS showed PI `6FF2` (WKIS). Station text was intermittent.
+
+At 1.024 MS/s, the WFM channel used a 99.655 MHz center, a +245 kHz offset, 180 kHz bandwidth and 75 µs de-emphasis. We enabled the 60 Hz high-pass and 15 kHz low-pass filters during playback. The app delivered 7,944,000 stereo frames at 48 kHz over 165.5 seconds with zero missing or dropped frames. Android reported zero speaker-track underruns at 125 and 150 seconds.
+
+We also tested a 2.048 MS/s input with 2× decimation. At 24.92 seconds, the app reported 1,196,160 frames with none missing or dropped. Android reported zero underruns. We restored the original settings and checked playback again. These counters measure audio delivery. RF sample loss was not measured.
+
+The live test used a build from before the sample rate fix. Typing a rate could shift the station by changing its offset. The release keeps the offset when the rate changes. A regression test enters 2048000 one digit at a time and checks that the dial stays at 99.9 MHz.
 
 **v0.4.0** received 99.900 MHz WFM directly from a Nooelec NESDR SMArt v5 through a USB-C adapter. The public universal debug APK was installed over v0.3.0. Android granted USB access and routed playback to the built-in speaker. The listener confirmed clear station audio. RDS showed PI `6FF2`, matching WKIS (KISS99.9). Station text appeared intermittently.
 

@@ -322,6 +322,10 @@ pub struct Decoder {
     phase: usize,
     phases: [Phase; 16],
     pi: Option<u16>,
+    ps_mask: u8,
+    text_mask: u16,
+    complete_ps: [u8; 8],
+    complete_text: [u8; 64],
     service: [u8; 8],
     text: [u8; 64],
     text_flag: bool,
@@ -345,6 +349,10 @@ impl Default for Decoder {
             phases: Default::default(),
             pi: None,
             details: Details::default(),
+            ps_mask: 0,
+            text_mask: 0,
+            complete_ps: [b' '; 8],
+            complete_text: [b' '; 64],
             service: [b' '; 8],
             text: [b' '; 64],
             text_flag: false,
@@ -383,11 +391,15 @@ impl Decoder {
             *age = age.saturating_add(1);
         }
         if self.ages[0] == RDS_TIMEOUT {
+            self.ps_mask = 0;
+            self.complete_ps.fill(b' ');
             self.service.fill(b' ');
             self.details.music = None;
             self.details.traffic = None;
         }
         if self.ages[1] == RDS_TIMEOUT {
+            self.text_mask = 0;
+            self.complete_text.fill(b' ');
             self.text.fill(b' ');
         }
         if self.ages[2] == RDS_TIMEOUT {
@@ -403,6 +415,10 @@ impl Decoder {
             self.pi = Some(a);
             self.pty_name.fill(b' ');
             self.ages = [0; 3];
+            self.ps_mask = 0;
+            self.text_mask = 0;
+            self.complete_ps.fill(b' ');
+            self.complete_text.fill(b' ');
             self.details = Details {
                 pi: a,
                 ..Default::default()
@@ -423,6 +439,11 @@ impl Decoder {
                 self.details.traffic = Some(b & 16 != 0);
                 let start = 2 * (b & 3) as usize;
                 self.service[start..start + 2].copy_from_slice(&d.to_be_bytes());
+                self.ps_mask |= 1 << (b & 3);
+                if self.ps_mask == 15 {
+                    self.complete_ps = self.service;
+                    self.ps_mask = 0;
+                }
             }
             2 => {
                 let flag = b & 16 != 0;
@@ -430,6 +451,8 @@ impl Decoder {
                 if flag != self.text_flag || self.text_b != self.details.version_b {
                     self.text_b = self.details.version_b;
                     self.text.fill(b' ');
+                    self.text_mask = 0;
+                    self.complete_text.fill(b' ');
                     self.text_flag = flag;
                 }
                 let index = (b & 15) as usize;
@@ -438,6 +461,20 @@ impl Decoder {
                     self.text[index * 4 + 2..index * 4 + 4].copy_from_slice(&d.to_be_bytes());
                 } else {
                     self.text[index * 2..index * 2 + 2].copy_from_slice(&d.to_be_bytes());
+                }
+                self.text_mask |= 1 << index;
+                let width = if self.text_b { 2 } else { 4 };
+                let last = self
+                    .text
+                    .iter()
+                    .position(|&b| b == 13)
+                    .map_or(15, |n| n / width)
+                    .min(15);
+                let mask = u16::MAX >> (15 - last);
+                if self.text_mask & mask == mask {
+                    self.complete_text = self.text;
+                    self.text_mask = 0;
+                    self.text.fill(b' ');
                 }
             }
             10 if !self.details.version_b => {
@@ -475,6 +512,9 @@ impl Decoder {
         })
     }
     pub fn station(&self) -> Option<String> {
+        self.station_with_updates(true)
+    }
+    pub fn station_with_updates(&self, incremental: bool) -> Option<String> {
         self.pi.map(|pi| {
             let string = |buf: &[u8]| {
                 buf.iter()
@@ -490,8 +530,18 @@ impl Decoder {
             };
             format!(
                 "{pi:04X}  {}  {}",
-                string(&self.service).trim(),
-                string(&self.text).trim()
+                string(if incremental {
+                    &self.service
+                } else {
+                    &self.complete_ps
+                })
+                .trim(),
+                string(if incremental && self.text_mask != 0 {
+                    &self.text
+                } else {
+                    &self.complete_text
+                })
+                .trim()
             )
             .trim_end()
             .to_owned()
@@ -519,6 +569,23 @@ mod tests {
         let next = d.details().unwrap();
         assert!(next.version_b && next.groups == 1 && next.traffic.is_none());
         assert!(!d.station().unwrap().contains("AB"));
+    }
+    #[test]
+    fn whole_service_and_text_wait_for_all_segments() {
+        let mut d = Decoder::default();
+        d.decode([1, 0, 0, 0x4b49]);
+        assert!(d.station().unwrap().contains("KI"));
+        assert!(!d.station_with_updates(false).unwrap().contains("KI"));
+        for (i, v) in [(2, 0x3939), (3, 0x2e39), (1, 0x5353)] {
+            d.decode([1, i, 0, v]);
+        }
+        assert!(d.station_with_updates(false).unwrap().contains("KISS99.9"));
+        d.decode([1, 0x2001, 0x210d, 0]);
+        assert!(!d.station_with_updates(false).unwrap().contains('!'));
+        d.decode([1, 0x2000, 0x5445, 0x5354]);
+        assert!(d.station_with_updates(false).unwrap().contains("TEST!"));
+        d.decode([2, 0, 0, 0]);
+        assert!(!d.station_with_updates(false).unwrap().contains("TEST!"));
     }
     #[test]
     fn fm_station_and_radiotext() {

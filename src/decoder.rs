@@ -1,0 +1,664 @@
+//! Optional channel decoders. Each receiver owns its symbol clocks and output.
+use crate::{
+    dsp::{Frame, Tap, Vfo},
+    engine::Tuning,
+    options::Options,
+};
+use anyhow::{Context, Result, ensure};
+use m17core::{
+    modem::{Demodulator, SoftDemodulator},
+    protocol as m17,
+};
+use rustfft::num_complex::Complex32 as C;
+use serde::{Deserialize, Serialize};
+use std::{collections::VecDeque, f32::consts::TAU, fs::File, io::Write};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Kind {
+    Off,
+    Atv,
+    Meteor,
+    Pocsag,
+    M17,
+}
+pub struct Update {
+    pub message: String,
+    pub image: Option<([usize; 2], Vec<u8>)>,
+}
+fn decoded_message(s: String) -> Update {
+    Update {
+        message: s,
+        image: None,
+    }
+}
+
+enum Receiver {
+    Tv(Video),
+    Satellite(Meteor),
+    Pager(Pager),
+    Speech(Box<Speech>),
+}
+pub(crate) struct Decoder {
+    pub index: usize,
+    tap: Tap,
+    buffer: Vec<C>,
+    prev: C,
+    receiver: Receiver,
+    file: Option<File>,
+    opt: Options,
+    input: u32,
+    center: u64,
+}
+impl Decoder {
+    pub fn new(opt: &Options, input: u32, t: &Tuning) -> Result<Option<Self>> {
+        if opt.decoder == Kind::Off {
+            return Ok(None);
+        }
+        let index = opt
+            .decoder_vfo
+            .checked_sub(1)
+            .context("Decoder VFO starts at 1")?;
+        let offset = t.vfos.get(index).context("Missing decoder VFO")?.offset;
+        let (tap, receiver) = Self::setup(opt, input, offset)?;
+        ensure!(
+            opt.decoder != Kind::M17 || opt.decoder_out.is_empty(),
+            "Use audio recording for M17"
+        );
+        let file = (!opt.decoder_out.is_empty())
+            .then(|| File::create_new(&opt.decoder_out))
+            .transpose()
+            .context("Create a new decoder file")?;
+        Ok(Some(Self {
+            index,
+            tap,
+            receiver,
+            prev: C::ZERO,
+            file,
+            buffer: vec![],
+            opt: opt.clone(),
+            input,
+            center: t.center,
+        }))
+    }
+    fn setup(opt: &Options, input: u32, off: i32) -> Result<(Tap, Receiver)> {
+        let (rate, rx) = match opt.decoder {
+            Kind::Off => unreachable!(),
+            Kind::M17 => (48000, Receiver::Speech(Box::new(Speech::new()))),
+            Kind::Pocsag => {
+                ensure!(
+                    matches!(opt.pager_baud, 512 | 1200 | 2400),
+                    "POCSAG rates are 512, 1200 or 2400"
+                );
+                (
+                    48000,
+                    Receiver::Pager(Pager {
+                        baud: opt.pager_baud,
+                        ..Default::default()
+                    }),
+                )
+            }
+            Kind::Meteor => {
+                ensure!(
+                    matches!(opt.meteor_baud, 72000 | 80000),
+                    "Meteor uses 72000 or 80000 symbols/s"
+                );
+                (
+                    4 * opt.meteor_baud,
+                    Receiver::Satellite(Meteor {
+                        oqpsk: opt.oqpsk,
+                        ..Default::default()
+                    }),
+                )
+            }
+            Kind::Atv => {
+                let rate = input
+                    .saturating_sub(off.unsigned_abs().saturating_mul(2))
+                    .min(12_000_000);
+                ensure!(
+                    rate >= 1_000_000,
+                    "ATV requires at least 1 MS/s around the video carrier"
+                );
+                (rate, Receiver::Tv(Video::new(rate, opt.ntsc)))
+            }
+        };
+        Ok((Tap::new(input, rate, off)?, rx))
+    }
+    pub fn process(
+        &mut self,
+        iq: &[C],
+        v: &Vfo,
+        center: u64,
+        frames: &mut [Frame],
+    ) -> Result<Option<Update>> {
+        if self.tap.offset != v.offset || center != self.center {
+            (self.tap, self.receiver) = Self::setup(&self.opt, self.input, v.offset)?;
+            self.center = center;
+            self.prev = C::ZERO;
+        }
+        self.tap.process(iq, &mut self.buffer);
+        let mut update = None;
+        match &mut self.receiver {
+            Receiver::Satellite(m) => {
+                let symbols = m.push(&self.buffer);
+                if let Some(f) = &mut self.file {
+                    f.write_all(&symbols)?;
+                }
+                if m.count >= 18000 {
+                    m.count = 0;
+                    update = Some(decoded_message(format!(
+                        "Meteor {} kBd, {} soft symbols",
+                        self.opt.meteor_baud / 1000,
+                        m.total
+                    )));
+                }
+            }
+            Receiver::Tv(tv) => {
+                for x in &self.buffer {
+                    if let Some(pixels) = tv.push(x.norm()) {
+                        let [w, h] = tv.size;
+                        if let Some(f) = &mut self.file {
+                            write!(f, "P5\n{w} {h}\n255\n")?;
+                            f.write_all(&pixels)?;
+                        }
+                        if tv.fields.is_multiple_of(4) {
+                            update = Some(Update {
+                                message: format!("ATV {w}×{h}, field {}", tv.fields),
+                                image: Some((tv.size, pixels)),
+                            });
+                        }
+                    }
+                }
+            }
+            rx => {
+                for &x in &self.buffer {
+                    let d = (x * self.prev.conj()).arg() * 48000. / TAU;
+                    self.prev = x;
+                    match rx {
+                        Receiver::Pager(p) => {
+                            if let Some(page) = p.push(d) {
+                                if let Some(f) = &mut self.file {
+                                    writeln!(f, "{page}")?;
+                                }
+                                update = Some(decoded_message(page));
+                            }
+                        }
+                        Receiver::Speech(s) => {
+                            if let Some(text) = s.push(d) {
+                                update = Some(decoded_message(text))
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                if let Receiver::Speech(s) = rx {
+                    for y in frames {
+                        let a = s.audio.pop_front().unwrap_or_default();
+                        *y = if v.muted { [0.; 2] } else { [a * v.volume; 2] };
+                    }
+                }
+            }
+        }
+        Ok(update)
+    }
+}
+
+struct Speech {
+    demod: SoftDemodulator,
+    codec: codec2::Codec2,
+    audio: VecDeque<f32>,
+    lich: m17::LichCollection,
+    active: Option<m17::LsfFrame>,
+    last: f32,
+    gap: usize,
+}
+impl Speech {
+    fn new() -> Self {
+        Self {
+            demod: SoftDemodulator::new(),
+            codec: codec2::Codec2::new(codec2::Codec2Mode::MODE_3200),
+            audio: VecDeque::new(),
+            lich: m17::LichCollection::new(),
+            active: None,
+            last: 0.,
+            gap: 0,
+        }
+    }
+    fn link(&mut self, lsf: m17::LsfFrame) -> Option<String> {
+        self.active = None;
+        // TYPE is big-endian. m17core 0.1's data_type getter reads the high byte.
+        if lsf.check_crc() != 0
+            || lsf.mode() != m17::Mode::Stream
+            || (lsf.0[13] & 6) != 4
+            || lsf.encryption_type() != m17::EncryptionType::None
+        {
+            return None;
+        }
+        let msg = format!("M17 {:?} → {:?}", lsf.source(), lsf.destination());
+        self.active = Some(lsf);
+        Some(msg)
+    }
+    fn push(&mut self, d: f32) -> Option<String> {
+        self.gap += 1;
+        if self.gap == 9600 {
+            self.active = None;
+            self.lich = m17::LichCollection::new();
+        }
+        let frame = self.demod.demod((d * 10.) as i16)?;
+        self.gap = 0;
+        match frame {
+            m17::Frame::Lsf(lsf) => {
+                self.lich = m17::LichCollection::new();
+                self.link(lsf)
+            }
+            m17::Frame::Packet(_) => {
+                self.active = None;
+                None
+            }
+            m17::Frame::Stream(f) => self.stream(f),
+        }
+    }
+    fn stream(&mut self, f: m17::StreamFrame) -> Option<String> {
+        if f.lich_idx >= 6 {
+            return None;
+        }
+        let idx = 5 * f.lich_idx as usize;
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|l| l.0[idx..idx + 5] != f.lich_part)
+        {
+            self.active = None;
+            self.lich = m17::LichCollection::new();
+        }
+        self.lich.set_segment(f.lich_idx, f.lich_part);
+        let status = if self.active.is_none() {
+            self.link(m17::LsfFrame(self.lich.try_assemble()?))
+        } else {
+            None
+        };
+        self.active.as_ref()?;
+        if self.audio.len() > 4800 {
+            self.audio.clear()
+        }
+        for data in f.stream_data.as_chunks::<8>().0 {
+            let mut mono = [0; 160];
+            self.codec.decode(&mut mono, data);
+            for v in mono {
+                let next = v as f32 / 32768.;
+                for j in 1..=6 {
+                    self.audio
+                        .push_back(self.last + (next - self.last) * j as f32 / 6.);
+                }
+                self.last = next;
+            }
+        }
+        if f.end_of_stream {
+            self.active = None;
+            self.lich = m17::LichCollection::new();
+        }
+        status
+    }
+}
+
+// Negative-modulation AM. Detect the long vertical pulse and short horizontal
+// sync tips, then resample each active line to a constant width.
+struct Video {
+    line: f32,
+    size: [usize; 2],
+    peak: f32,
+    floor: f32,
+    sync: usize,
+    row: Vec<f32>,
+    pixels: Vec<u8>,
+    fields: usize,
+    skip: usize,
+    locked: bool,
+}
+impl Video {
+    fn new(rate: u32, ntsc: bool) -> Self {
+        Self {
+            line: rate as f32 / if ntsc { 15734.26 } else { 15625. },
+            size: [384, if ntsc { 240 } else { 288 }],
+            peak: 0.,
+            floor: 0.,
+            sync: 0,
+            row: vec![],
+            pixels: vec![],
+            fields: 0,
+            skip: 0,
+            locked: false,
+        }
+    }
+    fn push(&mut self, a: f32) -> Option<Vec<u8>> {
+        self.peak = (self.peak * 0.99999).max(a);
+        self.floor = (self.floor + self.peak * 0.00001).min(a);
+        let span = (self.peak - self.floor).max(1e-6);
+        let y = (self.peak - a) / span;
+        if self.row.len() < (self.line * 1.25) as usize {
+            self.row.push(y);
+        }
+        if y < 0.15 {
+            self.sync = self.sync.saturating_add(1);
+            return None;
+        }
+        let pulse = std::mem::take(&mut self.sync) as f32 / self.line;
+        if pulse > 0.24 {
+            self.locked = true;
+            self.skip = if self.size[1] == 240 { 15 } else { 17 };
+            self.pixels.clear();
+            self.row.clear();
+        } else if self.locked && (0.04..0.12).contains(&pulse) {
+            if self.skip != 0 {
+                self.skip -= 1;
+            } else if self.row.len() as f32 > self.line * 0.9 {
+                for i in 0..self.size[0] {
+                    let j = ((0.09 + 0.80 * i as f32 / self.size[0] as f32) * self.line) as usize;
+                    self.pixels.push(((self.row[j] - 0.27) * 350.) as u8);
+                }
+                if self.pixels.len() == self.size[0] * self.size[1] {
+                    self.fields += 1;
+                    self.locked = false;
+                    self.row.clear();
+                    return Some(std::mem::take(&mut self.pixels));
+                }
+            }
+            self.row.clear();
+        }
+        None
+    }
+}
+
+// Four samples per symbol. Gardner timing detector and decision-directed
+// carrier loop. Preserve the inherent QPSK quadrant ambiguity in soft output.
+#[derive(Default)]
+struct Meteor {
+    phase: f32,
+    freq: f32,
+    time: f32,
+    period: f32,
+    last: C,
+    middle: C,
+    prev: C,
+    power: f32,
+    oqpsk: bool,
+    delay: VecDeque<f32>,
+    count: usize,
+    total: u64,
+}
+impl Meteor {
+    fn push(&mut self, input: &[C]) -> Vec<u8> {
+        let mut bytes = vec![];
+        for &s in input {
+            let mut x = s * C::from_polar(1., -self.phase);
+            self.phase = (self.phase + self.freq).rem_euclid(TAU);
+            if self.oqpsk {
+                self.delay.push_back(x.re);
+                if self.delay.len() < 3 {
+                    continue;
+                }
+                x.re = self.delay.pop_front().unwrap();
+            }
+            self.power += 0.005 * (x.norm_sqr() - self.power);
+            x /= self.power.max(1e-10).sqrt();
+            self.time += 1.;
+            if self.time >= 2. && self.time < 3. {
+                self.middle = x * (3. - self.time) + self.prev * (self.time - 2.);
+            }
+            if self.time >= 4. {
+                let f = self.time - 4.;
+                let v = x * (1. - f) + self.prev * f;
+                let err = ((self.last - v) * self.middle.conj()).re.clamp(-1., 1.);
+                self.last = v;
+                self.period = (self.period + 0.00005 * err).clamp(-0.01, 0.01);
+                self.time = f + self.period + 0.025 * err;
+                let angle = (v.im * v.re.signum() - v.re * v.im.signum()).clamp(-1., 1.);
+                self.freq = (self.freq + 0.0006 * angle).clamp(-0.18, 0.18);
+                self.phase += 0.06 * angle;
+                bytes.extend([v.re, v.im].map(|y| (y * 100.).clamp(-127., 127.) as i8 as u8));
+                self.count += 1;
+                self.total += 1;
+            }
+            self.prev = x;
+        }
+        bytes
+    }
+}
+
+const SYNC: u32 = 0x7cd215d8;
+const IDLE: u32 = 0x7a89c197;
+#[derive(Default)]
+struct Pager {
+    baud: u32,
+    clock: u32,
+    prev: bool,
+    smooth: f32,
+    shift: u32,
+    bits: u32,
+    slot: Option<u32>,
+    invert: bool,
+    address: Option<(u32, u32)>,
+    data: Vec<bool>,
+}
+fn syndrome(word: u32) -> u32 {
+    let mut rem = word >> 1;
+    for i in (10..31).rev() {
+        if rem & (1 << i) != 0 {
+            rem ^= 0x769 << (i - 10);
+        }
+    }
+    (rem << 1) | (word.count_ones() & 1)
+}
+fn corrected(word: u32) -> Option<u32> {
+    static TABLE: std::sync::OnceLock<[u32; 2048]> = std::sync::OnceLock::new();
+    let s = syndrome(word);
+    if s == 0 {
+        return Some(word);
+    }
+    let table = TABLE.get_or_init(|| {
+        let mut tab = [0; 2048];
+        for i in 0..32 {
+            for j in 0..=i {
+                let mask = (1 << i) | (1 << j);
+                tab[syndrome(mask) as usize] = mask;
+            }
+        }
+        tab
+    });
+    let mask = table[s as usize];
+    (mask != 0).then_some(word ^ mask)
+}
+impl Pager {
+    fn push(&mut self, d: f32) -> Option<String> {
+        self.smooth += (d - self.smooth) * 0.22;
+        let bit = self.smooth < 0.;
+        if bit != self.prev {
+            self.clock = 0;
+            self.prev = bit;
+        }
+        let old = self.clock;
+        self.clock = (self.clock + self.baud) % 48000;
+        if old < 24000 && self.clock >= 24000 {
+            return self.bit(bit);
+        }
+        None
+    }
+    fn bit(&mut self, b: bool) -> Option<String> {
+        self.shift = self.shift << 1 | u32::from(b);
+        let Some(slot) = self.slot else {
+            if (self.shift ^ SYNC).count_ones() <= 2 || (!self.shift ^ SYNC).count_ones() <= 2 {
+                self.invert = (!self.shift ^ SYNC).count_ones() <= 2;
+                self.slot = Some(0);
+                self.bits = 0;
+            } else if self.bits > 32 {
+                self.address = None;
+                self.data.clear();
+            }
+            self.bits = self.bits.saturating_add(1);
+            if self.slot.is_some() {
+                self.bits = 0;
+            }
+            return None;
+        };
+        self.bits += 1;
+        if self.bits != 32 {
+            return None;
+        }
+        self.bits = 0;
+        self.slot = (slot < 15).then_some(slot + 1);
+        let Some(w) = corrected(if self.invert { !self.shift } else { self.shift }) else {
+            self.address = None;
+            self.data.clear();
+            return None;
+        };
+        if w >> 31 == 1 {
+            if self.address.is_some() && self.data.len() < 4096 {
+                self.data.extend((11..31).rev().map(|i| w & (1 << i) != 0));
+            }
+            return None;
+        }
+        let old = self.address.take();
+        self.address = (w != IDLE).then_some(((w >> 13) * 8 + slot / 2, (w >> 11) & 3));
+        let data = std::mem::take(&mut self.data);
+        let (addr, func) = old?;
+        let text: String = data
+            .chunks_exact(if func == 0 { 4 } else { 7 })
+            .map(|chunk| {
+                let value = chunk.iter().rev().fold(0, |n, b| n * 2 + usize::from(*b));
+                if func == 0 {
+                    b"0123456789*U -)("[value] as char
+                } else if (32..127).contains(&value) {
+                    value as u8 as char
+                } else {
+                    ' '
+                }
+            })
+            .collect();
+        Some(format!("POCSAG {addr}/{func} {}", text.trim_end()))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paging_from_fsk_at_all_speeds() {
+        let encode = |data: u32| {
+            let mut w = data << 11;
+            w |= syndrome(w) & !1;
+            w | (w.count_ones() & 1)
+        };
+        assert_eq!(encode(IDLE >> 11), IDLE);
+        for baud in [512, 1200, 2400] {
+            for inverted in [false, true] {
+                let mut text = 1;
+                for byte in b"HI" {
+                    for i in 0..7 {
+                        text = text * 2 + ((byte >> i) & 1) as u32;
+                    }
+                }
+                let words = [
+                    0xaaaaaaaa,
+                    SYNC,
+                    encode(16 * 4 + 3),
+                    encode(text << 6) ^ 0x101,
+                    IDLE,
+                ];
+                let mut pager = Pager {
+                    baud,
+                    ..Default::default()
+                };
+                let mut pages = vec![];
+                for sample in 0..160 * 48000 / baud {
+                    let n = sample * baud / 48000;
+                    let one = (words[(n / 32) as usize] >> (31 - n % 32)) & 1 != 0;
+                    if let Some(msg) = pager.push(if one ^ inverted { -4500. } else { 4500. }) {
+                        pages.push(msg);
+                    }
+                }
+                assert_eq!(pages, ["POCSAG 128/3 HI"]);
+            }
+        }
+    }
+    #[test]
+    fn meteor_stays_aligned_across_reads() {
+        let data: Vec<_> = (0..4000)
+            .map(|i| C::new(if i % 8 < 4 { 1. } else { -1. }, 1.))
+            .collect();
+        for oqpsk in [true, false] {
+            let mut m = Meteor {
+                oqpsk,
+                ..Default::default()
+            };
+            let out: Vec<u8> = data.chunks(93).flat_map(|s| m.push(s)).collect();
+            let mut m = Meteor {
+                oqpsk,
+                ..Default::default()
+            };
+            assert_eq!(out, m.push(&data));
+            assert!((1980..2020).contains(&out.len()));
+            assert!(out.contains(&(-71i8 as u8)) || out.iter().any(|v| *v > 128));
+        }
+    }
+    #[test]
+    fn video_recovers_a_field_after_long_sync() {
+        for ntsc in [true, false] {
+            let mut tv = Video::new(1600000, ntsc);
+            let mut frame = None;
+            for a in std::iter::repeat_n(1., 40)
+                .chain(std::iter::repeat_n(0.6, 60))
+                .chain((0..320).flat_map(|_| {
+                    (0..102).map(|i| {
+                        if i < 7 {
+                            1.
+                        } else if i < 50 {
+                            0.7
+                        } else {
+                            0.2
+                        }
+                    })
+                }))
+            {
+                if let Some(f) = tv.push(a) {
+                    frame = Some(f);
+                    break;
+                }
+            }
+            let f = frame.unwrap();
+            assert_eq!(f.len(), 384 * if ntsc { 240 } else { 288 });
+            assert!(f[40] < f[300]);
+        }
+    }
+    #[test]
+    fn m17_voice_from_modulated_frames() {
+        use m17core::{
+            address::Address,
+            modem::{Modulator, ModulatorFrame as Tx, SoftModulator},
+        };
+        let mut m = SoftModulator::new();
+        let link = m17::LsfFrame::new_voice(&Address::Broadcast, &Address::Broadcast);
+        let mut rx = Speech::new();
+        let mut other = link.clone();
+        other.set_encryption_type(m17::EncryptionType::Aes);
+        assert!(rx.link(other).is_none() && rx.active.is_none());
+        let f = m17::StreamFrame {
+            lich_part: link.0[..5].try_into().unwrap(),
+            ..Default::default()
+        };
+        let mut samples = [0i16; 4096];
+        let mut heard = false;
+        for frame in [
+            Tx::Preamble { tx_delay: 0 },
+            Tx::Lsf(link),
+            Tx::Stream(f),
+            Tx::EndOfTransmission,
+        ] {
+            m.provide_next_frame(Some(frame));
+            let count = m.read_output_samples(&mut samples);
+            for &s in &samples[..count] {
+                heard |= rx.push(s as f32 / 10.).is_some();
+            }
+        }
+        assert!(heard);
+        assert_eq!(rx.audio.len(), 1920);
+        assert!(rx.audio.iter().all(|v| v.is_finite()));
+    }
+}

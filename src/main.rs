@@ -14,6 +14,18 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
+    #[command(flatten)]
+    extra: sdr_rs::options::Options,
+    /// High-pass and low-pass audio cutoffs in Hz. Zero bypasses the filter.
+    #[arg(long, default_value_t = 0)]
+    high_pass: u32,
+    #[arg(long, default_value_t = 0)]
+    low_pass: u32,
+    #[arg(long)]
+    complete_rds: bool,
+    /// Read an SDR++ profile folder without executing modules or starting network listeners.
+    #[arg(long, conflicts_with = "config")]
+    import_sdrpp: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "demo")]
     source: Input,
     /// File path, host:port, UDP bind address, or SoapySDR device arguments.
@@ -248,6 +260,9 @@ fn main() -> Result<()> {
         "Bandwidth must be 100 to 350000 Hz"
     );
     let mut vfos = vec![Vfo {
+        high_pass: a.high_pass,
+        low_pass: a.low_pass,
+        incremental_rds: !a.complete_rds,
         mode: a.mode,
         offset: a.offset,
         bandwidth,
@@ -287,7 +302,9 @@ fn main() -> Result<()> {
         swap: a.swap,
         dc_block: a.dc_block,
     };
+    let plugin_paths = a.extra.plugins.clone();
     let mut settings = Settings {
+        extra: a.extra,
         source,
         tuning,
         audio: a.listen,
@@ -326,6 +343,17 @@ fn main() -> Result<()> {
         settings.audio = a.listen;
         settings.source.center = settings.tuning.center;
     }
+    #[cfg(feature = "gui")]
+    if let Some(path) = a.import_sdrpp {
+        settings = sdr_rs::gui::import_profile(&path)?;
+        settings.audio = a.listen;
+    }
+    #[cfg(not(feature = "gui"))]
+    ensure!(
+        a.import_sdrpp.is_none(),
+        "SDR++ import requires the GUI feature"
+    );
+    settings.extra.plugins = plugin_paths;
     settings.source.bias_tee = a.bias_tee;
     if let Some(bind) = a.server {
         return protocol::serve(&bind, &settings.source);
@@ -375,6 +403,7 @@ fn main() -> Result<()> {
         match session.events.recv()? {
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),
             Event::Warning(msg) => eprintln!("{msg}"),
+            Event::Decoded(update) => eprintln!("{}", update.message),
             Event::Menu(_) => {}
             Event::ScanStopped => eprintln!("Scan stopped"),
             Event::Remote(t) => eprintln!(

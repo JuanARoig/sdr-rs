@@ -3,7 +3,7 @@ use crate::{
     rig::Rig,
     scan::{ScanRange, Scanner},
     sink::{Paths, RecordOptions, Recorders, UdpSink},
-    source::{Input, SourceConfig},
+    source::{Input, Source, SourceConfig},
 };
 use anyhow::{Context, Result, ensure};
 use rustfft::num_complex::Complex32 as C;
@@ -37,6 +37,7 @@ impl Default for Tuning {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub extra: crate::options::Options,
     pub source: SourceConfig,
     pub tuning: Tuning,
     pub audio: bool,
@@ -53,6 +54,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            extra: Default::default(),
             source: SourceConfig::default(),
             tuning: Tuning::default(),
             recording: RecordOptions::default(),
@@ -83,7 +85,30 @@ impl Settings {
             (1..=MAX_VFOS).contains(&self.tuning.vfos.len()),
             "Expected 1 to {MAX_VFOS} VFOs"
         );
+        let x = &self.extra;
+        ensure!(
+            x.decimate.is_power_of_two() && x.decimate <= 64,
+            "Invalid decimation"
+        );
+        if let Some(i) = x.iq_vfo {
+            ensure!(
+                (1..=self.tuning.vfos.len()).contains(&i),
+                "I/Q channel unavailable"
+            );
+            crate::source::validate_rate(x.iq_rate)?;
+        }
+        ensure!(
+            x.rig_if == 0 || (!x.rig_client.is_empty() && x.converter == 0),
+            "Fixed IF needs a rig client and no converter"
+        );
         for v in &self.tuning.vfos {
+            ensure!(
+                v.snap_hz <= 1_000_000
+                    && v.high_pass <= 20000
+                    && v.low_pass <= 22000
+                    && (v.low_pass == 0 || v.high_pass < v.low_pass),
+                "Invalid step or audio passband"
+            );
             ensure!(
                 v.ctcss
                     .is_none_or(|t| t == 0 || crate::filters::TONES.contains(&t)),
@@ -103,7 +128,7 @@ impl Settings {
 pub fn tunable(kind: Input) -> bool {
     matches!(
         kind,
-        Input::RtlTcp | Input::Rtl | Input::Soapy | Input::Sdrpp | Input::Spyserver
+        Input::Native | Input::RtlTcp | Input::Rtl | Input::Soapy | Input::Sdrpp | Input::Spyserver
     )
 }
 pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tune: bool) -> bool {
@@ -135,6 +160,7 @@ pub enum Control {
     Playback(bool),
 }
 pub enum Event {
+    Decoded(crate::decoder::Update),
     Started(u32),
     Menu(Vec<crate::remote::Widget>),
     ScanStopped,
@@ -215,7 +241,15 @@ fn run(
 ) -> Result<Report> {
     settings.validate()?;
     let mut tuning = settings.tuning;
-    settings.source.center = tuning.center;
+    let x = &settings.extra;
+    let physical = |hz| {
+        if x.rig_if > 0 {
+            Ok(x.rig_if)
+        } else {
+            crate::frontend::hardware_hz(hz, x.converter)
+        }
+    };
+    settings.source.center = physical(tuning.center)?;
     #[cfg(all(target_os = "android", feature = "rtl"))]
     let mut src = if settings.source.kind == Input::Rtl {
         let fd = opts
@@ -228,7 +262,11 @@ fn run(
     };
     #[cfg(not(all(target_os = "android", feature = "rtl")))]
     let mut src = settings.source.open()?;
-    if settings.source.kind == Input::Sdrpp && settings.source.remote_setup {
+    if (settings.source.kind == Input::Sdrpp
+        || (settings.source.kind == Input::Native
+            && crate::native::hosted(&settings.source.address)))
+        && settings.source.remote_setup
+    {
         loop {
             if let Some(menu) = src.menu() {
                 events.send(Event::Menu(menu))?;
@@ -236,7 +274,7 @@ fn run(
             match commands.recv()? {
                 Control::Action(action) => src.action(action)?,
                 Control::Begin => {
-                    src.begin(tuning.center)?;
+                    src.begin(physical(tuning.center)?)?;
                     break;
                 }
                 Control::Stop => return Ok(Report::default()),
@@ -245,7 +283,16 @@ fn run(
             }
         }
     }
+    let mut src = crate::frontend::Front::new(src, x.decimate, x.converter)?;
     let rate = src.rate();
+    let mut filters = crate::plugins::Chain::open(&x.plugins, rate)?;
+    let mut decoder = crate::decoder::Decoder::new(x, rate, &tuning)?;
+    let mut iq_tap: Option<crate::dsp::Tap> = None;
+    let mut exported = Vec::new();
+    let mut presence = crate::presence::Presence::new(&x.discord_id)?;
+    let mut client = crate::rig::Follower::new(&x.rig_client)?;
+    let mut paused = false;
+
     let mut report = Report {
         rate,
         ..Default::default()
@@ -261,13 +308,15 @@ fn run(
     let mut tcp_iq = crate::stream::Sink::open(&settings.tcp_iq)?;
     let mut rig = Rig::bind(&settings.rigctl)?;
     #[cfg(feature = "audio")]
+    let mut port: Option<crate::native::playback::Port> = None;
+    #[cfg(feature = "audio")]
     let mut outputs = std::collections::HashMap::<String, OutputBus>::new();
     #[cfg(not(feature = "audio"))]
     ensure!(
         !settings.audio,
         "Rebuild with the audio feature for playback"
     );
-    let can_tune = tunable(settings.source.kind);
+    let can_tune = tunable(settings.source.kind) || x.rig_if != 0;
     let mut scanner = opts
         .scan
         .map(|r| Scanner::new(r, 0, rate, &tuning, can_tune))
@@ -282,6 +331,8 @@ fn run(
     events.send(Event::Started(rate))?;
     let mut channels = Vec::<Channel>::new();
     let mut scratch = Vec::new();
+    #[cfg(feature = "audio")]
+    let mut port_frames = Vec::<Frame>::new();
     let mut mix = Vec::<Frame>::new();
     let mut frame_phase = 0u64;
     let mut buf = vec![C::ZERO; (rate as usize / 100).clamp(64, 32768)];
@@ -318,7 +369,12 @@ fn run(
                     tuning = t;
                     changed = true;
                 }
-                Control::Record(paths, opts) => recorder.configure(paths, rate, opts)?,
+                Control::Record(paths, opts) => {
+                    recorder.configure(paths, rate, opts)?;
+                    if let Some(r) = &mut rig {
+                        r.detach_recorder();
+                    }
+                }
                 Control::Rtl(cfg) => rtl = Some(cfg),
                 Control::Scan(plan) => {
                     scanner = match plan {
@@ -353,8 +409,26 @@ fn run(
                 }
             }
         }
+        let mut followed = false;
+        if let Some(client) = &mut client
+            && let Some(freq) = client.latest()?
+            && old_center == tuning.center
+            && tuning.center != freq
+        {
+            tuning.center = freq;
+            followed = true;
+            changed = true;
+            events.send(Event::Remote(tuning.clone()))?;
+        }
         if let Some(rig) = &mut rig
-            && rig.poll(&mut tuning, rate, can_tune)
+            && rig.poll(
+                &mut tuning,
+                rate,
+                can_tune,
+                &mut recorder,
+                &x.rig_record_dir,
+                &mut paused,
+            )
         {
             if scanner.take().is_some() {
                 events.send(Event::ScanStopped)?;
@@ -370,18 +444,45 @@ fn run(
             changed = true;
         }
         if old_center != tuning.center {
-            src.tune(tuning.center)?;
+            if !followed && let Some(client) = &mut client {
+                client.tune(tuning.center);
+            }
+            if x.rig_if == 0 {
+                src.tune(tuning.center)?;
+            }
+            iq_tap = None;
             dc = C::ZERO;
             channels.clear();
             fft.reset();
             search_fft.reset();
         }
         if let Some(mut cfg) = rtl {
-            cfg.center = tuning.center;
+            cfg.center = if x.rig_if > 0 {
+                x.rig_if
+            } else {
+                tuning.center
+            };
             src.configure_rtl(&cfg)
                 .context("Applying live RTL controls")?;
         }
         if changed {
+            ensure!(
+                decoder.as_ref().is_none_or(|d| d.index < tuning.vfos.len()),
+                "Decoder channel removed"
+            );
+            if let Some(p) = &mut presence {
+                p.update(&tuning);
+            }
+            if let Some(i) = x.iq_vfo {
+                let off = tuning
+                    .vfos
+                    .get(i - 1)
+                    .context("I/Q channel was removed")?
+                    .offset;
+                if iq_tap.as_ref().is_none_or(|t| t.offset != off) {
+                    iq_tap = Some(crate::dsp::Tap::new(rate, x.iq_rate, off)?);
+                }
+            }
             #[cfg(feature = "audio")]
             {
                 use crate::dsp::Route;
@@ -392,7 +493,14 @@ fn run(
                             .iter()
                             .any(|v| v.route != Route::Silent && v.output == *name)
                 });
-                if settings.audio {
+                if settings.audio && x.portaudio {
+                    if port.is_none() {
+                        port = Some(crate::native::playback::Port::open()?);
+                    }
+                } else {
+                    port = None;
+                }
+                if settings.audio && !x.portaudio {
                     for v in &tuning.vfos {
                         if v.route == Route::Silent || outputs.contains_key(&v.output) {
                             continue;
@@ -427,6 +535,17 @@ fn run(
             }
             changed = false;
         }
+        if paused {
+            // Keep processing control messages. Suspend output while draining live hardware.
+            if !settings.source.paced() && src.read(&mut buf)? == 0 {
+                break;
+            }
+            if settings.source.paced() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            deadline = Instant::now();
+            continue;
+        }
         let size = (limit - report.samples).min(buf.len() as u64) as usize;
         let n = src.read(&mut buf[..size]).context("Reading I/Q")?;
         if let Some(menu) = src.menu() {
@@ -448,6 +567,7 @@ fn run(
                 *x -= dc;
             }
         }
+        filters.process(iq, tuning.center)?;
         fft.feed(iq);
         search_fft.feed(iq);
         let ticks = frame_phase + n as u64 * AUDIO_RATE as u64;
@@ -455,6 +575,11 @@ fn run(
         frame_phase = ticks % rate as u64;
         mix.clear();
         mix.resize(due, [0.; 2]);
+        #[cfg(feature = "audio")]
+        if port.is_some() {
+            port_frames.clear();
+            port_frames.resize(due, [0.; 2]);
+        }
         #[cfg(feature = "audio")]
         for bus in outputs.values_mut() {
             bus.frames.clear();
@@ -471,14 +596,24 @@ fn run(
                 scratch.len() == due,
                 "Channel audio clock lost synchronization"
             );
+            if let Some(d) = &mut decoder
+                && i == d.index
+                && let Some(update) = d.process(iq, &tuning.vfos[i], tuning.center, &mut scratch)?
+            {
+                let _ = events.send(Event::Decoded(update));
+            }
             if record_vfo == Some(i) {
                 selected.clone_from(&scratch);
             }
             #[cfg(feature = "audio")]
             {
                 let v = &tuning.vfos[i];
-                if let Some(bus) = outputs.get_mut(&v.output) {
-                    for (a, &b) in bus.frames.iter_mut().zip(&scratch) {
+                if let Some(frames) = if port.is_some() {
+                    Some(&mut port_frames)
+                } else {
+                    outputs.get_mut(&v.output).map(|bus| &mut bus.frames)
+                } {
+                    for (a, &b) in frames.iter_mut().zip(&scratch) {
                         let frame = v.route.apply(b);
                         a[0] += frame[0];
                         a[1] += frame[1];
@@ -518,14 +653,27 @@ fn run(
                 "TCP audio queue full, dropping blocks".into(),
             ))?;
         }
-        if tcp_iq.as_mut().is_some_and(|s| s.iq(iq)) {
+        let wire_iq: &[C] = if let Some(tap) = &mut iq_tap {
+            tap.process(iq, &mut exported);
+            &exported
+        } else {
+            iq
+        };
+        if tcp_iq.as_mut().is_some_and(|s| s.iq(wire_iq)) {
             events.send(Event::Warning("TCP I/Q queue full, dropping blocks".into()))?;
         }
         if let Some(sink) = &udp_audio {
             sink.audio(&mix)?;
         }
         if let Some(sink) = &udp_iq {
-            sink.iq(iq)?;
+            sink.iq(wire_iq)?;
+        }
+        #[cfg(feature = "audio")]
+        if let Some(p) = &port {
+            for x in port_frames.iter_mut().flatten() {
+                *x = x.clamp(-1., 1.);
+            }
+            p.write(&port_frames)?;
         }
         #[cfg(feature = "audio")]
         for bus in outputs.values_mut() {

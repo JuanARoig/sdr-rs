@@ -92,6 +92,11 @@ pub struct Vfo {
     pub decay_ms: f32,
     pub carrier_agc: bool,
     pub decode_rds: bool,
+    pub incremental_rds: bool,
+    pub high_pass: u32,
+    pub low_pass: u32,
+    /// Zero inherits the global dial step.
+    pub snap_hz: u32,
     pub rds_region: crate::rds::Region,
     /// None disables, zero monitors, positive selects a tone in 0.1 Hz.
     pub ctcss: Option<u16>,
@@ -118,6 +123,10 @@ impl Default for Vfo {
             decay_ms: 10000. / 48.,
             carrier_agc: false,
             decode_rds: true,
+            incremental_rds: true,
+            high_pass: 0,
+            low_pass: 0,
+            snap_hz: 0,
             rds_region: Default::default(),
             ctcss: None,
             route: Route::Stereo,
@@ -126,6 +135,9 @@ impl Default for Vfo {
     }
 }
 impl Vfo {
+    pub fn in_capture(&self, rate: u32) -> bool {
+        self.offset.unsigned_abs() <= rate / 2
+    }
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.bandwidth = mode.bandwidth();
@@ -265,6 +277,8 @@ impl Resampler {
 
 #[derive(Default)]
 struct Detector {
+    hp: C,
+    lp: C,
     previous: C,
     nr: FmFilter,
     ctcss: Option<Box<Ctcss>>,
@@ -276,6 +290,10 @@ struct Detector {
     phase: f32,
     blend: f32,
     rds: Option<Box<crate::rds::Decoder>>,
+}
+fn pole(hz: u32) -> f32 {
+    let a = TAU * hz as f32 / AUDIO_RATE as f32;
+    a / (1. + a)
 }
 impl Detector {
     fn detect(&mut self, x: C, config: &Vfo, bfo: &mut Osc, rate: f32) -> C {
@@ -332,6 +350,14 @@ impl Detector {
                 x = self.deemph;
             }
             x = C::new(x.re + x.im, x.re - x.im);
+            if config.high_pass > 0 {
+                self.hp += (x - self.hp) * pole(config.high_pass);
+                x -= self.hp;
+            }
+            if config.low_pass > 0 {
+                self.lp += (x - self.lp) * pole(config.low_pass);
+                x = self.lp;
+            }
             if config.agc {
                 let peak = if config.mode == Mode::AM && config.carrier_agc {
                     self.dc.re.abs()
@@ -471,7 +497,10 @@ impl Channel {
         }
     }
     pub fn station(&self) -> Option<String> {
-        self.detector.rds.as_ref()?.station()
+        self.detector
+            .rds
+            .as_ref()?
+            .station_with_updates(self.config.incremental_rds)
     }
     pub fn details(&self) -> Option<crate::rds::Details> {
         self.detector.rds.as_ref()?.details()
@@ -487,6 +516,11 @@ impl Channel {
         let ticks = self.frame_phase as u128 + input.len() as u128 * AUDIO_RATE as u128;
         let due = (ticks / self.channel.input as u128) as usize;
         self.frame_phase = (ticks % self.channel.input as u128) as u64;
+        // Preserve the mixer's clock without demodulating an aliased station.
+        if !self.config.in_capture(self.channel.input as u32) {
+            out.resize(due, [0.; 2]);
+            return;
+        }
         out.extend(self.pending.take());
         let Self {
             blanker,
@@ -656,5 +690,84 @@ fn late_join_and_retune_keep_the_session_phase() {
             assert_eq!(out.len() as u64, ticks / rate as u64);
             phase = ticks % rate as u64;
         }
+    }
+}
+/// Mixer and multistage anti-aliasing filter for a single complex stream.
+/// Phase and FIR history persist between USB/network reads.
+pub(crate) struct Tap {
+    mixer: Osc,
+    stages: Vec<HalfBand>,
+    filter: Option<Resampler>,
+    pub(crate) offset: i32,
+}
+impl Tap {
+    pub(crate) fn new(input: u32, output: u32, offset: i32) -> anyhow::Result<Self> {
+        crate::source::validate_rate(output)?;
+        anyhow::ensure!(
+            output <= input && offset.unsigned_abs() <= (input - output) / 2,
+            "I/Q passband outside capture"
+        );
+        let mut div = 1;
+        let mut stages = vec![];
+        while input / (div * 2) >= output * 2 {
+            stages.push(HalfBand {
+                next: 1,
+                ..Default::default()
+            });
+            div *= 2;
+        }
+        let filter = (input != output)
+            .then(|| Resampler::new(input, div, output, output as f32 * 0.43, 129));
+        Ok(Self {
+            mixer: Osc::new(-(offset as f32), input as f32),
+            stages,
+            filter,
+            offset,
+        })
+    }
+    pub(crate) fn process(&mut self, input: &[C], out: &mut Vec<C>) {
+        out.clear();
+        'sample: for &s in input {
+            let mut x = if self.offset == 0 {
+                s
+            } else {
+                s * self.mixer.tick()
+            };
+            for stage in &mut self.stages {
+                // Emit on the second tick to preserve floor(n / divider).
+                let Some(y) = stage.push(x) else {
+                    continue 'sample;
+                };
+                x = y;
+            }
+            if let Some(f) = &mut self.filter {
+                f.push(x, |y| out.push(y));
+            } else {
+                out.push(x);
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tap_tests {
+    use super::*;
+    #[test]
+    fn tap_clock_and_rejection() {
+        let x: Vec<_> = (0..256000)
+            .map(|i| C::from_polar(1., TAU * 0.125 * i as f32))
+            .collect();
+        let mut tap = Tap::new(256000, 12000, 32000).unwrap();
+        let mut out = vec![];
+        let mut count = 0;
+        for b in x.chunks(211) {
+            tap.process(b, &mut out);
+            count += out.len();
+        }
+        assert_eq!(count, 12000);
+        assert!(out.last().unwrap().norm() > 0.9);
+        let mut reject = Tap::new(256000, 12000, 0).unwrap();
+        reject.process(&x, &mut out);
+        assert!(out.last().unwrap().norm() < 0.02);
+        assert!(Tap::new(256000, 12000, 126000).is_err());
     }
 }

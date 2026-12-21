@@ -13,12 +13,13 @@ def bandwidth : Mode → Nat
   | .CW => 500
   | .RAW => 40000
 inductive Encoding where
-  | Cu8 | Cs8 | Cs16 | Cf32
+  | Cu8 | Cs8 | Cs16 | Cs32 | Cf32
   deriving DecidableEq
 def width : Encoding → Nat
   | .Cu8 => 2
   | .Cs8 => 2
   | .Cs16 => 4
+  | .Cs32 => 8
   | .Cf32 => 8
 inductive WavEncoding where
   | Pcm8 | Pcm16 | Pcm24 | Pcm32 | Float32
@@ -30,7 +31,7 @@ def bits : WavEncoding → Nat
   | .Pcm32 => 32
   | .Float32 => 32
 inductive Input where
-  | Demo | Wav | Raw | RtlTcp | Tcp | Udp | Sdrpp | Spyserver | Rtl | Soapy | Soundcard
+  | Demo | Wav | Raw | RtlTcp | Tcp | Udp | Sdrpp | Spyserver | Rtl | Soapy | Soundcard | Native
   deriving DecidableEq
 def paced : Input → Bool
   | .Demo => true
@@ -44,6 +45,7 @@ def paced : Input → Bool
   | .Rtl => false
   | .Soapy => false
   | .Soundcard => false
+  | .Native => false
 def tunable : Input → Bool
   | .Demo => false
   | .Wav => false
@@ -56,6 +58,7 @@ def tunable : Input → Bool
   | .Rtl => true
   | .Soapy => true
   | .Soundcard => false
+  | .Native => true
 def planCount : Nat := 22
 def stops : List Nat := [15,13,4,256,2,256,256,256,8,22,256,256,23,5]
 def W : Nat := 1536
@@ -80,6 +83,11 @@ def tones : List Nat := [670, 693, 719, 744, 770, 797, 825, 854, 885, 915, 948, 
 def serverRates : List Nat := [1024000, 1200000, 1536000, 1792000, 1920000, 2048000, 2160000, 2400000, 2560000, 2880000]
 def gainSteps : List Nat := [0, 23, 35, 58, 70, 93, 105, 128, 140, 163, 175, 198, 210, 233, 245, 268, 280, 303, 315, 338, 350, 373, 385, 408, 420, 443, 455, 478, 490, 513, 525]
 def bookmarkModes : List Mode := [.NFM, .WFM, .AM, .DSB, .USB, .CW, .LSB, .RAW]
+def vendorRates : List Nat := [2500000, 768000, 8000000, 2000000, 2000000, 2000000, 2000000, 2000000, 2000000, 8000000, 2500000, 2000000, 2000000]
+def pagerRates : List Nat := [512, 1200, 2400]
+def meteorRates : List Nat := [72000, 80000]
+def IDLE : Nat := 2055848343
+def SYNC : Nat := 2094142936
 def USB_WAIT : Int := -1
 def USB_NO_HOST : Int := -2
 def USB_NO_DEVICE : Int := -3

@@ -8,7 +8,7 @@ use std::{
 };
 
 // SDR++ numbers these differently from Mode::ALL.
-const MODES: [Mode; 8] = [
+pub(super) const MODES: [Mode; 8] = [
     Mode::NFM,
     Mode::WFM,
     Mode::AM,
@@ -102,7 +102,7 @@ impl Library {
     pub fn current(&self) -> &List {
         &self.lists[self.active]
     }
-    fn import(&mut self, value: &Value, stem: &str) -> Result<usize> {
+    pub(super) fn import(&mut self, value: &Value, stem: &str) -> Result<usize> {
         let mut incoming = Vec::new();
         if let Some(lists) = value["lists"].as_object() {
             for (name, list) in lists {

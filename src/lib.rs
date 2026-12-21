@@ -2,9 +2,15 @@
 mod android_usb;
 #[cfg(feature = "audio")]
 pub mod audio;
+pub mod decoder;
 pub mod dsp;
 pub mod engine;
 pub mod filters;
+pub mod frontend;
+mod native;
+pub mod options;
+pub mod plugins;
+mod presence;
 pub mod protocol;
 pub mod rds;
 pub mod remote;

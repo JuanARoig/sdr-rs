@@ -131,6 +131,9 @@ pub struct Recorders {
     gate: SilenceGate,
 }
 impl Recorders {
+    pub fn active(&self) -> bool {
+        self.audio.is_some() || self.iq.is_some()
+    }
     pub fn set(&mut self, paths: Paths, rate: u32) -> Result<()> {
         self.configure(paths, rate, self.opts)
     }

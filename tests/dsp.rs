@@ -224,3 +224,27 @@ fn routes_preserve_stereo_and_isolate_sides() {
     assert_eq!(Route::Right.apply(stereo), [0., 0.25]);
     assert_eq!(Route::Silent.apply(stereo), [0., 0.]);
 }
+#[test]
+fn out_of_capture_channels_keep_time_without_playing_aliases() {
+    for offset in [-245_000, 245_000] {
+        let vfo = Vfo {
+            offset,
+            ..Default::default()
+        };
+        assert!(!vfo.in_capture(489_999));
+        assert!(vfo.in_capture(490_000));
+        let mut channel = Channel::new(&vfo, 256_000);
+        let mut frames = vec![];
+        let mut count = 0;
+        for part in generate(256_000, offset as f32, Mode::NFM).chunks(997) {
+            channel.process(part, &mut frames);
+            assert!(frames.iter().all(|&f| f == [0.; 2]));
+            count += frames.len();
+        }
+        assert_eq!(count, 12_000);
+        channel.update(&vfo, 1_024_000);
+        channel.process(&generate(1_024_000, offset as f32, Mode::NFM), &mut frames);
+        assert_eq!(frames.len(), count);
+        assert!(tone(&frames, 1000.) > 0.1);
+    }
+}

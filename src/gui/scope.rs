@@ -49,7 +49,7 @@ impl Scope {
         }
         for ((avg, peak), &v) in self.bins.iter_mut().zip(&mut self.peak).zip(bins) {
             *avg += (v - *avg) * p.smoothing;
-            *peak = (*peak - 0.24).max(v);
+            *peak = (*peak - p.decay / p.settings.fft_fps as f32).max(v);
         }
         // Estimate the floor using a decimated median so strong carriers have little influence.
         self.noise.clear();
@@ -63,7 +63,7 @@ impl Scope {
             return;
         }
         let floor = *self.noise.select_nth_unstable_by(middle, f32::total_cmp).1;
-        let rate = p.settings.source.rate.max(1) as f32;
+        let rate = (p.settings.source.rate / p.settings.extra.decimate).max(1) as f32;
         self.snr.truncate(p.settings.tuning.vfos.len());
         for (i, v) in p.settings.tuning.vfos.iter().enumerate() {
             let (lo, hi) = v.limits();
@@ -121,9 +121,13 @@ impl Radio {
         let left = lo / rate + 0.5;
         let right = left + span / rate;
         let x = |off: f32| rect.left() + (off - lo) / span * rect.width();
-        let axis = rect.top() + (rect.height() - 47.) * if p.waterfall { p.split } else { 1. };
-        let chart = Rect::from_min_max(rect.min, pos2(rect.right(), axis));
-        let wf = Rect::from_min_max(pos2(rect.left(), axis + 47.), rect.max);
+        let above = if p.band_pos == 1 { 23. } else { 0. };
+        let below = if p.band_pos == 0 { 47. } else { 24. };
+        let axis = rect.top()
+            + above
+            + (rect.height() - below - above) * if p.waterfall { p.split } else { 1. };
+        let chart = Rect::from_min_max(rect.min + vec2(0., above), pos2(rect.right(), axis));
+        let wf = Rect::from_min_max(pos2(rect.left(), axis + below), rect.max);
         let y = |db: f32| axis - chart.height() * ((db - p.floor) / p.range).clamp(0., 1.);
         paint.rect_filled(rect, 0, BG);
         if let Some(tex) = &self.scope.texture {
@@ -183,11 +187,16 @@ impl Radio {
                 );
             }
         }
-        for band in &self.plans[p.plan].bands {
+        let band_top = if p.band_pos == 1 {
+            rect.top()
+        } else {
+            axis + 24.
+        };
+        for band in self.plans[p.plan].bands.iter().filter(|_| p.band_pos != 2) {
             let l = x((band.start - tuning.center as f64) as f32).max(rect.left());
             let r = x((band.end - tuning.center as f64) as f32).min(rect.right());
             if r > l {
-                let b = Rect::from_min_max(pos2(l + 0.5, axis + 24.), pos2(r, axis + 45.));
+                let b = Rect::from_min_max(pos2(l + 0.5, band_top), pos2(r, band_top + 21.));
                 paint.rect_filled(b, 2, Color32::from_rgb(24, 57, 74));
                 if r - l > 50. {
                     paint.with_clip_rect(b).text(
@@ -302,7 +311,11 @@ impl Radio {
             .or_else(|| response.interact_pointer_pos())
         {
             let offset = lo + (cursor.x - rect.left()) * span / rect.width();
-            let snap = (offset / p.step as f32).round() as i32 * p.step;
+            let interval = match tuning.vfos[self.active].snap_hz {
+                0 => p.step,
+                n => n as i32,
+            };
+            let snap = (offset / interval as f32).round() as i32 * interval;
             if response.clicked() || response.dragged() {
                 tuning.vfos[self.active].offset =
                     snap.clamp(-(self.rate as i32 / 2), self.rate as i32 / 2);

@@ -24,6 +24,7 @@ pub enum Input {
     Rtl,
     Soapy,
     Soundcard,
+    Native,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -31,6 +32,7 @@ pub enum Format {
     Cu8,
     Cs8,
     Cs16,
+    Cs32,
     Cf32,
 }
 impl Format {
@@ -38,13 +40,14 @@ impl Format {
         match self {
             Self::Cu8 | Self::Cs8 => 2,
             Self::Cs16 => 4,
-            Self::Cf32 => 8,
+            Self::Cf32 | Self::Cs32 => 8,
         }
     }
     pub fn decode(self, bytes: &[u8]) -> C {
         let component = |b: &[u8]| match self {
             Self::Cu8 => (b[0] as f32 - 127.5) / 127.5,
             Self::Cs8 => (b[0] as i8) as f32 / 128.,
+            Self::Cs32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2147483648.,
             Self::Cs16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.,
             Self::Cf32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
         };
@@ -120,6 +123,7 @@ impl SourceConfig {
         let rate = self.rate;
         let addr = &self.address;
         match self.kind {
+            Input::Native => crate::native::open(self),
             Input::Demo => Ok(Box::new(Demo::new(rate))),
             Input::Raw | Input::Wav => {
                 let mut src = FileInput {

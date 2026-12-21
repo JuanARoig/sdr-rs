@@ -90,7 +90,7 @@ def graph(bs):
 
 
 def header():
-    return """import Radio.Flow
+    return """import Radio.Index
 namespace Radio.Extracted
 open Radio.Flow
 set_option maxRecDepth 12000
@@ -98,8 +98,15 @@ set_option maxHeartbeats 12000000
 """
 
 
-def cert(name, ty, contents, check):
-    return f"def {name} : {ty} := {contents}\ntheorem {name}_checked : {check} {name} = true := by decide +kernel\n"
+def cert(name, ty, rows, check):
+    # Lean verifies the index against the full list before using it.
+    theorem, column = ("graphIndex", 0) if ty == "Graph" else ("siteIndex", 2)
+    bits = sum(1 << i for i, row in enumerate(rows) if row[column])
+    return (
+        f"def {name} : {ty} := {graph(rows)}\n"
+        f"theorem {name}_checked : {check} {name} = true :=\n"
+        f"  {theorem} {name} {len(rows)} {bits} (by decide +kernel)\n"
+    )
 
 
 allMir = {}
@@ -132,9 +139,54 @@ print(stats, len(graphs), "unique graphs", sum(map(len, graphs)), "unique blocks
 (base / "inventory.tsv").write_text("\n".join(inventory) + "\n")
 out = header()
 for sig, k in graphs.items():
-    out += cert("cfg" + str(k), "Graph", graph(sig), "valid")
+    out += cert("cfg" + str(k), "Graph", sig, "valid")
 (dst / "Graphs.lean").write_text(out + "end Radio.Extracted\n")
-checks = [
+checks = []
+for profile in ("desktop", "android"):
+    for control in ("rate", "offset"):
+        checks.append((
+            profile + control.title() + "OnCommit", profile,
+            rf"^fn (?:gui::controls::)?{control}_control\(",
+            r"::update_while_editing\(.*const false\)", r"Ui::add::<.*DragValue",
+        ))
+    checks.append((
+        profile + "CaptureBeforeMix", profile,
+        r"^fn dsp::.*::process\(_1: &mut (?:dsp::)?Channel,",
+        r"Vfo::in_capture\(", r"Osc::tick\(",
+    ))
+checks += [
+    ("rspVersionBeforeEnumeration", "desktop", r"^fn sdrplay::open\(",
+     r" = compatible\(", r' = const "sdrplay_api_GetDevices";'),
+    ("vendorLibraryFile", "desktop", r"^fn native::load\(",
+     r"Path::is_file\(", r"libloading::Library::new::"),
+    ("moduleBeforeHost", "desktop", r"^fn host::open\(",
+     r"Path::is_file\(", r"Command::spawn\("),
+    ("installPath", "desktop", r"^fn install\(",
+     r" = validate_path\(", r"File::create_new::"),
+    ("pluginPath", "desktop", r"^fn plugins::.*::open\(",
+     r" = validate_path\(", r"libloading::Library::new::"),
+    ("filterBeforeDemod", "desktop", r"^fn (?:engine::)?run\(",
+     r"Chain::process\(", r"(Spectrum::feed|Channel::process)\("),
+    ("decoderVfo", "desktop", r"^fn decoder::.*::new\(_1: &options::Options",
+     r"::get::<usize>", r"Decoder::setup\("),
+    ("decoderFilter", "desktop", r"^fn decoder::.*::process\(",
+     r"Tap::process\(", r"(Speech|Meteor|Pager|Video)::push\("),
+    ("voiceHeader", "desktop", r"^fn decoder::.*::link\(",
+     r"LsfFrame::check_crc\(", r"LsfFrame::encryption_type\("),
+    ("segmentBeforeVoice", "desktop", r"^fn decoder::.*::stream\(",
+     r"LichCollection::set_segment\(", r"Codec2::decode\("),
+    ("rateBeforeDecimation", "desktop", r"^fn frontend::.*::new\(",
+     r" = effective_rate\(", r"Tap::new\("),
+    ("offsetBeforeRetune", "desktop", r"^fn frontend::.*::tune\(",
+     r" = hardware_hz\(", r" as source::Source>::tune\("),
+    ("exportSelection", "desktop", r"^fn (?:engine::)?run\(",
+     r"Vfo\]>::get::<usize>", r"Tap::new\("),
+    ("profileLimit", "desktop", r"^fn gui::profile::read\(",
+     r" as std::io::Read>::take\(", r"from_slice::"),
+    ("validateExtras", "desktop", r"^fn (?:engine::)?run\(",
+     r"Settings::validate\(", r"(Chain::open|Presence::new|Follower::new|Front::new)\("),
+    ("recordBeforePortAudio", "desktop", r"^fn (?:engine::)?run\(",
+     r"Recorders::write\(", r"Port::write\("),
     (
         "fftReadyBeforeSearch", "desktop", r"^fn (?:engine::)?run\(",
         r"Spectrum::ready\(", r"Scanner::search\(",
@@ -144,11 +196,11 @@ checks = [
         r" = usable_offset\(", r"ScanRange::next\(",
     ),
     (
-        "validateBeforeListExport", "desktop", r"^fn bookmarks::.*::file\(",
+        "validateBeforeListExport", "desktop", r"^fn (?:gui::)?bookmarks::.*::file\(",
         r"Library::export\(", r"File::create_new::",
     ),
     (
-        "limitBeforeListImport", "desktop", r"^fn bookmarks::.*::file\(",
+        "limitBeforeListImport", "desktop", r"^fn (?:gui::)?bookmarks::.*::file\(",
         r" as std::io::Read>::take\(", r"Library::import\(",
     ),
     (
@@ -232,19 +284,19 @@ checks = [
         "android",
         r"^fn (?:engine::)?run\(",
         r" = validate_rate\(",
-        r" = open\(",
+        r" = rtl::open\(",
     ),
     (
         "usbOpenBeforeStream",
         "android",
-        r"^fn open\(_1: &source::SourceConfig, _2: OwnedFd\)",
+        r"^fn rtl::open\(_1: &source::SourceConfig, _2: OwnedFd\)",
         r"DeviceBuilder::open_fd\(",
         r"Device::rx_stream\(|RxStream::start\(",
     ),
     (
         "usbClaimBeforeStart",
         "android",
-        r"^fn open\(_1: &source::SourceConfig, _2: OwnedFd\)",
+        r"^fn rtl::open\(_1: &source::SourceConfig, _2: OwnedFd\)",
         r"Device::rx_stream\(",
         r"RxStream::start\(",
     ),
@@ -387,7 +439,7 @@ for name, profile, fn, match, protected in checks:
     before = reach(gates)
     assert ops <= reach(set()) and not ops & before, (name, ops & before)
     sites = [(i in gates, i in ops, i in before, b[2] + b[3]) for i, b in enumerate(bs)]
-    out += cert(name, "Sites", graph(sites), "guarded")
+    out += cert(name, "Sites", sites, "guarded")
     audit.append((name, profile, title, sorted(gates), sorted(ops)))
 (dst / "Guards.lean").write_text(out + "end Radio.Extracted\n")
 (base / "guard-sites.json").write_text(json.dumps(audit, indent=2) + "\n")
@@ -505,6 +557,17 @@ modes = re.search(r"const MODES: \[Mode; (\d+)\] = \[([^]]+)\];",
 wire = re.findall(r"Mode::(\w+)", modes[2])
 assert len(wire) == int(modes[1])
 out += "def bookmarkModes : List Mode := [" + ", ".join("." + m for m in wire) + "]\n"
+native = (repo / "src/native.rs").read_text()
+drivers = re.findall(r'\("([a-z0-9-]+)", "[^"]+", (\d+)\)', native)
+assert drivers and len(set(d[0] for d in drivers)) == len(drivers)
+out += f"def vendorRates : List Nat := {[int(d[1]) for d in drivers]}\n"
+decoder = (repo / "src/decoder.rs").read_text()
+for key in ["pager", "meteor"]:
+    [body] = re.findall(r"matches!\(opt\." + key + r"_baud, ([0-9 |]+)\)", decoder)
+    out += f"def {key}Rates : List Nat := {[int(n) for n in body.split('|')]}\n"
+for key in ["IDLE", "SYNC"]:
+    [code] = re.findall(r"const " + key + r": u32 = (0x[0-9a-f]+);", decoder)
+    out += f"def {key} : Nat := {int(code, 16)}\n"
 bridge = (repo / "android/app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java").read_text()
 statuses = re.findall(r"\b([A-Z_]+) = (-\d+)", bridge)
 assert [k for k, _ in statuses] == [

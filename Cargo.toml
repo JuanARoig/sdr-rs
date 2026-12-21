@@ -1,6 +1,6 @@
 [package]
 name = "sdr-rs"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Independent Rust port of the SDR++ software-defined radio receiver"
@@ -17,6 +17,9 @@ audio = ["dep:cpal", "dep:ringbuf"]
 soapy = ["dep:soapysdr"]
 
 [dependencies]
+libloading = "0.8.9"
+m17core = "0.1.0"
+codec2 = "0.3.1"
 zstd = { version = "0.13", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 anyhow = "1"
