@@ -1,6 +1,6 @@
 # sdr-rs
 
-[![Receiver builds](https://github.com/JuanARoig/sdrpp_rust_rewrite/actions/workflows/build.yml/badge.svg)](https://github.com/JuanARoig/sdrpp_rust_rewrite/actions/workflows/build.yml)
+[![Receiver builds](https://github.com/JuanARoig/sdr-rs/actions/workflows/build.yml/badge.svg)](https://github.com/JuanARoig/sdr-rs/actions/workflows/build.yml)
 
 An independent Rust port of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) for receiving, exploring and recording radio signals. This is an early release. The radio, native UI, streaming inputs, CLI and recorder share one Rust engine. See [port coverage](#port-coverage) for remaining work.
 
@@ -8,7 +8,9 @@ An independent Rust port of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlu
 
 ## Try the receiver
 
-Prebuilt binaries and a debug APK are available in the artifacts of a successful [sdr-rs workflow run](https://github.com/JuanARoig/sdrpp_rust_rewrite/actions/workflows/build.yml). To build locally, install a current stable Rust toolchain. On Linux, install the native dependencies below. Then run
+[Download the latest release](https://github.com/JuanARoig/sdr-rs/releases/latest) for Windows, Linux, macOS, FreeBSD or Android. No GitHub account is required. Choose the archive for your processor, extract it and run `sdr-rs` (`sdr-rs.exe` on Windows). The Android download is a debug-signed APK with network, file and demo inputs. Direct RTL-SDR USB support is available on Windows, Linux and macOS.
+
+To build locally, install a current stable Rust toolchain. On Linux, install the native dependencies below. Then run
 
 ```sh
 cargo run --locked --release

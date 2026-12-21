@@ -1,7 +1,7 @@
 {
   ".github/workflows/build.yml": "ec7aac4463d81980dcbfcf41d0cf6692b8371089baaad5561ffbf71c72d42ed7",
   "Cargo.lock": "243c5bd9aef4f7fc36bcea959367755341d7db10663eb65a3ef96234680fd831",
-  "Cargo.toml": "bd44ac093783de16d76b364150063faff53fa4eb7c1b3ca78890aa44073f9d87",
+  "Cargo.toml": "982b3dec364acb4c09467779f8e13137505d593c7d7d161a0d13535b055e1df4",
   "android/app/src/main/AndroidManifest.xml": "0153832b5de1115d950f54e50e6177b8fa94f80d9edad3626cf638fe79e0f889",
   "android/build.sh": "e4e2d45e34fafd30150dda4cc0c6e9fbc019647b437ea1b99c8cf669141536a7",
   "assets/bandplans/australia.json": "34043b00780ec76bf33893a340ca70b18fa63bed46486845df93c3cd736308ad",
