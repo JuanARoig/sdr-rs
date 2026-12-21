@@ -18,8 +18,10 @@ impl Radio {
                 ui.add_space(14.);
             }
             ui.toggle_value(&mut self.show_controls, "Controls");
-            let live = self.session.is_some();
-            let text = if self.stopping {
+            let live = self.session.is_some() || self.waiting_usb();
+            let text = if self.waiting_usb() {
+                "Cancel USB"
+            } else if self.stopping {
                 "Stopping…"
             } else if live {
                 "■  Stop"
@@ -167,7 +169,7 @@ impl Radio {
         ui.add_space(14.);
     }
     fn source_controls(&mut self, ui: &mut Ui) {
-        let live = self.session.is_some();
+        let live = self.session.is_some() || self.waiting_usb();
         let s = &mut self.prefs.settings;
         let src = &mut s.source;
         ui.add_enabled_ui(!live, |ui| {
@@ -182,7 +184,12 @@ impl Radio {
                         (Input::Raw, "Raw I/Q file"),
                         #[cfg(all(
                             feature = "rtl",
-                            any(target_os = "linux", target_os = "macos", target_os = "windows")
+                            any(
+                                target_os = "linux",
+                                target_os = "macos",
+                                target_os = "windows",
+                                target_os = "android"
+                            )
                         ))]
                         (Input::Rtl, "RTL-SDR · USB"),
                         #[cfg(feature = "soapy")]
@@ -225,6 +232,8 @@ impl Radio {
                     ui.checkbox(&mut src.repeat, "Loop playback");
                 }
                 Input::Rtl => {
+                    #[cfg(target_os = "android")]
+                    ui.small("Connect the RTL-SDR over USB. Press Start and allow access.");
                     ui.horizontal(|ui| {
                         ui.label("Device");
                         ui.add(DragValue::new(&mut src.device));

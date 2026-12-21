@@ -1,0 +1,24 @@
+[package]
+name = "rtlsdr-nusb-android"
+publish = false
+version = "0.3.1"
+edition = "2024"
+rust-version = "1.88"
+description = "Rust-native RTL-SDR driver built on nusb."
+license = "Apache-2.0"
+repository = "https://github.com/bastibl/rtlsdr-nusb"
+documentation = "https://docs.rs/rtlsdr-nusb"
+keywords = ["rtlsdr", "sdr", "usb", "radio", "nusb"]
+categories = ["hardware-support", "api-bindings", "asynchronous"]
+
+[features]
+default = []
+tokio = ["nusb/tokio"]
+smol = ["nusb/smol"]
+
+[dependencies]
+nusb = "0.2.9"
+num-complex = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-lite = "2"

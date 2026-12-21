@@ -13,69 +13,220 @@ use rustfft::num_complex::Complex32 as C;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
+#[derive(Default)]
+struct PlaybackState {
+    failed: AtomicBool,
+    draining: AtomicBool,
+    played: AtomicUsize,
+    missing: AtomicUsize,
+}
+
+struct Playback {
+    queue: HeapCons<Frame>,
+    prefill: usize,
+    waiting: bool,
+}
+
+impl Playback {
+    fn new(queue: HeapCons<Frame>, prefill: usize) -> Self {
+        Self {
+            queue,
+            prefill,
+            waiting: true,
+        }
+    }
+
+    fn render<T: SizedSample + FromSample<f32>>(
+        &mut self,
+        buf: &mut [T],
+        channels: usize,
+        state: &PlaybackState,
+    ) {
+        buf.fill(T::EQUILIBRIUM);
+        let draining = state.draining.load(Ordering::Acquire);
+        if self.waiting && !draining && self.queue.occupied_len() < self.prefill {
+            // Leave partial bursts queued until there is enough audio to resume.
+            // Count rebuffering silence, excluding the initial startup wait.
+            if state.missing.load(Ordering::Relaxed) != 0 {
+                state
+                    .missing
+                    .fetch_add(buf.len() / channels, Ordering::Relaxed);
+            }
+            return;
+        }
+        self.waiting = false;
+        let requested = buf.len() / channels;
+        let mut played = 0;
+        for frame in buf.chunks_exact_mut(channels) {
+            let Some([l, r]) = self.queue.try_pop() else {
+                break;
+            };
+            if channels == 1 {
+                frame[0] = T::from_sample((l + r) * 0.5);
+            } else {
+                frame[0] = T::from_sample(l);
+                frame[1] = T::from_sample(r);
+            }
+            played += 1;
+        }
+        state.played.fetch_add(played, Ordering::Relaxed);
+        if played < requested && !draining {
+            self.waiting = true;
+            state
+                .missing
+                .fetch_add(requested - played, Ordering::Relaxed);
+        }
+    }
+}
+
+// USB and playback devices have independent clocks. Smooth the fill level over
+// roughly two seconds so that individual USB bursts do not modulate the sound.
+struct ClockMatch {
+    target: usize,
+    average: f64,
+}
+impl ClockMatch {
+    fn new(target: usize) -> Self {
+        Self {
+            target,
+            average: target as f64,
+        }
+    }
+
+    fn step(&mut self, rate: u32, queued: usize, incoming: usize) -> u32 {
+        let weight = incoming as f64 / (2. * f64::from(AUDIO_RATE) + incoming as f64);
+        self.average += weight * (queued as f64 - self.average);
+        // Correct a sustained 50 ms deficit over five seconds. Keep any pitch
+        // adjustment within one percent and the phase accumulator in range.
+        let correction = ((self.target as f64 - self.average) / 5.).round() as i32;
+        let limit = (rate / 100) as i32;
+        rate.saturating_add_signed(correction.clamp(-limit, limit))
+            .min(u32::MAX - (AUDIO_RATE - 1))
+    }
+}
+
 pub struct Speaker {
+    clock: Option<ClockMatch>,
     _stream: Stream,
     queue: HeapProd<Frame>,
     rate: u32,
     phase: u32,
     prev: Frame,
-    failed: Arc<AtomicBool>,
+    state: Arc<PlaybackState>,
+    dropped: usize,
+    #[cfg(target_os = "android")]
+    last_log: Instant,
 }
 impl Speaker {
     pub fn open() -> Result<Self> {
+        Self::open_for_source(false)
+    }
+    pub(crate) fn open_for_source(live: bool) -> Result<Self> {
         let device = cpal::default_host()
             .default_output_device()
             .context("No default audio output")?;
         let default = device.default_output_config()?;
+        // Prefer the DSP's native rate where supported by Android's mixer.
+        #[cfg(target_os = "android")]
+        let default = device
+            .supported_output_configs()
+            .ok()
+            .and_then(|mut configs| {
+                configs.find_map(|c| {
+                    if c.channels() == default.channels()
+                        && c.sample_format() == default.sample_format()
+                    {
+                        c.try_with_sample_rate(cpal::SampleRate(AUDIO_RATE))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or(default);
         let cfg = default.config();
         ensure!(
             cfg.channels > 0 && (4..=u32::MAX - (AUDIO_RATE - 1)).contains(&cfg.sample_rate.0),
             "Invalid audio device channel count or sample rate"
         );
-        let (queue, cons) = HeapRb::new(cfg.sample_rate.0 as usize / 4).split();
-        let failed = Arc::new(AtomicBool::new(false));
+        // Android can request several output blocks in quick succession.
+        // Reserve 250 ms at startup and leave the same space for USB bursts.
+        let rate = cfg.sample_rate.0 as usize;
+        let (capacity, prefill) = if cfg!(target_os = "android") {
+            let reserve = rate / 4;
+            (2 * reserve, reserve)
+        } else {
+            (rate / 4, 0)
+        };
+        let (queue, cons) = HeapRb::new(capacity).split();
+        let playback = Playback::new(cons, prefill);
+        let state = Arc::new(PlaybackState::default());
         let stream = match default.sample_format() {
-            SampleFormat::F32 => output::<f32>(&device, &cfg, cons, failed.clone())?,
-            SampleFormat::I16 => output::<i16>(&device, &cfg, cons, failed.clone())?,
-            SampleFormat::U16 => output::<u16>(&device, &cfg, cons, failed.clone())?,
-            SampleFormat::I32 => output::<i32>(&device, &cfg, cons, failed.clone())?,
+            SampleFormat::F32 => output::<f32>(&device, &cfg, playback, state.clone())?,
+            SampleFormat::I16 => output::<i16>(&device, &cfg, playback, state.clone())?,
+            SampleFormat::U16 => output::<u16>(&device, &cfg, playback, state.clone())?,
+            SampleFormat::I32 => output::<i32>(&device, &cfg, playback, state.clone())?,
             f => bail!("Unsupported audio format {f:?}"),
         };
         stream.play()?;
         Ok(Self {
+            clock: (live && prefill > 0).then(|| ClockMatch::new(prefill)),
             _stream: stream,
             queue,
             rate: cfg.sample_rate.0,
             phase: 0,
             prev: [0.; 2],
-            failed,
+            state,
+            dropped: 0,
+            #[cfg(target_os = "android")]
+            last_log: Instant::now(),
         })
     }
     pub fn write(&mut self, frames: &[Frame]) -> Result<()> {
         ensure!(
-            !self.failed.load(Ordering::Relaxed),
+            !self.state.failed.load(Ordering::Relaxed),
             "Audio device disconnected"
         );
+        let step = self.clock.as_mut().map_or(self.rate, |clock| {
+            clock.step(self.rate, self.queue.occupied_len(), frames.len())
+        });
         for &next in frames {
-            self.phase += self.rate;
+            self.phase += step;
             while self.phase >= AUDIO_RATE {
                 self.phase -= AUDIO_RATE;
-                let k = self.phase as f32 / self.rate as f32;
+                let k = self.phase as f32 / step as f32;
                 let f = std::array::from_fn(|i| next[i] * (1. - k) + self.prev[i] * k);
-                let _ = self.queue.try_push(f);
+                if self.queue.try_push(f).is_err() {
+                    self.dropped = self.dropped.wrapping_add(1);
+                }
             }
             self.prev = next;
+        }
+        // Log on the producer thread, never inside the device callback.
+        #[cfg(target_os = "android")]
+        if self.last_log.elapsed() >= Duration::from_secs(5) {
+            eprintln!(
+                "sdr-rs playback: rate={} step={} played={} missing={} dropped={} queued={}",
+                self.rate,
+                step,
+                self.state.played.load(Ordering::Relaxed),
+                self.state.missing.load(Ordering::Relaxed),
+                self.dropped,
+                self.queue.occupied_len()
+            );
+            self.last_log = Instant::now();
         }
         Ok(())
     }
     pub fn drain(&self) {
-        let deadline = Instant::now() + Duration::from_millis(350);
+        // Even clips shorter than the startup threshold must play to the end.
+        self.state.draining.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_millis(600);
         while self.queue.occupied_len() > 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
@@ -84,25 +235,15 @@ impl Speaker {
 fn output<T: SizedSample + FromSample<f32>>(
     dev: &Device,
     cfg: &StreamConfig,
-    mut cons: HeapCons<Frame>,
-    failed: Arc<AtomicBool>,
+    mut playback: Playback,
+    state: Arc<PlaybackState>,
 ) -> Result<Stream> {
     let channels = cfg.channels as usize;
+    let failure = state.clone();
     Ok(dev.build_output_stream(
         cfg,
-        move |buf: &mut [T], _| {
-            for frame in buf.chunks_exact_mut(channels) {
-                let [l, r] = cons.try_pop().unwrap_or_default();
-                frame.fill(T::EQUILIBRIUM);
-                if channels == 1 {
-                    frame[0] = T::from_sample((l + r) * 0.5);
-                } else {
-                    frame[0] = T::from_sample(l);
-                    frame[1] = T::from_sample(r);
-                }
-            }
-        },
-        move |_| failed.store(true, Ordering::Relaxed),
+        move |buf: &mut [T], _| playback.render(buf, channels, &state),
+        move |_| failure.failed.store(true, Ordering::Relaxed),
         None,
     )?)
 }
@@ -173,4 +314,88 @@ where
         |e| eprintln!("Audio input error {e}"),
         None,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_clock_handles_burst_delivery_and_both_drift_directions() {
+        // One 64 ms USB transfer per cycle, with a 0.75% clock mismatch.
+        // Simulate five minutes including pairs of delayed transfers.
+        for consumed in [3049, 3095] {
+            let mut clock = ClockMatch::new(12000);
+            let (mut tx, rx) = HeapRb::new(24000).split();
+            let mut playback = Playback::new(rx, 12000);
+            let state = PlaybackState::default();
+            let mut phase = 0;
+            let samples = [[0.25, -0.25]; 3200];
+            let mut out = [0.0f32; 6400];
+            for i in 0..4700 {
+                let bursts = match i % 500 {
+                    497 | 498 => 0,
+                    499 => 3,
+                    _ => 1,
+                };
+                for _ in 0..bursts {
+                    let step = clock.step(48000, tx.occupied_len(), 3072);
+                    assert!((47520..=48480).contains(&step));
+                    phase += step * 3072;
+                    let produced = (phase / AUDIO_RATE) as usize;
+                    phase %= AUDIO_RATE;
+                    assert_eq!(tx.push_slice(&samples[..produced]), produced);
+                }
+                let split = if i % 2 == 0 { 512 } else { 1900 };
+                playback.render(&mut out[..split * 2], 2, &state);
+                playback.render(&mut out[..(consumed - split) * 2], 2, &state);
+            }
+            assert_eq!(state.missing.load(Ordering::Relaxed), 0);
+            assert!(state.played.load(Ordering::Relaxed) > 14_000_000);
+        }
+    }
+
+    #[test]
+    fn starts_and_recovers_only_with_a_reserve() {
+        let (mut tx, rx) = HeapRb::new(8).split();
+        let state = PlaybackState::default();
+        let mut playback = Playback::new(rx, 4);
+        let mut buf = [1.0f32; 6];
+        for n in 1..=3 {
+            tx.try_push([n as f32, -(n as f32)]).unwrap();
+        }
+        playback.render(&mut buf, 2, &state);
+        assert_eq!(buf, [0.; 6]);
+        assert_eq!(tx.occupied_len(), 3);
+        assert_eq!(state.missing.load(Ordering::Relaxed), 0);
+        tx.try_push([4., -4.]).unwrap();
+        playback.render(&mut buf, 2, &state);
+        assert_eq!(buf, [1., -1., 2., -2., 3., -3.]);
+        playback.render(&mut buf, 2, &state);
+        assert_eq!(buf, [4., -4., 0., 0., 0., 0.]);
+        assert_eq!(state.missing.load(Ordering::Relaxed), 2);
+        tx.try_push([5., -5.]).unwrap();
+        playback.render(&mut buf, 2, &state);
+        assert_eq!(buf, [0.; 6]);
+        assert_eq!(tx.occupied_len(), 1);
+        tx.push_slice(&[[6., -6.]; 3]);
+        playback.render(&mut buf, 2, &state);
+        assert_eq!(buf, [5., -5., 6., -6., 6., -6.]);
+        assert_eq!(state.played.load(Ordering::Relaxed), 7);
+        assert_eq!(state.missing.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn drain_preserves_short_clips_and_pads_with_device_silence() {
+        let (mut tx, rx) = HeapRb::new(8).split();
+        let state = PlaybackState::default();
+        let mut playback = Playback::new(rx, 4);
+        tx.try_push([0.5, 0.25]).unwrap();
+        state.draining.store(true, Ordering::Release);
+        let mut out = [0u16; 2];
+        playback.render(&mut out, 1, &state);
+        assert_eq!(out, [45056, 32768]);
+        assert_eq!(tx.occupied_len(), 0);
+        assert_eq!(state.missing.load(Ordering::Relaxed), 0);
+    }
 }

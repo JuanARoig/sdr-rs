@@ -1,3 +1,5 @@
+#[cfg(any(test, all(target_os = "android", feature = "rtl", feature = "gui")))]
+mod android_usb;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod dsp;

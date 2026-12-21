@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a local debug APK without Gradle. The only application code is libsdr_rs.so.
+# Build a local debug APK without Gradle. NativeActivity with a small USB permissions bridge.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sdk="${ANDROID_HOME:?Set ANDROID_HOME to your Android SDK}"
@@ -13,6 +13,15 @@ esac
 llvm="$ndk/toolchains/llvm/prebuilt/$host/bin"
 out="$PWD/target/apk"
 mkdir -p "$out"
+work=$(mktemp -d "$out/bridge.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/classes"
+platform="$sdk/platforms/android-35/android.jar"
+javac --release 11 -classpath "$platform" -d "$work/classes" \
+    android/app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java
+"$tools/d8" --min-api 28 --lib "$platform" --output "$work" \
+    "$work/classes/io/github/juanaroig/sdrpprust/"*.class
+cp "$work/classes.dex" "$out/classes.dex"
 targets=("${@:-arm64-v8a}")
 libs=()
 for abi in "${targets[@]}"; do
@@ -34,7 +43,7 @@ done
 "$tools/aapt2" link -I "$sdk/platforms/android-35/android.jar" \
     --manifest android/app/src/main/AndroidManifest.xml -o "$out/raw.apk"
 cd "$out"
-zip -q -0 raw.apk "${libs[@]}"
+zip -q -0 raw.apk classes.dex "${libs[@]}"
 "$tools/zipalign" -f -P 16 4 raw.apk aligned.apk
 if [[ ! -f debug.keystore ]]; then
     keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \

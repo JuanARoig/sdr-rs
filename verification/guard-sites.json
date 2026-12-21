@@ -1,5 +1,105 @@
 [
   [
+    "silenceBeforePlayback",
+    "android",
+    "fn audio::<impl at src/audio.rs:36:1: 36:14>::render(_1: &mut Playback, _2: &mut [T], _3: usize, _4: &PlaybackState) -> () {",
+    [
+      0
+    ],
+    [
+      17
+    ]
+  ],
+  [
+    "recordBeforePlayback",
+    "android",
+    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      197
+    ],
+    [
+      214
+    ]
+  ],
+  [
+    "replyBeforeOwnership",
+    "android",
+    "fn bridge::<impl at src/android_usb.rs:39:5: 39:16>::step(_1: &mut Access, _2: usize) -> std::result::Result<std::option::Option<OwnedFd>, anyhow::Error> {",
+    [
+      17
+    ],
+    [
+      21
+    ]
+  ],
+  [
+    "usbRateBeforeOpen",
+    "android",
+    "fn run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    [
+      10
+    ],
+    [
+      14
+    ]
+  ],
+  [
+    "usbOpenBeforeStream",
+    "android",
+    "fn open(_1: &source::SourceConfig, _2: OwnedFd) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    [
+      7
+    ],
+    [
+      12,
+      16
+    ]
+  ],
+  [
+    "usbClaimBeforeStart",
+    "android",
+    "fn open(_1: &source::SourceConfig, _2: OwnedFd) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    [
+      12
+    ],
+    [
+      16
+    ]
+  ],
+  [
+    "usbReadBeforePeriodCheck",
+    "android",
+    "fn rtl::<impl at src/source.rs:432:5: 432:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      1
+    ],
+    [
+      13
+    ]
+  ],
+  [
+    "usbPeriodCheckBeforeSuccess",
+    "android",
+    "fn rtl::<impl at src/source.rs:432:5: 432:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      13
+    ],
+    [
+      19
+    ]
+  ],
+  [
+    "usbIdentityBeforeDescriptor",
+    "usb_driver",
+    "fn usb::<impl at vendor/rtlsdr-nusb-android/src/usb/mod.rs:71:1: 71:19>::open_fd::{closure#1}(_1: {closure@vendor/rtlsdr-nusb-android/src/usb/mod.rs:79:23: 79:36}, _2: nusb::Device) -> maybe_future::Ready<std::result::Result<(nusb::Device, discovery::DeviceDescriptor), errors::Error>> {",
+    [
+      3
+    ],
+    [
+      8
+    ]
+  ],
+  [
     "androidLaunch",
     "android",
     "fn android_main(_1: AndroidApp) -> () {",
@@ -13,12 +113,12 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:121:1: 121:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:135:1: 135:11>::start(_1: &mut gui::Radio) -> () {",
     [
-      0
+      7
     ],
     [
-      11
+      13
     ]
   ],
   [
@@ -75,7 +175,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:149:1: 149:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:151:1: 151:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -97,7 +197,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:121:1: 121:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:198:23: 198:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:135:1: 135:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:218:23: 218:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],

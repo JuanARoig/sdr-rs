@@ -19,6 +19,7 @@ def package_checks():
     ns = "{http://schemas.android.com/apk/res/android}"
     app = xml.find("application")
     meta = app.find("activity/meta-data")
+    lean = tomllib.loads((here / "lakefile.toml").read_text())
     lib = package["name"].replace("-", "_")
     script = (root / "android/build.sh").read_text()
     ci = (root / ".github/workflows/build.yml").read_text()
@@ -26,6 +27,15 @@ def package_checks():
         [
             package["name"] == app.get(ns + "label") == "sdr-rs",
             package["license"] == "GPL-3.0-only",
+            package["version"] == xml.getroot().get(ns + "versionName") == lean["version"],
+            app.find("activity").get(ns + "name") == ".UsbActivity",
+            app.get(ns + "hasCode", "true") == "true",
+            any(
+                f.get(ns + "name") == "android.hardware.usb.host"
+                and f.get(ns + "required") == "false"
+                for f in xml.findall("uses-feature")
+            ),
+            "UsbActivity.java" in script and "classes.dex" in script,
             meta.get(ns + "name") == "android.app.lib_name",
             meta.get(ns + "value") == lib,
             f"lib{lib}.so" in script,
@@ -42,11 +52,14 @@ def package_checks():
 
 
 def files():
+    yield from (root / "android/app/src/main/java").rglob("*.java")
+    yield from (root / "vendor/rtlsdr-nusb-android/src").rglob("*.rs")
     for folder in ["src", "tests", "assets"]:
         yield from (root / folder).rglob("*.json" if folder == "assets" else "*.rs")
     for name in [
         "Cargo.toml",
         "Cargo.lock",
+        "vendor/rtlsdr-nusb-android/Cargo.toml",
         "android/build.sh",
         "android/app/src/main/AndroidManifest.xml",
         ".github/workflows/build.yml",
@@ -55,6 +68,8 @@ def files():
         "verification/Radio/Tables.lean",
         "verification/tools/extract.py",
         "verification/tools/mir.sh",
+        "verification/tools/snapshot.py",
+        "verification/lakefile.toml",
         "verification/inventory.tsv",
         "verification/guard-sites.json",
     ]:

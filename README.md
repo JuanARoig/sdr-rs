@@ -8,7 +8,7 @@ An independent Rust port of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlu
 
 ## Try the receiver
 
-[Download the latest release](https://github.com/JuanARoig/sdr-rs/releases/latest) for Windows, Linux, macOS, FreeBSD or Android. No GitHub account is required. Choose the archive for your processor, extract it and run `sdr-rs` (`sdr-rs.exe` on Windows). The Android download is a debug-signed APK with network, file and demo inputs. Direct RTL-SDR USB support is available on Windows, Linux and macOS.
+[Download the latest release](https://github.com/JuanARoig/sdr-rs/releases/latest) for Windows, Linux, macOS, FreeBSD or Android. No GitHub account is required. Choose the archive for your processor, extract it and run `sdr-rs` (`sdr-rs.exe` on Windows). The v0.1.0 Android APK supports network, file and demo inputs. Starting with v0.2.0, [Android builds](android/README.md) also support direct RTL-SDR reception on USB host devices. Desktop USB reception is available on Windows, Linux and macOS.
 
 To build locally, install a current stable Rust toolchain. On Linux, install the native dependencies below. Then run
 
@@ -67,7 +67,7 @@ File and demo input run offline at full speed unless you specify `--listen` or `
 | BSD | FreeBSD is the reference build. Install `rust pkgconf alsa-lib libxkbcommon wayland libX11 mesa-libs`. Other BSD variants are unverified. |
 | Android | See [Android build instructions](android/README.md). The native app uses the shared receiver, UI and AAudio output. |
 
-The default features are `gui` (egui/OpenGL), `audio` (CPAL) and `rtl` (native USB on Linux, macOS and Windows). `cargo build --locked --release --no-default-features` builds a headless file and network receiver without GUI, audio or USB dependencies.
+The default features are `gui` (egui/OpenGL), `audio` (CPAL) and `rtl` (native USB on Android, Linux, macOS and Windows). `cargo build --locked --release --no-default-features` builds a headless file and network receiver without GUI, audio or USB dependencies.
 
 For other radios, install SoapySDR 0.8 development files and the manufacturer's Soapy module, then build with `cargo build --release --locked --features soapy`. Use `--source soapy --address driver=hackrf` or the appropriate device arguments. Hardware support depends on the installed driver and its supported rates and gains. The direct RTL-SDR backend uses [rtlsdr-nusb](https://crates.io/crates/rtlsdr-nusb) for RTL2832U devices with supported R82xx tuners.
 
@@ -75,13 +75,13 @@ Run `cargo test --locked --release` for generated-signal, DSP, protocol and reso
 
 ## Verification
 
-The [Lean verification project](verification/README.md) checks control flow across the Rust application and tests. It also proves selected properties of sample timing, mixing, tuning, packet handling, RDS and display indexing. The verification guide explains the model assumptions and limits. With Lean 4.33.1 and Python 3.11 or later, run `bash verification/check.sh`.
+The [Lean verification project](verification/README.md) checks control flow across the Rust application and tests. It also proves selected properties of sample timing, mixing, tuning, packet handling, RDS, Android USB access and display indexing. The verification guide explains the model assumptions and limits. With Lean 4.33.1 and Python 3.11 or later, run `bash verification/check.sh`.
 
 ## Port coverage
 
 Implemented radio modes include NFM, WFM with stereo and RDS program service name and RadioText decoding, AM, USB, LSB, DSB, CW and raw stereo I/Q. Up to eight VFOs share the input. The DSP uses frequency translation, half-band decimation, polyphase filtering and resampling, squelch, automatic audio gain, de-emphasis and a windowed FFT. Display options include peak hold, zoom, band plans and waterfall palettes.
 
-This port does not load upstream C++ plugins or read the upstream configuration. Dedicated drivers beyond RTL-SDR, direct Android USB access, the full server and rigctl interfaces, and the specialized digital and video decoders (including M17, Meteor and ATV) remain unported. SoapySDR and network sources cover some of those radios. No hardware compatibility or performance equivalence is implied.
+This port does not load upstream C++ plugins or read the upstream configuration. Dedicated drivers beyond RTL-SDR, the full server and rigctl interfaces, and the specialized digital and video decoders (including M17, Meteor and ATV) remain unported. SoapySDR and network sources cover some of those radios. No hardware compatibility or performance equivalence is implied.
 
 ## License and credits
 

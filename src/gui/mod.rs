@@ -50,10 +50,22 @@ pub fn desktop() -> anyhow::Result<()> {
     launch(options, dir).map_err(|e| anyhow::anyhow!("{e}"))
 }
 pub fn launch(options: eframe::NativeOptions, dir: PathBuf) -> eframe::Result {
+    #[cfg(all(target_os = "android", feature = "rtl"))]
+    let activity = options
+        .android_app
+        .clone()
+        .expect("android_main supplies the activity");
     eframe::run_native(
         "sdr-rs",
         options,
-        Box::new(move |cc| Ok(Box::new(Radio::new(&cc.egui_ctx, dir)))),
+        Box::new(move |cc| {
+            Ok(Box::new(Radio::new(
+                &cc.egui_ctx,
+                dir,
+                #[cfg(all(target_os = "android", feature = "rtl"))]
+                activity,
+            )))
+        }),
     )
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -100,6 +112,8 @@ impl Default for Preferences {
     }
 }
 struct Radio {
+    #[cfg(all(target_os = "android", feature = "rtl"))]
+    usb: crate::android_usb::Access,
     prefs: Preferences,
     dir: PathBuf,
     session: Option<Session>,
@@ -119,7 +133,11 @@ struct Radio {
     stopping: bool,
 }
 impl Radio {
-    fn new(ctx: &egui::Context, dir: PathBuf) -> Self {
+    fn new(
+        ctx: &egui::Context,
+        dir: PathBuf,
+        #[cfg(all(target_os = "android", feature = "rtl"))] activity: android_activity::AndroidApp,
+    ) -> Self {
         let mut style = (*ctx.style()).clone();
         style.visuals = egui::Visuals::dark();
         style.visuals.panel_fill = PANEL;
@@ -161,6 +179,8 @@ impl Radio {
         let dir_has_config = prefs_file.is_file();
         let demo = prefs.settings.source.kind == Input::Demo;
         let mut radio = Self {
+            #[cfg(all(target_os = "android", feature = "rtl"))]
+            usb: crate::android_usb::Access::new(activity),
             rate: prefs.settings.source.rate.clamp(8000, 50000000),
             prefs,
             dir,
@@ -206,24 +226,56 @@ impl Radio {
             self.note = format!("Cannot save settings ({e})");
         }
     }
+    fn waiting_usb(&self) -> bool {
+        #[cfg(all(target_os = "android", feature = "rtl"))]
+        return self.usb.waiting();
+        #[cfg(not(all(target_os = "android", feature = "rtl")))]
+        false
+    }
     fn start(&mut self) {
+        if !self.waiting_usb() {
+            self.scope = Default::default();
+            self.samples = 0;
+            self.levels.clear();
+            self.stations.clear();
+        }
+        #[cfg(all(target_os = "android", feature = "rtl"))]
+        let usb = if self.prefs.settings.source.kind == Input::Rtl {
+            match self.usb.step(self.prefs.settings.source.device) {
+                Ok(Some(fd)) => Some(fd),
+                Ok(None) => {
+                    self.note = "Waiting for RTL-SDR USB permission…".into();
+                    return;
+                }
+                Err(e) => {
+                    self.note = format!("{e:#}");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.prefs.settings.source.center = self.prefs.settings.tuning.center;
         self.store();
-        self.scope = Default::default();
-        self.samples = 0;
-        self.levels.clear();
-        self.stations.clear();
         self.stopping = false;
         self.note = "Opening source…".into();
         self.session = Some(Session::start(
             self.prefs.settings.clone(),
             RunOptions {
                 realtime: true,
+                #[cfg(all(target_os = "android", feature = "rtl"))]
+                usb,
                 ..Default::default()
             },
         ));
     }
     fn stop(&mut self) {
+        #[cfg(all(target_os = "android", feature = "rtl"))]
+        if self.usb.waiting() {
+            self.usb.cancel();
+            self.note = "USB request cancelled".into();
+            return;
+        }
         self.send(Control::Stop);
         self.stopping = true;
         self.scan = None;
@@ -234,6 +286,11 @@ impl Radio {
         }
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        #[cfg(all(target_os = "android", feature = "rtl"))]
+        if self.usb.waiting() {
+            self.start();
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
         let Some(s) = &self.session else {
             self.rate = self.prefs.settings.source.rate.clamp(8000, 50000000);
             return;
@@ -327,7 +384,7 @@ impl eframe::App for Radio {
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let live = self.session.is_some();
+                let live = self.session.is_some() && self.samples > 0;
                 ui.colored_label(
                     if live { MINT } else { Color32::GRAY },
                     if live { "●  LIVE" } else { "○  IDLE" },
@@ -376,6 +433,7 @@ impl eframe::App for Radio {
             });
         if let Some(file) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
             && self.session.is_none()
+            && !self.waiting_usb()
         {
             let src = &mut self.prefs.settings.source;
             src.kind = if file

@@ -47,7 +47,7 @@ def parse(text):
             # target without the "unwind:" label used by two-successor calls.
             if part.startswith("bb") and not term.startswith("goto -> "):
                 assert re.match(
-                    r"_\d+ = (core::panicking::(panic|assert_failed)|std::rt::panic_fmt)",
+                    r"_\d+ = (core::panicking::(panic|assert_failed)|std::rt::panic_fmt|panic\(const )",
                     term,
                 ), term
                 unwind, normal = normal, []
@@ -115,6 +115,7 @@ profiles = [
     "dsp",
     "io",
     "unit",
+    "usb_driver",
 ]
 stats = {}
 for profile in profiles:
@@ -133,6 +134,69 @@ for sig, k in graphs.items():
     out += cert("cfg" + str(k), "Graph", graph(sig), "valid")
 (dst / "Graphs.lean").write_text(out + "end Radio.Extracted\n")
 checks = [
+    (
+        "silenceBeforePlayback",
+        "android",
+        r"^fn audio::.*::render\(_1: &mut Playback,",
+        r"::fill\(.*::EQUILIBRIUM\)",
+        r"Consumer>::try_pop\(",
+    ),
+    (
+        "recordBeforePlayback",
+        "android",
+        r"^fn run\(",
+        r"Recorders::write\(",
+        r"Speaker::write\(",
+    ),
+    (
+        "replyBeforeOwnership",
+        "android",
+        r"^fn bridge::.*::step\(",
+        r"::and_then::.*android_usb::decode",
+        r" as FromRawFd>::from_raw_fd\(",
+    ),
+    (
+        "usbRateBeforeOpen",
+        "android",
+        r"^fn run\(",
+        r" = validate_rate\(",
+        r" = open\(",
+    ),
+    (
+        "usbOpenBeforeStream",
+        "android",
+        r"^fn open\(_1: &source::SourceConfig, _2: OwnedFd\)",
+        r"DeviceBuilder::open_fd\(",
+        r"Device::rx_stream\(|RxStream::start\(",
+    ),
+    (
+        "usbClaimBeforeStart",
+        "android",
+        r"^fn open\(_1: &source::SourceConfig, _2: OwnedFd\)",
+        r"Device::rx_stream\(",
+        r"RxStream::start\(",
+    ),
+    (
+        "usbReadBeforePeriodCheck",
+        "android",
+        r"^fn rtl::.*::read\(_1: &mut rtl::Rtl,",
+        r"RxStream::read\(",
+        r" = repeating_buffer\(",
+    ),
+    (
+        "usbPeriodCheckBeforeSuccess",
+        "android",
+        r"^fn rtl::.*::read\(_1: &mut rtl::Rtl,",
+        r" = repeating_buffer\(",
+        r"_0 = std::result::Result::<usize, anyhow::Error>::Ok\(",
+    ),
+    (
+        "usbIdentityBeforeDescriptor",
+        "usb_driver",
+        r"^fn usb::.*::open_fd::\{closure#1\}\(",
+        r"Selector::matches_id\(",
+        r" = discovery::DeviceDescriptor \{",
+    ),
     (
         "androidLaunch",
         "android",
@@ -328,8 +392,20 @@ for var, path in [
     ("H", "gui/scope.rs"),
     ("AUDIO_RATE", "dsp.rs"),
     ("MAX_VFOS", "engine.rs"),
+    ("PERIOD", "source.rs"),
 ]:
     raw = (repo / "src" / path).read_text()
     val = re.search("const " + var + r": (?:usize|u32) = ([0-9_]+);", raw)[1]
     out += f"def {var} : Nat := {int(val)}\n"
+bridge = (repo / "android/app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java").read_text()
+statuses = re.findall(r"\b([A-Z_]+) = (-\d+)", bridge)
+assert [k for k, _ in statuses] == [
+    "WAIT", "NO_HOST", "NO_DEVICE", "DENIED", "DETACHED", "OPEN_FAILED"
+]
+for key, val in statuses:
+    out += f"def USB_{key} : Int := {int(val)}\n"
+[vendor] = re.findall(r"device\.getVendorId\(\) == (0x[0-9a-f]+)", bridge)
+products = re.findall(r"device\.getProductId\(\) == (0x[0-9a-f]+)", bridge)
+out += f"def usbVendor : Nat := {vendor}\n"
+out += "def usbProducts : List Nat := [" + ", ".join(products) + "]\n"
 (dst / "Tables.lean").write_text(out + "end Radio.Tables\n")

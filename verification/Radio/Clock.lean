@@ -27,8 +27,9 @@ theorem exactCount {i t n r : Nat} (p : Drain i t n r) : t / i = n ∧ t % i = r
   omega
 
 /-- A run consumes k post-decimation samples. A tick adds output to the
-    credit, then runs Drain. Applies also to the CPAL interpolator, where
-    the count is enqueue attempts, including any rejected by a full queue. -/
+    credit, then runs Drain. Applies to constant-step spans of the CPAL
+    interpolator. The count includes attempts rejected by a full queue.
+    Radio.Playback composes spans with different steps. -/
 inductive Run (i o start : Nat) : Nat → Nat → Nat → Prop
   | init (h : start < i) : Run i o start 0 0 start
   | push {k m r n u} (prev : Run i o start k m r) (d : Drain i (r+o) n u) :

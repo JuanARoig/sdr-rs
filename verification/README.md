@@ -1,6 +1,6 @@
 # Lean verification of sdr-rs
 
-The checked snapshot covers all 17 first-party Rust files in `src/` and `tests/` at the control-flow level. It also contains functional proofs of selected integer algorithms and four lookup tables. The rest of this page distinguishes the evidence for each claim.
+The checked snapshot covers all 18 first-party Rust files in `src/` and `tests/` at the control-flow level. The manifest also tracks the Android USB activity and 18 Rust files in the vendored driver. The driver export includes its Android library configuration, excluding test-only and other platform branches. It also contains functional proofs of selected integer algorithms and four lookup tables. The rest of this page distinguishes the evidence for each claim.
 
 ## Reproduce the checks
 
@@ -10,7 +10,7 @@ Install Lean 4.33.1 with Lake and Python 3.11 or later. The proofs use the bundl
 bash verification/check.sh
 ```
 
-This checks the input manifest, builds the proof library, runs the [axiom audit](Audit.lean) and replays the compiled modules with LeanChecker. The audit rejects additional axioms, including proof holes and axioms introduced by native evaluation. Its allowlist consists of `propext`, `Classical.choice` and `Quot.sound`. The 355 explicitly named theorems include 254 graph certificates and 14 checks of operation order. The audit also traverses compiler-generated lemmas, so it reports a larger number.
+This checks the input manifest, builds the proof library, runs the [axiom audit](Audit.lean) and replays the compiled modules with LeanChecker. The audit rejects additional axioms, including proof holes and axioms introduced by native evaluation. Its allowlist consists of `propext`, `Classical.choice` and `Quot.sound`. The 526 explicitly named theorems include 397 graph certificates and 23 checks of operation order. The audit also traverses compiler-generated lemmas, so it reports a larger number.
 
 The normal check reads the committed snapshot and needs no Rust compiler or device. The Ubuntu CI job checks the source and certificate fingerprints. Run the full command above when reviewing any proof changes.
 
@@ -29,10 +29,10 @@ Regeneration writes [Graphs](Radio/Graphs.lean), [Guards](Radio/Guards.lean), [T
 
 ## What the compiler data establishes
 
-The [extractor](tools/extract.py) reads Rust MIR for the desktop all-features, default, core and Android libraries, both CLI configurations, the unit tests and both integration test binaries. These nine exports contain 2,614 bodies with 42,600 basic blocks. Those counts include repeated configurations, closures, promoted constants and compiler-generated bodies. [inventory.tsv](inventory.tsv) maps each body to one of 254 distinct graphs after names and statements are erased.
+The [extractor](tools/extract.py) reads Rust MIR for the desktop all-features, default, core and Android libraries, the Android USB driver, both CLI configurations, the unit tests and both integration test binaries. These ten exports contain 3,174 bodies with 47,409 basic blocks. Those counts include repeated configurations, closures, promoted constants and compiler-generated bodies. [inventory.tsv](inventory.tsv) maps each body to one of 397 distinct graphs after names and statements are erased.
 
 * [Flow](Radio/Flow.lean) checks the entry block, every local edge destination, and the separation of normal and cleanup code. Its induction proof shows that no finite continuation after an in-function unwind edge can reach a normal return in that function. A panic can still happen.
-* The [14 operation-order certificates](guard-sites.json) show that every path from entry to a marked operation passes a specified site. Examples include settings validation before receiver setup, a VFO lookup before writing tuning fields, a packet length comparison before buffer resizing, exclusive file creation before WAV writer construction, and requesting a stop before joining the worker. This proves ordering, without asserting that a check succeeds or an external call behaves correctly.
+* The [23 operation-order certificates](guard-sites.json) show that every path from entry to a marked operation passes a specified site. Examples include settings validation before receiver setup, a VFO lookup before writing tuning fields, a packet length comparison before buffer resizing, exclusive file creation before WAV writer construction, and requesting a stop before joining the worker. Android gates also check reply decoding before taking ownership of a descriptor, USB identity validation before building a descriptor, stream acquisition before startup and the repetition check before returning a successful read. Two further gates check that the callback fills its output with silence before attempting a queue pop and the receiver passes the mix to the recorder before the speaker. This proves ordering, without asserting that a check succeeds or an external call behaves correctly.
 * The extractor recognizes a restricted discriminant-switch grammar for mode bandwidth, I/Q width, software pacing and tuner capability. It compares all five library and unit-test exports. [Interface](Radio/Interface.lean) exhausts the resulting enums and checks the bounds of the embedded palette and band plan tables.
 
 The textual MIR parser, site identification and table translation are trusted. The exporter rejects missing blocks, unfamiliar terminators and missing marked sites. Rust's human-readable MIR may change between compiler versions. The checks do not establish compiler correctness, lexical coverage of uncompiled configurations, or equivalence with optimized machine code.
@@ -41,13 +41,15 @@ The textual MIR parser, site identification and table translation are trusted. T
 
 | Code | Model and properties |
 | --- | --- |
-| DSP, audio callbacks and engine | [Clock](Radio/Clock.lean) proves termination of the repeated-subtraction schedule for positive rates, exact sample counts, phase bounds and independence from input splits. [Mixer](Radio/Mixer.lean) proves the two-stage count and the one-frame pending bound, including nonzero starting phase. |
+| DSP, audio callbacks and engine | [Clock](Radio/Clock.lean) proves termination of the repeated-subtraction schedule for positive rates, exact sample counts, phase bounds and independence from input splits at a fixed rate. [Mixer](Radio/Mixer.lean) proves the two-stage count and the one-frame pending bound, including nonzero starting phase. |
+| Speaker playback | [Playback](Radio/Playback.lean) checks the Android reserve and capacity, callback frame accounting for a fixed supply, the startup gate and draining short clips. It proves the 1% step limit and phase arithmetic bounds for any rounded correction and counts enqueue attempts across blocks with varying rates. |
 | DSP, FFT and scope | [Dsp](Radio/Dsp.lean) checks the half-band taps, mirrored history, cursor arithmetic, frequency-bin rotation, stereo recombination over integers and output channel indexing. |
 | Engine, rig control, CLI, GUI and Android entry | [Tuning](Radio/Tuning.lean) and [Interface](Radio/Interface.lean) check frequency selection, integer casts, VFO selection, read lengths, command buffering, automatic startup conditions, waterfall row wrapping and mesh indices. The Android entry is also covered by a launch-order certificate. |
 | File, network, receiver and recording paths | [Wire](Radio/Wire.lean) covers aligned I/Q cursors, packet and RIFF sizes, UDP chunks, SpyServer fields and signed 24-bit conversion, and byte-order round trips. |
+| Android USB | [Usb](Radio/Usb.lean) models descriptor decoding, supported device IDs, permission polling, cancellation, timeout, one-time handoff and exact repeated-buffer detection. The extractor reads the Java status codes and device IDs and the Rust sample period into [Tables](Radio/Tables.lean). |
 | RDS | [Rds](Radio/Rds.lean) proves that a 16-bit payload with any 10-bit offset round-trips through the modeled block check and verifies text offsets, group shifts and clock bounds. |
 
-The arithmetic proofs use explicit hypotheses such as a positive sample rate, a valid starting phase, a supported decimation factor or an aligned input buffer. The Rust code's correspondence to these models is manually reviewed. The proofs do not cover floating-point error, actual filter response, audio queue delivery, synchronization between threads, rendering, OS calls, third-party libraries or hardware behavior. Run the Rust test suites and device checks separately.
+The arithmetic proofs use explicit hypotheses such as a positive sample rate, a valid starting phase, a supported decimation factor or an aligned input buffer. The Rust code's correspondence to these models is manually reviewed. The proofs do not cover floating-point error, actual filter response, audio queue delivery, synchronization between threads, rendering, Java execution, JNI reference validity, OS calls, driver semantics or hardware behavior. The permission model assumes the OS reports the current device and grant correctly. The sample check handles a single read containing two or more exact 1,880-sample periods. It cannot establish general signal freshness. Run the Rust test suites and device checks separately.
 
 ## Regression found during verification
 

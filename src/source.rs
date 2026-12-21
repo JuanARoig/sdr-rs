@@ -370,25 +370,57 @@ impl Source for UdpInput {
 
 #[cfg(all(
     feature = "rtl",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "android"
+    )
 ))]
-mod rtl {
+pub(crate) mod rtl {
     use super::*;
     use rtlsdr_nusb::{Device, GainConfig, MaybeFuture, RxStream};
+    #[cfg(target_os = "android")]
+    use rtlsdr_nusb_android as rtlsdr_nusb;
     struct Rtl {
         rx: RxStream,
         device: Device,
         rate: u32,
     }
-    pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
-        let device = Device::builder()
+    // A stalled RTL2832U can return its old 3,760-byte buffer repeatedly,
+    // even after a successful tune. Require two full identical I/Q periods.
+    fn repeating_buffer(iq: &[C]) -> bool {
+        const PERIOD: usize = 1880;
+        iq.len() >= 2 * PERIOD && iq[PERIOD..] == iq[..iq.len() - PERIOD]
+    }
+
+    #[test]
+    fn rejects_stale_usb_data_but_accepts_short_or_changing_reads() {
+        let mut iq = (0..8192)
+            .map(|n| C::new((n % 1880) as f32, 0.0))
+            .collect::<Vec<_>>();
+        assert!(!repeating_buffer(&[]));
+        assert!(!repeating_buffer(&iq[..3759]));
+        assert!(repeating_buffer(&iq[..3760]));
+        assert!(repeating_buffer(&iq));
+        iq[8191].im = 1.0;
+        assert!(!repeating_buffer(&iq));
+    }
+
+    pub fn open(
+        cfg: &SourceConfig,
+        #[cfg(target_os = "android")] fd: std::os::fd::OwnedFd,
+    ) -> Result<Box<dyn Source>> {
+        let builder = Device::builder()
             .index(cfg.device)
             .frequency_hz(cfg.center)
             .sample_rate_hz(cfg.rate)
             .correction_ppm(cfg.ppm)
-            .gain(cfg.gain.map_or(GainConfig::Auto, GainConfig::Manual))
-            .open()
-            .wait()?;
+            .gain(cfg.gain.map_or(GainConfig::Auto, GainConfig::Manual));
+        #[cfg(target_os = "android")]
+        let device = builder.open_fd(fd).wait()?;
+        #[cfg(not(target_os = "android"))]
+        let device = builder.open().wait()?;
         let mut rx = device.rx_stream()?;
         rx.start().wait()?;
         Ok(Box::new(Rtl {
@@ -404,6 +436,10 @@ mod rtl {
         fn read(&mut self, dst: &mut [C]) -> Result<usize> {
             let n = self.rx.read(dst, Some(Duration::from_secs(1))).wait()?;
             ensure!(n > 0, "RTL-SDR timeout");
+            ensure!(
+                !repeating_buffer(&dst[..n]),
+                "RTL-SDR returned repeating samples. Unplug and reconnect the receiver."
+            );
             Ok(n)
         }
         fn tune(&mut self, hz: u64) -> Result<()> {

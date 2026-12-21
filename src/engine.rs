@@ -122,6 +122,8 @@ pub struct RunOptions {
     pub record: Paths,
     pub seconds: Option<f64>,
     pub realtime: bool,
+    #[cfg(all(target_os = "android", feature = "rtl"))]
+    pub usb: Option<std::os::fd::OwnedFd>,
 }
 pub struct Session {
     pub commands: Sender<Control>,
@@ -164,6 +166,17 @@ fn run(
     settings.validate()?;
     let mut tuning = settings.tuning;
     settings.source.center = tuning.center;
+    #[cfg(all(target_os = "android", feature = "rtl"))]
+    let mut src = if settings.source.kind == Input::Rtl {
+        let fd = opts
+            .usb
+            .context("RTL-SDR requires Android USB permission")?;
+        crate::source::validate_rate(settings.source.rate)?;
+        crate::source::rtl::open(&settings.source, fd)?
+    } else {
+        settings.source.open()?
+    };
+    #[cfg(not(all(target_os = "android", feature = "rtl")))]
     let mut src = settings.source.open()?;
     let rate = src.rate();
     let mut report = Report {
@@ -179,7 +192,7 @@ fn run(
     let udp_iq = UdpSink::open(&settings.udp_iq)?;
     let mut rig = Rig::bind(&settings.rigctl)?;
     #[cfg(feature = "audio")]
-    let open_audio = || match crate::audio::Speaker::open() {
+    let open_audio = || match crate::audio::Speaker::open_for_source(!settings.source.paced()) {
         Ok(s) => Some(s),
         Err(e) => {
             let _ = events.send(Event::Warning(format!("Audio disabled ({e:#})")));

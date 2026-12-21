@@ -11,6 +11,33 @@ bash android/build.sh arm64-v8a armeabi-v7a x86_64 x86
 adb install -r target/apk/sdr-rs-debug.apk
 ```
 
-Omit the ABI arguments to build only for ARM64. The script links the Rust NativeActivity, packages the native library, aligns the APK, then creates a local debug key under `target/apk` and signs and verifies the APK. The key is excluded from Git. Different CI runs use different debug keys.
+Omit the ABI arguments to build only for ARM64. The script compiles the Java USB bridge with javac and D8, packages the DEX and requested Rust native libraries, aligns the APK, then creates a local debug key under `target/apk` and signs and verifies the APK. The key is excluded from Git. Different CI runs use different debug keys.
 
-Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views on narrow screens. Use the demo, an SDR++ server, rtl_tcp, raw TCP/UDP, or an accessible file path. Use the app's external files directory for recordings and input files. Direct USB drivers, microphone input and the system document picker are unavailable. No background service is provided.
+Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views on narrow screens. Use the demo, an SDR++ server, rtl_tcp, raw TCP/UDP, or an accessible file path. Use the app's external files directory for recordings and input files. Microphone input and the system document picker are unavailable. No background service is provided.
+
+## Direct RTL-SDR USB reception in v0.2.0
+
+Use a USB host capable Android device, an appropriate USB data adapter, and an RTL2832U receiver with a supported R82xx tuner. The device list includes Realtek IDs `0bda:2832` and `0bda:2838`. A powered USB hub may help if the receiver disconnects under load. The USB host feature is optional for the other sources.
+
+1. Attach the antenna and plug in the receiver. Stop the demo and open **Controls**.
+2. Select **RTL-SDR · USB**. Use device index 0 for the first matching receiver. Try 1,024,000 or 2,048,000 samples/s and automatic gain.
+3. Choose **WFM** and enter a local FM frequency in Hz. Enable **Play audio**, press **Start** and allow Android's USB access prompt.
+4. If permission is denied, press **Start** to retry. If the device disconnects or the app reports repeating samples, unplug it for five seconds and reconnect it before restarting. The app rejects exact repeats at a period of 1,880 I/Q pairs in a sufficiently long USB read.
+
+The [activity](app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java) asks Android for permission on the selected device and hands an owned duplicate of the connection to Rust. The [Android driver adaptation](../vendor/rtlsdr-nusb-android/CHANGES.md) opens that descriptor directly. The app needs no additional driver app, network relay or root privileges.
+
+## Speaker playback
+
+Android playback prefers 48 kHz when available. It buffers about 250 ms before starting, with another 250 ms of capacity for bursts. After an underrun it rebuilds the reserve. Short recordings can drain below this threshold. For live sources the player adjusts the interpolation step by up to 1% to compensate for differences between receiver and speaker timing. File playback uses a fixed step. The correction leaves recordings and UDP output unchanged.
+
+To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`. Every five seconds the app reports the nominal rate, current interpolation step, frames handed to the audio callback, missing frames after startup (including time spent refilling), frames rejected by a full queue and the current queue depth. The totals reset when playback reopens. A clean queue does not guarantee uninterrupted USB delivery or audible output from Android.
+
+## Test coverage
+
+An ARM64 Android 15 emulator with USB host support enabled received a physical Nooelec NESDR SMArt v5 over USB passthrough. At 99.9 MHz the receiver decoded RDS PI `6FF2` and station name `KISS99.9` at both sample rates above. Tests included missing USB host support, no connected receiver, USB permission denial and retry, disconnection during the permission prompt, stopping and restarting, I/Q capture and 48 kHz stereo recording. Both live USB reception at 2,048,000 samples/s and I/Q replay produced audible FM audio on macOS. A physical Android phone or tablet has not been tested.
+
+During the live test, the emulator reported intermittent `pcm_writei` I/O errors in the Ranchu audio driver despite a working in-app recording. Turning off **Controls → Play audio** for six seconds let Android's audio driver enter standby. Turning playback back on restored sound temporarily while USB reception continued.
+
+We compared simultaneous captures from the in-app recorder, the emulator's audio track and macOS system output. The receiver recordings were clear. Some short dropouts appeared in both playback captures and others only in the Mac capture. We measured playback queue underruns in the original build and also observed emulator audio driver errors while the queue counters were clean. A USB disconnect stops reception entirely. Check host USB logs if Android reports a device disconnect.
+
+For emulator testing, check `adb shell pm list features` for `android.hardware.usb.host` and `adb shell dumpsys usb` for the actual receiver. The stock test image needed a USB host feature declaration in its disposable system image. USB passthrough alone did not enable Android's USB service. With an emulator build supporting the option, add `-usb-passthrough vendorid=0x0bda,productid=0x2838` to the emulator launch command for this receiver. Plugging in the radio after boot worked around stale samples observed with the radio attached during emulator startup.

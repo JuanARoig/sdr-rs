@@ -53,4 +53,13 @@ def W : Nat := 1536
 def H : Nat := 384
 def AUDIO_RATE : Nat := 48000
 def MAX_VFOS : Nat := 8
+def PERIOD : Nat := 1880
+def USB_WAIT : Int := -1
+def USB_NO_HOST : Int := -2
+def USB_NO_DEVICE : Int := -3
+def USB_DENIED : Int := -4
+def USB_DETACHED : Int := -5
+def USB_OPEN_FAILED : Int := -6
+def usbVendor : Nat := 0x0bda
+def usbProducts : List Nat := [0x2832, 0x2838]
 end Radio.Tables

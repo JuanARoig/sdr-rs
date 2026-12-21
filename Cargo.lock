@@ -2247,6 +2247,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtlsdr-nusb-android"
+version = "0.3.1"
+dependencies = [
+ "futures-lite",
+ "num-complex",
+ "nusb",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2336,7 +2345,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdr-rs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-activity",
  "anyhow",
@@ -2345,8 +2354,10 @@ dependencies = [
  "ctrlc",
  "eframe",
  "hound",
+ "jni 0.22.5",
  "ringbuf",
  "rtlsdr-nusb",
+ "rtlsdr-nusb-android",
  "rustfft",
  "serde",
  "serde_json",

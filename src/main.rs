@@ -161,6 +161,8 @@ fn main() -> Result<()> {
             iq: a.iq_out,
         },
         realtime: a.realtime,
+        #[cfg(all(target_os = "android", feature = "rtl"))]
+        usb: None,
     };
     let session = Session::start(settings, opts);
     let commands = session.commands.clone();
