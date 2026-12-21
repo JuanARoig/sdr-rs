@@ -224,3 +224,120 @@ mod tests {
         Ok(())
     }
 }
+
+// Per-channel outputs keep separate resampling clocks and transport queues.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Route {
+    pub vfo: usize,
+    pub iq: bool,
+    pub udp: bool,
+    pub rate: u32,
+    #[serde(flatten)]
+    pub output: Config,
+}
+impl Default for Route {
+    fn default() -> Self {
+        Self {
+            vfo: 1,
+            iq: false,
+            udp: true,
+            rate: 48000,
+            output: Config::default(),
+        }
+    }
+}
+impl Route {
+    pub fn validate(&self, count: usize) -> Result<()> {
+        anyhow::ensure!(
+            (1..=count).contains(&self.vfo),
+            "Stream VFO {} unavailable",
+            self.vfo
+        );
+        anyhow::ensure!(!self.iq || !self.output.mono, "I/Q needs both components");
+        if self.iq {
+            crate::source::validate_rate(self.rate)?;
+        } else {
+            anyhow::ensure!(
+                (8000..=192000).contains(&self.rate),
+                "Audio stream needs 8 to 192 kHz"
+            );
+        }
+        Ok(())
+    }
+}
+
+enum Conversion {
+    Audio(crate::dsp::AudioRate),
+    Iq {
+        tap: crate::dsp::Tap,
+        buffer: Vec<C>,
+    },
+}
+pub(crate) struct ChannelOutput {
+    pub index: usize,
+    route: Route,
+    udp: Option<crate::sink::UdpSink>,
+    tcp: Option<Sink>,
+    conv: Conversion,
+}
+impl ChannelOutput {
+    pub fn open(route: &Route, rate: u32, channels: &[crate::dsp::Vfo]) -> Result<Self> {
+        route.validate(channels.len())?;
+        let index = route.vfo - 1;
+        let conv = if route.iq {
+            Conversion::Iq {
+                tap: crate::dsp::Tap::new(rate, route.rate, channels[index].offset)?,
+                buffer: Vec::new(),
+            }
+        } else {
+            Conversion::Audio(crate::dsp::AudioRate::new(route.rate)?)
+        };
+        let (udp, tcp) = if route.udp {
+            (crate::sink::UdpSink::open(&route.output.address)?, None)
+        } else {
+            (None, Sink::open(&route.output)?)
+        };
+        anyhow::ensure!(udp.is_some() || tcp.is_some(), "Stream needs an address");
+        Ok(Self {
+            index,
+            route: route.clone(),
+            udp,
+            tcp,
+            conv,
+        })
+    }
+    pub fn tune(&mut self, rate: u32, channels: &[crate::dsp::Vfo]) -> Result<()> {
+        let ch = channels.get(self.index).context("Stream channel removed")?;
+        if let Conversion::Iq { tap, .. } = &mut self.conv
+            && tap.offset != ch.offset
+        {
+            *tap = crate::dsp::Tap::new(rate, self.route.rate, ch.offset)?;
+        }
+        Ok(())
+    }
+    pub fn send(&mut self, iq: &[C], audio: &[Frame], packet: usize) -> Result<bool> {
+        let cfg = &self.route.output;
+        Ok(match &mut self.conv {
+            Conversion::Audio(convert) => {
+                let frames = convert.convert(audio);
+                if let Some(s) = &self.udp {
+                    s.send(frames.iter().copied(), cfg.sample, cfg.mono, packet)?;
+                }
+                !frames.is_empty() && self.tcp.as_mut().is_some_and(|s| s.audio(frames))
+            }
+            Conversion::Iq { tap, buffer } => {
+                tap.process(iq, buffer);
+                if let Some(s) = &self.udp {
+                    s.send(
+                        buffer.iter().map(|z| [z.re, z.im]),
+                        cfg.sample,
+                        false,
+                        packet,
+                    )?;
+                }
+                !buffer.is_empty() && self.tcp.as_mut().is_some_and(|s| s.iq(buffer))
+            }
+        })
+    }
+}

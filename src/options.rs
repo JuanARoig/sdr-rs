@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, clap::Args)]
 #[serde(default)]
 pub struct Options {
+    /// Per-channel output JSON with vfo (1-based), address, udp, iq, sample, rate and mono. Repeatable.
+    #[arg(long="channel-stream",value_parser=parse_route)]
+    pub streams: Vec<crate::stream::Route>,
+
     #[arg(long, default_value_t = 0)]
     pub meteor_turns: u8,
     #[arg(long)]
@@ -83,6 +87,10 @@ pub struct Options {
     #[arg(long)]
     pub oqpsk: bool,
     #[arg(long)]
+    pub meteor_broken: bool,
+    #[arg(long)]
+    pub atv_interlace: bool,
+    #[arg(long)]
     pub ntsc: bool,
     /// Discord application ID. Empty disables local Rich Presence.
     #[arg(long, default_value = "")]
@@ -102,6 +110,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            streams: vec![],
             meteor_turns: 0,
             meteor_conjugate: false,
             meteor_offset: 0,
@@ -136,6 +145,8 @@ impl Default for Options {
             pager_baud: 1200,
             meteor_baud: 72000,
             oqpsk: false,
+            meteor_broken: false,
+            atv_interlace: false,
             ntsc: false,
             discord_id: String::new(),
             portaudio: false,
@@ -174,6 +185,8 @@ pub struct DecoderProfile {
     pub pager_baud: u32,
     pub meteor_baud: u32,
     pub oqpsk: bool,
+    pub meteor_broken: bool,
+    pub atv_interlace: bool,
     pub ntsc: bool,
 }
 impl Default for DecoderProfile {
@@ -191,6 +204,8 @@ impl DecoderProfile {
             pager_baud: o.pager_baud,
             meteor_baud: o.meteor_baud,
             oqpsk: o.oqpsk,
+            meteor_broken: o.meteor_broken,
+            atv_interlace: o.atv_interlace,
             ntsc: o.ntsc,
             meteor_turns: o.meteor_turns,
             meteor_conjugate: o.meteor_conjugate,
@@ -210,6 +225,8 @@ impl DecoderProfile {
             pager_baud: self.pager_baud,
             meteor_baud: self.meteor_baud,
             oqpsk: self.oqpsk,
+            meteor_broken: self.meteor_broken,
+            atv_interlace: self.atv_interlace,
             ntsc: self.ntsc,
             meteor_turns: self.meteor_turns,
             meteor_conjugate: self.meteor_conjugate,
@@ -236,4 +253,12 @@ fn parse_decoder(s: &str) -> Result<DecoderProfile, String> {
 }
 fn parse_recorder(s: &str) -> Result<RecorderProfile, String> {
     serde_json::from_str(s).map_err(|e| e.to_string())
+}
+
+fn parse_route(s: &str) -> Result<crate::stream::Route, String> {
+    let r: crate::stream::Route = serde_json::from_str(s).map_err(|e| e.to_string())?;
+    if r.output.address.trim().is_empty() {
+        return Err("Missing stream address".into());
+    }
+    Ok(r)
 }

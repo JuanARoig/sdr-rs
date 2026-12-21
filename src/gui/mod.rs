@@ -4,11 +4,12 @@ pub use profile::import_profile;
 mod assets;
 mod bookmarks;
 mod controls;
+mod picker;
 mod remote;
 mod scope;
 use crate::{
     dsp::{Mode, Vfo},
-    engine::{Control, Event, MAX_VFOS, RunOptions, Session, Settings, select_frequency, tunable},
+    engine::{Control, Event, RunOptions, Session, Settings, select_frequency, tunable},
     scan::ScanRange,
     sink::Paths,
     source::{Format, Input},
@@ -25,6 +26,14 @@ const BG: Color32 = Color32::from_rgb(10, 18, 28);
 const PANEL: Color32 = Color32::from_rgb(19, 30, 43);
 const MINT: Color32 = Color32::from_rgb(96, 238, 197);
 const AMBER: Color32 = Color32::from_rgb(255, 183, 96);
+fn channel_color(i: usize) -> [u8; 3] {
+    let [r, g, b, _] = color(i).to_array();
+    [r, g, b]
+}
+fn sync_colors(colors: &mut Vec<[u8; 3]>, channels: usize) {
+    colors.truncate(channels);
+    colors.extend((colors.len()..channels).map(channel_color));
+}
 fn color(i: usize) -> Color32 {
     [
         MINT,
@@ -84,7 +93,9 @@ struct Bookmark {
 #[serde(default)]
 struct Preferences {
     theme: u8,
-    colors: [[u8; 3]; MAX_VFOS],
+    resource_dir: String,
+    digit_tuning: bool,
+    colors: Vec<[u8; 3]>,
     center_mode: bool,
     detect_center: bool,
     converters: std::collections::BTreeMap<String, i64>,
@@ -120,7 +131,9 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: 0,
-            colors: std::array::from_fn(|i| color(i).to_array()[..3].try_into().unwrap()),
+            resource_dir: String::new(),
+            digit_tuning: false,
+            colors: vec![channel_color(0)],
             center_mode: false,
             detect_center: true,
             converters: Default::default(),
@@ -173,17 +186,20 @@ struct Radio {
     preparing: bool,
     devices: Vec<String>,
     device_refresh: Option<Instant>,
+    discover: crate::native::discover::Picker,
     details: Vec<Option<crate::rds::Details>>,
     levels: Vec<f32>,
     stations: Vec<Option<String>>,
     tones: Vec<Option<u16>>,
     scanning_range: bool,
+    rsp_model: Option<u8>,
     confirm_bias: bool,
     #[cfg(all(feature = "audio", not(target_os = "android")))]
     outputs: Vec<String>,
     samples: u64,
     note: String,
     scope: scope::Scope,
+    themes: Vec<assets::Theme>,
     plans: Vec<assets::Plan>,
     palettes: Vec<assets::Palette>,
     recording: Paths,
@@ -194,7 +210,7 @@ struct Radio {
     show_controls: bool,
     stopping: bool,
 }
-fn style(ctx: &egui::Context, theme: u8) {
+fn style(ctx: &egui::Context, theme: u8, themes: &[assets::Theme]) {
     let mut style = (*ctx.style()).clone();
     style.visuals = egui::Visuals::dark();
     style.visuals.panel_fill = PANEL;
@@ -222,6 +238,12 @@ fn style(ctx: &egui::Context, theme: u8) {
         }
         _ => {}
     }
+    if let Some(t) = usize::from(theme)
+        .checked_sub(4)
+        .and_then(|i| themes.get(i))
+    {
+        t.apply(&mut style.visuals);
+    }
     ctx.set_style(style);
 }
 impl Radio {
@@ -230,7 +252,7 @@ impl Radio {
         dir: PathBuf,
         #[cfg(all(target_os = "android", feature = "rtl"))] activity: android_activity::AndroidApp,
     ) -> Self {
-        let (plans, palettes) = assets::load();
+        let (mut plans, mut palettes) = assets::load();
         let prefs_file = dir.join("receiver.json");
         #[cfg(not(target_os = "android"))]
         let prefs_file = if !prefs_file.exists() {
@@ -251,11 +273,23 @@ impl Radio {
         prefs.scale = prefs.scale.clamp(0.75, 2.);
         prefs.menu_width = prefs.menu_width.clamp(240., 440.);
         ctx.set_zoom_factor(prefs.scale);
+        sync_colors(&mut prefs.colors, prefs.settings.tuning.vfos.len());
         prefs.library.migrate(&mut prefs.bookmarks);
+        let mut themes = vec![];
+        if !prefs.resource_dir.is_empty()
+            && let Ok(mut r) = assets::read_dir(std::path::Path::new(&prefs.resource_dir))
+        {
+            plans.append(&mut r.plans);
+            palettes.append(&mut r.palettes);
+            themes = r.themes;
+        }
+        if prefs.theme as usize >= themes.len() + 4 {
+            prefs.theme = 0;
+        }
         prefs.plan = prefs.plan.min(plans.len() - 1);
         prefs.palette = prefs.palette.min(palettes.len() - 1);
         prefs.zoom = prefs.zoom.clamp(1., 128.);
-        style(ctx, prefs.theme);
+        style(ctx, prefs.theme, &themes);
         prefs.step = prefs.step.clamp(1, 1000000);
         let dir_has_config = prefs_file.is_file();
         let demo = prefs.settings.source.kind == Input::Demo;
@@ -278,11 +312,13 @@ impl Radio {
             preparing: false,
             devices: vec![],
             device_refresh: None,
+            discover: Default::default(),
             details: vec![],
             levels: vec![],
             stations: vec![],
             tones: vec![],
             scanning_range: false,
+            rsp_model: None,
             confirm_bias: false,
             #[cfg(all(feature = "audio", not(target_os = "android")))]
             outputs: vec![],
@@ -291,6 +327,7 @@ impl Radio {
             samples: 0,
             note: String::new(),
             scope: Default::default(),
+            themes,
             plans,
             palettes,
             recording: Paths::default(),
@@ -338,6 +375,11 @@ impl Radio {
         false
     }
     fn start(&mut self) {
+        let config = &self.prefs.settings.source;
+        if config.kind == Input::Native && self.discover.busy(&config.address) {
+            self.note = "Receiver detection in progress. Press Start when it finishes.".into();
+            return;
+        }
         if !self.waiting_usb() {
             self.scope = Default::default();
             self.samples = 0;
@@ -442,6 +484,7 @@ impl Radio {
                 Event::Menu(menu) => {
                     self.menu = Some(menu);
                 }
+                Event::RspModel(model) => self.rsp_model = Some(model),
                 Event::Started(rate) => {
                     self.preparing = false;
                     self.rate = rate;
@@ -454,9 +497,11 @@ impl Radio {
                 Event::Warning(w) => self.note = w,
                 Event::Remote(t) => {
                     self.active = self.active.min(t.vfos.len() - 1);
+                    sync_colors(&mut self.prefs.colors, t.vfos.len());
                     self.prefs.settings.tuning = t;
                 }
                 Event::Ended(res) => {
+                    self.rsp_model = None;
                     self.note = match res {
                         Ok(report) => format!("Stopped · {} samples", report.samples),
                         Err(err) => format!("{err:#}"),

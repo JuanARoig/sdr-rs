@@ -238,11 +238,14 @@ pub(crate) mod playback {
     }
 }
 pub const DRIVERS: &[(&str, &str, u32)] = &[
+    ("harogic", "Harogic HTRA", 16_000_000),
+    ("kcsdr", "KCSDR KC908", 5_000_000),
     ("airspy", "Airspy", 2500000),
     ("airspyhf", "Airspy HF+", 768000),
     ("hackrf", "HackRF", 8000000),
     ("bladerf", "bladeRF", 2000000),
     ("limesdr", "LimeSDR", 2000000),
+    ("pluto-ip", "PlutoSDR over IP", 2000000),
     ("plutosdr", "PlutoSDR", 2000000),
     ("usrp", "USRP", 2000000),
     ("sdrplay", "SDRplay", 2000000),
@@ -262,8 +265,12 @@ pub const DRIVERS: &[(&str, &str, u32)] = &[
     ("rfspace-module", "RFspace (SDR++ module)", 1228800),
     ("custom-module", "Custom SDR++ source", 2000000),
 ];
+mod additional;
 mod callback;
+pub mod discover;
 mod network;
+pub(crate) mod panel;
+mod pluto;
 mod receivers;
 #[cfg(any(feature = "gui", target_os = "android"))]
 pub fn family(name: &str) -> Option<i32> {
@@ -296,7 +303,9 @@ pub fn hosted(name: &str) -> bool {
 }
 pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     ensure!(
-        !cfg!(target_os = "android") || network::supports(&cfg.address),
+        !cfg!(target_os = "android")
+            || network::supports(&cfg.address)
+            || cfg.address == "pluto-ip",
         "Native desktop SDKs are unavailable on Android"
     );
     ensure!(
@@ -304,6 +313,8 @@ pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         "Select a native driver with --address"
     );
     match cfg.address.as_str() {
+        "harogic" | "kcsdr" => additional::open(cfg),
+        "pluto-ip" => pluto::open(cfg),
         "sdrplay" => sdrplay::open(cfg),
         "airspy" | "airspyhf" | "hackrf" | "hydrasdr" => callback::open(cfg, None),
         name if network::supports(name) => network::open(cfg),

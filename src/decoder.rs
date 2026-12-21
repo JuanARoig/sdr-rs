@@ -108,6 +108,7 @@ impl Decoder {
                     4 * opt.meteor_baud,
                     Receiver::Satellite(Meteor {
                         oqpsk: opt.oqpsk,
+                        broken: opt.meteor_broken,
                         turns: opt.meteor_turns % 4,
                         conjugate: opt.meteor_conjugate,
                         coarse: TAU * opt.meteor_offset as f32 / (4 * opt.meteor_baud) as f32,
@@ -134,6 +135,10 @@ impl Decoder {
                 tv.left = opt.atv_horizontal;
                 tv.extra = opt.atv_vertical;
                 tv.invert = opt.atv_invert;
+                if opt.atv_interlace {
+                    tv.size[0] = ATV_WIDTH;
+                    tv.size[1] *= 2;
+                }
                 (rate, Receiver::Tv(tv))
             }
         };
@@ -181,7 +186,7 @@ impl Decoder {
                             write!(f, "P5\n{w} {h}\n255\n")?;
                             f.write_all(&pixels)?;
                         }
-                        if tv.fields.is_multiple_of(4) {
+                        if self.opt.atv_interlace || tv.fields.is_multiple_of(4) {
                             update = Some(Update {
                                 instance: 0,
                                 message: format!(
@@ -370,7 +375,10 @@ impl Speech {
 
 // Negative-modulation AM. Detect the long vertical pulse and short horizontal
 // sync tips, then resample each active line to a constant width.
+const ATV_WIDTH: usize = 768;
+
 struct Video {
+    previous: Option<Vec<u8>>,
     threshold: f32,
     left: f32,
     extra: usize,
@@ -390,6 +398,7 @@ struct Video {
 impl Video {
     fn new(rate: u32, ntsc: bool) -> Self {
         Self {
+            previous: None,
             threshold: 0.15,
             left: 0.09,
             extra: 0,
@@ -435,27 +444,62 @@ impl Video {
         }
         let pulse = std::mem::take(&mut self.sync) as f32 / self.line;
         if pulse > 0.24 {
+            if self.locked && !self.pixels.is_empty() {
+                self.previous = None;
+            }
             self.locked = true;
-            self.skip = self.extra + if self.size[1] == 240 { 15 } else { 17 };
+            self.skip = self.extra
+                + if matches!(self.size[1], 240 | 480) {
+                    15
+                } else {
+                    17
+                };
             self.pixels.clear();
             self.row.clear();
         } else if self.locked && (0.04..0.12).contains(&pulse) {
             if self.skip != 0 {
                 self.skip -= 1;
             } else if self.row.len() as f32 > self.line * 0.9 {
-                self.last_line.clone_from(&self.row);
-                for i in 0..self.size[0] {
-                    let j =
-                        ((self.left + 0.80 * i as f32 / self.size[0] as f32) * self.line) as usize;
-                    self.pixels
-                        .push(((self.row[j.min(self.row.len() - 1)] - 0.27) * 350.) as u8);
+                let period = self.row.len() as f32;
+                if period > self.line * 1.12 {
+                    self.locked = false;
+                    self.previous = None;
+                    self.row.clear();
+                    return None;
                 }
-                if self.pixels.len() == self.size[0] * self.size[1] {
+                self.last_line.clone_from(&self.row);
+                let [width, height] = self.size;
+                for i in 0..width {
+                    let x = (self.left + 0.8 * i as f32 / width as f32) * period;
+                    let j = (x as usize).min(self.row.len() - 1);
+                    let a = self.row[j];
+                    let b = self.row.get(j + 1).copied().unwrap_or(a);
+                    self.pixels
+                        .push(((a + (b - a) * x.fract() - 0.27) * 350.) as u8);
+                }
+                let interlace = width == ATV_WIDTH;
+                if self.pixels.len() == width * (if interlace { height / 2 } else { height }) {
                     self.fields += 1;
                     self.locked = false;
                     self.row.clear();
-                    return Some(std::mem::take(&mut self.pixels));
+                    let pixels = std::mem::take(&mut self.pixels);
+                    if !interlace {
+                        return Some(pixels);
+                    }
+                    let first = self.previous.take();
+                    if let Some(first) = first {
+                        let mut frame = Vec::with_capacity(width * height);
+                        for (a, b) in first.chunks_exact(width).zip(pixels.chunks_exact(width)) {
+                            frame.extend_from_slice(a);
+                            frame.extend_from_slice(b);
+                        }
+                        return Some(frame);
+                    }
+                    self.previous = Some(pixels);
                 }
+            } else {
+                // Ignore picture transients that arrive before the sync window.
+                return None;
             }
             self.row.clear();
         }
@@ -467,6 +511,7 @@ impl Video {
 // carrier loop. Preserve the inherent QPSK quadrant ambiguity in soft output.
 #[derive(Default)]
 struct Meteor {
+    broken: bool,
     coarse: f32,
     turns: u8,
     conjugate: bool,
@@ -483,6 +528,22 @@ struct Meteor {
     delay: VecDeque<f32>,
     count: usize,
     total: u64,
+}
+// Nearest circular reference in the asymmetric Meteor constellation.
+// Phase centers match the SDR++ meteor_costas recovery loop.
+fn meteor_error(v: C, broken: bool) -> f32 {
+    if !broken {
+        return (v.im * v.re.signum() - v.re * v.im.signum()).clamp(-1., 1.);
+    }
+    let phase = v.arg();
+    let mut best = TAU;
+    for reference in [0.474_399_9, 2.177784, 3.868235, -0.29067248] {
+        let err = (phase - reference + TAU * 0.5).rem_euclid(TAU) - TAU * 0.5;
+        if err.abs() < best.abs() {
+            best = err;
+        }
+    }
+    (best * v.norm()).clamp(-1., 1.)
 }
 impl Meteor {
     fn constellation(&self) -> Vec<u8> {
@@ -533,7 +594,7 @@ impl Meteor {
                 self.last = v;
                 self.period = (self.period + 0.00005 * err).clamp(-0.01, 0.01);
                 self.time = f + self.period + 0.025 * err;
-                let angle = (v.im * v.re.signum() - v.re * v.im.signum()).clamp(-1., 1.);
+                let angle = meteor_error(v, self.broken);
                 self.freq = (self.freq + 0.0006 * angle).clamp(-0.18, 0.18);
                 self.phase += 0.06 * angle;
                 let v = self.correct(v);
@@ -801,5 +862,35 @@ mod tests {
         assert!(heard);
         assert_eq!(rx.audio.len(), 1920);
         assert!(rx.audio.iter().all(|v| v.is_finite()));
+    }
+}
+
+#[test]
+fn meteor_adjusted_reference_wraps() {
+    for a in [0.474_399_9, 2.177784, 3.868235, -0.29067248] {
+        let symbol = C::from_polar(1., a);
+        assert!(meteor_error(symbol, true).abs() < 0.00001);
+        assert!(meteor_error(symbol, false).abs() > 0.05);
+    }
+}
+#[test]
+fn woven_video() {
+    for ntsc in [false, true] {
+        let mut v = Video::new(1_600_000, ntsc);
+        v.size = [768, if ntsc { 480 } else { 576 }];
+        let mut frames = Vec::new();
+        for value in [0.65, 0.35] {
+            for y in std::iter::repeat_n(1., 40)
+                .chain(std::iter::repeat_n(0.6, 60))
+                .chain((0..320).flat_map(|_| (0..102).map(|i| if i < 7 { 1. } else { value })))
+            {
+                if let Some(f) = v.push(y) {
+                    frames.push(f);
+                }
+            }
+        }
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].len(), 768 * v.size[1]);
+        assert!(frames[0][200] < frames[0][968]);
     }
 }

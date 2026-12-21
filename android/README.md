@@ -17,6 +17,12 @@ Omit the ABI arguments to build only for ARM64. The script compiles the Java USB
 
 Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views on narrow screens. Use the demo, an SDR++ server, rtl_tcp, raw TCP/UDP, or an accessible file path. Use the app's external files directory for recordings and input files. Microphone input and the system document picker are unavailable. No background service is provided.
 
+## PlutoSDR over IP in v0.7.0
+
+Select **Native SDR drivers → PlutoSDR over IP**. Enter the IIOD address, usually `192.168.2.1:30431`. Android must have a network route to the Pluto. This driver uses [IIOD over TCP](../docs/v0.7.0.md#plutosdr-over-ip) and does not claim a USB interface.
+
+The Android 15 emulator received 6,799,360 synthetic I/Q pairs at 2 MS/s through a local IIOD simulator over ADB. A physical PlutoSDR remains untested.
+
 ## Direct USB in v0.6.0
 
 Select **Native SDR drivers** for HackRF, Airspy, Airspy HF+ or HydraSDR. Select a device and a supported sample rate, then press **Start** and allow access. Legacy HydraSDR devices may also appear in the Airspy list. Select the driver that matches the hardware. Use **RTL-SDR · USB** for a Nooelec NESDR SMArt v5.
@@ -25,7 +31,7 @@ The four new drivers passed software checks and still need hardware tests. We te
 
 ## Upgrading
 
-The public APKs from v0.3.0 through v0.6.0 use the same debug signing certificate. Updating the Pixel 6 Pro from v0.5.0 to v0.6.0 preserved the receiver settings. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+The public APKs from v0.3.0 through v0.7.0 use the same debug signing certificate. We upgraded the Pixel 6 Pro from v0.6.0 to v0.7.0 in place. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
 
 ## Direct USB reception
 
@@ -59,6 +65,12 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 **v0.4.0, Android 15 ARM64 emulator.** The APK received live 99.9 MHz WFM over a private, Zstandard-compressed SDR++ connection to sdr-rs on macOS. The Mac owned the Nooelec USB receiver. Android showed 1.024 MS/s, PI `6FF2`, service `KISS99.9`, call sign `WKIS` and PTY 10 (Country). A second check used recorded I/Q over the same protocol. Both sessions ran with playback off.
 
 ### Pixel 6 Pro with Android 16
+
+**v0.7.0** received KISS99.9 at 99.9 MHz from a Nooelec NESDR SMArt v5 connected through a USB-C adapter. RDS showed PI `6FF2`. The listener confirmed clear audio from the phone’s speaker.
+
+The receiver used automatic gain at 1.024 MS/s, a 99.655 MHz center frequency and a +245 kHz offset. The stereo WFM channel used 180 kHz bandwidth and 75 µs de-emphasis.
+
+Over 125.34 seconds, the app delivered 6,016,348 stereo frames at 48 kHz with none missing or dropped. Android reported zero speaker-track underruns. We didn’t measure RF sample loss.
 
 **v0.6.0** received 99.9 FM from a Nooelec NESDR SMArt v5 connected through a USB-C adapter. The listener confirmed clear, smooth audio from the built-in speaker. We used automatic gain at 1.024 MS/s, a 99.655 MHz center frequency and a +245 kHz offset. The stereo WFM channel used 180 kHz bandwidth and 75 µs de-emphasis.
 

@@ -55,6 +55,8 @@ type Descriptor = std::os::fd::OwnedFd;
 #[cfg(not(target_os = "android"))]
 type Descriptor = ();
 struct Radio {
+    driver: String,
+    bias: bool,
     dev: Handle,
     freq: Freq,
     stop: DeviceFn,
@@ -86,6 +88,93 @@ impl Source for Radio {
         while self.rx.try_recv().is_ok() {}
         Ok(())
     }
+    fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+        let name = self.driver.as_str();
+        let lib = &self._lib;
+        let h = &c.hardware;
+        let dev = self.dev;
+        // SAFETY: dispatch only on the library that opened this live handle.
+        unsafe {
+            if name == "hackrf" {
+                status(
+                    api!(lib,"hackrf_set_lna_gain",(Handle,u32)->i32)(
+                        dev,
+                        h.lna.unwrap_or(16).into(),
+                    ),
+                    "LNA",
+                )?;
+                status(
+                    api!(lib,"hackrf_set_vga_gain",(Handle,u32)->i32)(
+                        dev,
+                        h.vga.unwrap_or(20).into(),
+                    ),
+                    "VGA",
+                )?;
+                if h.amp || self.started {
+                    status(
+                        api!(lib,"hackrf_set_amp_enable",(Handle,u8)->i32)(dev, u8::from(h.amp)),
+                        "Amplifier",
+                    )?;
+                }
+            } else if name != "airspyhf" {
+                if name == "hydrasdr"
+                    && let Some(port) = h.antenna
+                {
+                    ensure!(port < 3, "Select RF port 0, 1 or 2");
+                    status(
+                        api!(lib,"hydrasdr_set_rf_port",(Handle,i32)->i32)(dev, port.into()),
+                        "RF port",
+                    )?;
+                }
+                status(
+                    api!(lib,format!("{name}_set_linearity_gain"),(Handle,u8)->i32)(
+                        dev,
+                        c.gain.unwrap_or(10.) as u8,
+                    ),
+                    "Gain",
+                )?;
+                for (stage, value) in [("lna", h.lna), ("mixer", h.mixer), ("vga", h.vga)] {
+                    if let Some(value) = value {
+                        status(
+                            api!(lib,format!("{name}_set_{stage}_gain"),(Handle,u8)->i32)(
+                                dev, value,
+                            ),
+                            stage,
+                        )?;
+                    }
+                }
+            } else {
+                if h.amp || self.started {
+                    status(
+                        api!(lib,"airspyhf_set_hf_lna",(Handle,u8)->i32)(dev, u8::from(h.amp)),
+                        "HF LNA",
+                    )?;
+                }
+                if let Some(g) = h.lna {
+                    status(
+                        api!(lib,"airspyhf_set_hf_agc",(Handle,u8)->i32)(dev, 0),
+                        "HF AGC",
+                    )?;
+                    status(
+                        api!(lib,"airspyhf_set_hf_att",(Handle,u8)->i32)(dev, g),
+                        "HF attenuation",
+                    )?;
+                }
+            }
+
+            if name == "airspyhf" && self.started && h.lna.is_none() {
+                status(
+                    api!(lib,"airspyhf_set_hf_agc",(Handle,u8)->i32)(dev, 1),
+                    "HF AGC",
+                )?;
+            }
+            if self.bias != c.bias_tee {
+                power(lib, dev, name, c.bias_tee)?;
+                self.bias = c.bias_tee;
+            }
+        }
+        Ok(())
+    }
     fn read(&mut self, dst: &mut [C]) -> Result<usize> {
         while self.pos == self.block.len() {
             self.block = self
@@ -100,6 +189,20 @@ impl Source for Radio {
         Ok(n)
     }
 }
+unsafe fn power(lib: &Library, dev: Handle, name: &str, enable: bool) -> Result<()> {
+    let symbol = match name {
+        "hackrf" => "hackrf_set_antenna_enable",
+        "airspy" => "airspy_set_rf_bias",
+        "hydrasdr" => "hydrasdr_set_rf_bias",
+        _ => bail!("No bias tee for this receiver"),
+    };
+    unsafe {
+        status(
+            api!(lib,symbol,(Handle,u8)->i32)(dev, enable.into()),
+            "Bias tee",
+        )
+    }
+}
 impl Drop for Radio {
     fn drop(&mut self) {
         // Stop joins the worker before Box<Tx> and the dynamic library drop.
@@ -108,6 +211,9 @@ impl Drop for Radio {
                 (self.stop)(self.dev);
             }
             if !self.dev.is_null() {
+                if self.bias {
+                    let _ = power(&self._lib, self.dev, &self.driver, false);
+                }
                 (self.close)(self.dev);
             }
             if let Some(exit) = self.exit {
@@ -129,18 +235,7 @@ pub(super) fn open(c: &SourceConfig, fd: Option<Descriptor>) -> Result<Box<dyn S
         })?
     };
     #[cfg(not(target_os = "android"))]
-    let lib = match name {
-        "hydrasdr" => load(&["libhydrasdr.so.1", "libhydrasdr.1.dylib", "hydrasdr.dll"])?,
-
-        "hackrf" => load(&["libhackrf.so.0", "libhackrf.0.dylib", "hackrf.dll"])?,
-        "airspy" => load(&["libairspy.so.0", "libairspy.0.dylib", "airspy.dll"])?,
-        _ => load(&[
-            "libairspyhf.so.1",
-            "libairspyhf.so.0",
-            "libairspyhf.0.dylib",
-            "airspyhf.dll",
-        ])?,
-    };
+    let lib = library(name)?;
     let (tx, rx) = sync_channel(8);
     let hf = name == "airspyhf";
     let hackrf = name == "hackrf";
@@ -173,6 +268,8 @@ pub(super) fn open(c: &SourceConfig, fd: Option<Descriptor>) -> Result<Box<dyn S
             Some(exit)
         };
         let mut r = Radio {
+            driver: name.into(),
+            bias: false,
             dev: null_mut(),
             freq,
             close,
@@ -189,7 +286,27 @@ pub(super) fn open(c: &SourceConfig, fd: Option<Descriptor>) -> Result<Box<dyn S
         };
         let mut dev = null_mut();
         #[cfg(not(target_os = "android"))]
-        status(open(&mut dev), "Open receiver")?;
+        {
+            let id = &c.hardware.serial;
+            if id.is_empty() {
+                status(open(&mut dev), "Open receiver")?;
+            } else if hackrf {
+                let serial = std::ffi::CString::new(id.as_str())?;
+                status(
+                    api!(r._lib,"hackrf_open_by_serial",(Str,*mut Handle)->i32)(
+                        serial.as_ptr(),
+                        &mut dev,
+                    ),
+                    "Open HackRF by serial",
+                )?;
+            } else {
+                let sn = u64::from_str_radix(id.trim_start_matches("0x"), 16)?;
+                status(
+                    api!(r._lib,format!("{name}_open_sn"),(*mut Handle,u64)->i32)(&mut dev, sn),
+                    "Open by serial",
+                )?;
+            }
+        }
         #[cfg(target_os = "android")]
         {
             use std::os::fd::AsRawFd;
@@ -210,6 +327,13 @@ pub(super) fn open(c: &SourceConfig, fd: Option<Descriptor>) -> Result<Box<dyn S
         let h = &c.hardware;
         r.dev = dev;
         r.tune(c.center)?;
+        if !hf && !hackrf {
+            status(
+                api!(r._lib,format!("{name}_set_sample_type"),(Handle,i32)->i32)(dev, 0),
+                "Float IQ",
+            )?;
+        }
+        r.configure_hardware(c)?;
         let ctx = std::ptr::from_ref(&*r.tx);
         let lib = &r._lib;
         if hackrf {
@@ -217,20 +341,6 @@ pub(super) fn open(c: &SourceConfig, fd: Option<Descriptor>) -> Result<Box<dyn S
                 api!(lib,"hackrf_set_sample_rate",(Handle,f64)->i32)(dev, c.rate as f64),
                 "Sample rate",
             )?;
-            status(
-                api!(lib,"hackrf_set_lna_gain",(Handle,u32)->i32)(dev, h.lna.unwrap_or(16).into()),
-                "LNA",
-            )?;
-            status(
-                api!(lib,"hackrf_set_vga_gain",(Handle,u32)->i32)(dev, h.vga.unwrap_or(20).into()),
-                "VGA",
-            )?;
-            if h.amp {
-                status(
-                    api!(lib,"hackrf_set_amp_enable",(Handle,u8)->i32)(dev, 1),
-                    "Amplifier",
-                )?;
-            }
             if let Some(bw) = h.rf_filter {
                 status(
                     api!(lib,"hackrf_set_baseband_filter_bandwidth",(Handle,u32)->i32)(dev, bw),
@@ -244,55 +354,6 @@ pub(super) fn open(c: &SourceConfig, fd: Option<Descriptor>) -> Result<Box<dyn S
                 "Start HackRF",
             )?;
         } else {
-            if !hf {
-                if name == "hydrasdr"
-                    && let Some(port) = h.antenna
-                {
-                    ensure!(port < 3, "Select RF port 0, 1 or 2");
-                    status(
-                        api!(lib,"hydrasdr_set_rf_port",(Handle,i32)->i32)(dev, port.into()),
-                        "RF port",
-                    )?;
-                }
-                status(
-                    api!(lib,format!("{name}_set_sample_type"),(Handle,i32)->i32)(dev, 0),
-                    "Float IQ",
-                )?;
-                status(
-                    api!(lib,format!("{name}_set_linearity_gain"),(Handle,u8)->i32)(
-                        dev,
-                        c.gain.unwrap_or(10.) as u8,
-                    ),
-                    "Gain",
-                )?;
-                for (stage, value) in [("lna", h.lna), ("mixer", h.mixer), ("vga", h.vga)] {
-                    if let Some(value) = value {
-                        status(
-                            api!(lib,format!("{name}_set_{stage}_gain"),(Handle,u8)->i32)(
-                                dev, value,
-                            ),
-                            stage,
-                        )?;
-                    }
-                }
-            } else {
-                if h.amp {
-                    status(
-                        api!(lib,"airspyhf_set_hf_lna",(Handle,u8)->i32)(dev, 1),
-                        "HF LNA",
-                    )?;
-                }
-                if let Some(g) = h.lna {
-                    status(
-                        api!(lib,"airspyhf_set_hf_agc",(Handle,u8)->i32)(dev, 0),
-                        "HF AGC",
-                    )?;
-                    status(
-                        api!(lib,"airspyhf_set_hf_att",(Handle,u8)->i32)(dev, g),
-                        "HF attenuation",
-                    )?;
-                }
-            }
             status(
                 api!(lib,format!("{name}_set_samplerate"),(Handle,u32)->i32)(dev, c.rate),
                 "Sample rate",
@@ -321,4 +382,22 @@ fn callback_copies_only_valid_iq() {
     };
     assert_eq!(unsafe { hack(&block) }, 0);
     assert_eq!(rx.recv().unwrap(), [C::new(-1., 0.5)]);
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) fn library(name: &str) -> Result<Library> {
+    #[cfg(not(target_os = "android"))]
+    let lib = match name {
+        "hydrasdr" => load(&["libhydrasdr.so.1", "libhydrasdr.1.dylib", "hydrasdr.dll"])?,
+
+        "hackrf" => load(&["libhackrf.so.0", "libhackrf.0.dylib", "hackrf.dll"])?,
+        "airspy" => load(&["libairspy.so.0", "libairspy.0.dylib", "airspy.dll"])?,
+        _ => load(&[
+            "libairspyhf.so.1",
+            "libairspyhf.so.0",
+            "libairspyhf.0.dylib",
+            "airspyhf.dll",
+        ])?,
+    };
+    Ok(lib)
 }

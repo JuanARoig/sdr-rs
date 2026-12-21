@@ -1,6 +1,6 @@
 [package]
 name = "sdr-rs"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Independent Rust port of the SDR++ software-defined radio receiver"
@@ -13,6 +13,10 @@ crate-type = ["rlib", "cdylib"]
 name = "attenuate"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "channel_gain"
+crate-type = ["cdylib"]
+
 [features]
 default = ["gui", "audio", "rtl"]
 rtl = ["dep:rtlsdr-nusb", "dep:jni"]
@@ -21,6 +25,7 @@ audio = ["dep:cpal", "dep:ringbuf"]
 soapy = ["dep:soapysdr"]
 
 [dependencies]
+quick-xml = "0.41"
 libloading = "0.8.9"
 m17core = "0.1.0"
 codec2 = "0.3.1"

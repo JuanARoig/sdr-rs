@@ -285,6 +285,7 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
     let result = (|| -> Result<()> {
         let mut cfg = cfg.clone();
         let mut menu = remote::Server {
+            rsp_model: src.as_ref().and_then(|s| s.rsp_model()),
             choices: choices.to_vec(),
             ..Default::default()
         };
@@ -317,7 +318,7 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
                         match menu.apply(&mut cfg, change) {
                             Ok(true) => {
                                 if let Some(source) = src.as_mut() {
-                                    source.configure_rtl(&cfg)?;
+                                    source.configure_hardware(&cfg)?;
                                 }
                             }
                             Ok(false) => {
@@ -328,6 +329,7 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
                                     if !deferred {
                                         src = Some(cfg.open()?);
                                     }
+                                    menu.rsp_model = src.as_ref().and_then(|s| s.rsp_model());
                                     rate = src.as_ref().map_or(cfg.rate, |s| s.rate());
                                     validate_rate(rate)?;
                                     iq.resize((rate as usize / 100).min(32768), C::ZERO);

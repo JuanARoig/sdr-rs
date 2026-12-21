@@ -27,6 +27,15 @@ struct Descriptor {
 struct DevicePrefix {
     ppm: f64,
     rate: f64,
+    _reserved: [u8; 28],
+    a_notch: u8,
+    a_dab: u8,
+    _other: [u8; 7],
+    dx_bias: u8,
+    _pad: [u8; 2],
+    dx_antenna: i32,
+    dx_notch: u8,
+    dx_dab: u8,
 }
 #[repr(C)]
 struct Gain {
@@ -43,6 +52,23 @@ struct ChannelPrefix {
     lo_mode: i32,
     gain: Gain,
     frequency: f64,
+    _reserved: [u8; 32],
+    agc: i32,
+    _other: [u8; 20],
+    a_bias: u8,
+    _pad: [u8; 3],
+    two_bias: u8,
+    _pad2: [u8; 3],
+    two_port: i32,
+    two_antenna: i32,
+    two_notch: u8,
+    _pad3: [u8; 3],
+    duo_bias: u8,
+    _pad4: [u8; 3],
+    duo_port: i32,
+    duo_am: u8,
+    duo_notch: u8,
+    duo_dab: u8,
 }
 #[repr(C)]
 struct Parameters {
@@ -104,6 +130,8 @@ unsafe extern "C" fn event(id: i32, _: i32, _: Handle, ctx: *const ContextData) 
 struct Rsp {
     device: Box<Descriptor>,
     channel: *mut ChannelPrefix,
+    params: *mut DevicePrefix,
+    applied: SourceConfig,
     rate: u32,
     locked: bool,
     selected: bool,
@@ -125,6 +153,11 @@ impl Drop for Rsp {
         // The service must finish all callbacks before we free the context.
         unsafe {
             if self.running {
+                if self.applied.bias_tee {
+                    let mut off = self.applied.clone();
+                    off.bias_tee = false;
+                    let _ = self.configure_hardware(&off);
+                }
                 (self.uninit)(self.device.dev);
             }
             if self.selected {
@@ -170,6 +203,8 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         let mut rsp = Rsp {
             device: Box::new(std::mem::zeroed()),
             channel: null_mut(),
+            params: null_mut(),
+            applied: SourceConfig::default(),
             rate: cfg.rate,
             locked: false,
             selected: false,
@@ -247,6 +282,7 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         );
         (*(*params).device).rate = f64::from(cfg.rate);
         rsp.channel = (*params).a;
+        rsp.params = (*params).device;
         (*rsp.channel).if_khz = 0;
         (*rsp.channel).bandwidth = match cfg.rate {
             8000000.. => 8000,
@@ -265,12 +301,156 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
             "Start SDRplay",
         )?;
         rsp.running = true;
+        rsp.configure_hardware(cfg)?;
         Ok(Box::new(rsp))
     }
 }
 impl Source for Rsp {
     fn rate(&self) -> u32 {
         self.rate
+    }
+    fn rsp_model(&self) -> Option<u8> {
+        Some(self.device.model)
+    }
+    fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+        let h = &c.hardware;
+        let old = &self.applied.hardware;
+        let model = self.device.model;
+        ensure!(
+            !c.bias_tee || matches!(model, 2 | 3 | 4 | 6 | 7 | 255),
+            "No bias tee on this RSP"
+        );
+        ensure!(
+            !h.high_z || (matches!(model, 2 | 3) && !c.bias_tee),
+            "High-Z needs an RSP2 or RSPduo with bias off"
+        );
+        ensure!(
+            h.antenna.is_none_or(|a| match model {
+                2 => a < 2,
+                4 | 7 => a < 3,
+                _ => a == 0,
+            }),
+            "Antenna unavailable on this SDRplay model"
+        );
+        ensure!(
+            !h.dab_notch || matches!(model, 3 | 4 | 6 | 7 | 255),
+            "DAB notch unavailable"
+        );
+        ensure!(
+            !h.notch || matches!(model, 2 | 3 | 4 | 6 | 7 | 255),
+            "RF notch unavailable"
+        );
+        ensure!(
+            h.vga.is_none_or(|v| (20..=59).contains(&v)) && h.lna.unwrap_or(0) <= 27,
+            "Invalid SDRplay gain"
+        );
+        let (mut mask, mut ext) = (0u32, 0u32);
+        let bias = c.bias_tee != self.applied.bias_tee;
+        let antenna = h.antenna != old.antenna;
+        let port = h.high_z != old.high_z;
+        let rf = h.notch != old.notch;
+        let dab = h.dab_notch != old.dab_notch;
+        // SAFETY: the checked 3.15 service owns both parameter blocks until
+        // release. Only touch the documented fields of the selected model.
+        unsafe {
+            let d = self.params;
+            let t = self.channel;
+            if h.lna != old.lna || h.vga != old.vga {
+                if let Some(v) = h.vga {
+                    (*t).gain.reduction = v.into();
+                }
+                if let Some(l) = h.lna {
+                    (*t).gain.lna = l;
+                }
+                mask |= 0x8000;
+            }
+            if h.if_agc != old.if_agc || (h.vga != old.vga && !h.if_agc) {
+                (*t).agc = i32::from(h.if_agc);
+                mask |= 0x01000000;
+            }
+            match model {
+                6 | 255 => {
+                    if bias {
+                        (*t).a_bias = c.bias_tee.into();
+                        mask |= 0x10;
+                    }
+                    if rf {
+                        (*d).a_notch = h.notch.into();
+                        mask |= 0x20;
+                    }
+                    if dab {
+                        (*d).a_dab = h.dab_notch.into();
+                        mask |= 0x40;
+                    }
+                }
+                2 => {
+                    if bias {
+                        (*t).two_bias = c.bias_tee.into();
+                        mask |= 0x80;
+                    }
+                    if port {
+                        (*t).two_port = h.high_z.into();
+                        mask |= 0x100;
+                    }
+                    if antenna {
+                        (*t).two_antenna = 5 + i32::from(h.antenna.unwrap_or(0));
+                        mask |= 0x200;
+                    }
+                    if rf {
+                        (*t).two_notch = h.notch.into();
+                        mask |= 0x400;
+                    }
+                }
+                3 => {
+                    if bias {
+                        (*t).duo_bias = c.bias_tee.into();
+                        mask |= 0x08000000;
+                    }
+                    if port {
+                        (*t).duo_port = h.high_z.into();
+                        mask |= 0x10000000;
+                    }
+                    if rf {
+                        (*t).duo_notch = h.notch.into();
+                        mask |= 0x40000000;
+                    }
+                    if dab {
+                        (*t).duo_dab = h.dab_notch.into();
+                        mask |= 0x80000000;
+                    }
+                }
+                4 | 7 => {
+                    if bias {
+                        (*d).dx_bias = c.bias_tee.into();
+                        ext |= 2;
+                    }
+                    if antenna {
+                        (*d).dx_antenna = h.antenna.unwrap_or(0).into();
+                        ext |= 4;
+                    }
+                    if rf {
+                        (*d).dx_notch = h.notch.into();
+                        ext |= 8;
+                    }
+                    if dab {
+                        (*d).dx_dab = h.dab_notch.into();
+                        ext |= 16;
+                    }
+                }
+                _ => {}
+            }
+            if mask | ext != 0 {
+                if c.bias_tee {
+                    self.applied.bias_tee = true;
+                }
+                status(
+                    (self.update)(self.device.dev, 1, mask, ext),
+                    "SDRplay controls",
+                )?;
+            }
+        }
+        self.applied = c.clone();
+        Ok(())
     }
     fn tune(&mut self, hz: u64) -> Result<()> {
         ensure!(
@@ -320,6 +500,16 @@ fn api_layout_and_split_iq() {
     assert_eq!(std::mem::offset_of!(Descriptor, tuner), 68);
     assert_eq!(std::mem::offset_of!(Descriptor, dev), 88);
     assert_eq!(std::mem::offset_of!(ChannelPrefix, frequency), 40);
+    use std::mem::offset_of;
+    assert_eq!(offset_of!(ChannelPrefix, agc), 80);
+    assert_eq!(offset_of!(ChannelPrefix, a_bias), 104);
+    assert_eq!(offset_of!(ChannelPrefix, two_antenna), 116);
+    assert_eq!(offset_of!(ChannelPrefix, duo_dab), 134);
+    assert_eq!(offset_of!(DevicePrefix, a_notch), 44);
+    assert_eq!(offset_of!(DevicePrefix, dx_bias), 53);
+    assert_eq!(offset_of!(DevicePrefix, dx_antenna), 56);
+    assert_eq!(offset_of!(DevicePrefix, dx_dab), 61);
+
     let (tx, rx) = sync_channel(1);
     let ctx = ContextData {
         tx,

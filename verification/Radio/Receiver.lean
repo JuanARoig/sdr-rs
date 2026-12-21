@@ -192,9 +192,7 @@ theorem isolation (l h : Int) :
     route .silent l h = (0,0) ∧ route .stereo l h = (l,h) := by
   simp [route]
 
-theorem recordIndex {i n : Nat} (index : i < n) (count : n ≤ MAX_VFOS) :
-    1 ≤ i+1 ∧ i+1 ≤ 8 := by
-  unfold MAX_VFOS at count
-  omega
+theorem recordIndex {i n : Nat} (index : i < n) :
+    1 ≤ i+1 ∧ i+1 ≤ n ∧ i+1-1 = i := by omega
 
 end Radio.Receiver

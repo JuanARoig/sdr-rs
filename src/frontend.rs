@@ -91,9 +91,12 @@ impl Source for Front {
         Ok(())
     }
     fn configure_rtl(&mut self, c: &SourceConfig) -> Result<()> {
+        self.configure_hardware(c)
+    }
+    fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
         let mut c = c.clone();
         c.center = hardware_hz(c.center, self.converter)?;
-        self.inner.configure_rtl(&c)
+        self.inner.configure_hardware(&c)
     }
 }
 #[test]

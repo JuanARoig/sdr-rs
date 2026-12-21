@@ -79,19 +79,29 @@ impl Radio {
             }
             let s = &mut self.prefs.settings;
             let t = &mut s.tuning;
-            for i in 0..t.vfos.len() {
-                ui.selectable_value(
-                    &mut self.active,
-                    i,
-                    RichText::new(format!("VFO {}", i + 1)).color(Color32::from_rgb(
-                        self.prefs.colors[i][0],
-                        self.prefs.colors[i][1],
-                        self.prefs.colors[i][2],
-                    )),
-                );
+            if t.vfos.len() > 5 {
+                ComboBox::from_id_salt("receiver_selector")
+                    .selected_text(format!("VFO {}", self.active + 1))
+                    .show_ui(ui, |ui| {
+                        ui.set_width(112.);
+                        ui.spacing_mut().item_spacing.y = 3.;
+                        for i in 0..t.vfos.len() {
+                            ui.selectable_value(&mut self.active, i, format!("VFO {}", i + 1));
+                        }
+                    });
+            } else {
+                for i in 0..t.vfos.len() {
+                    let [r, g, b] = self.prefs.colors[i];
+                    ui.selectable_value(
+                        &mut self.active,
+                        i,
+                        RichText::new(format!("VFO {}", i + 1)).color(Color32::from_rgb(r, g, b)),
+                    );
+                }
             }
-            if t.vfos.len() < MAX_VFOS && ui.button("+").on_hover_text("Add a receiver").clicked() {
+            if ui.button("+").on_hover_text("Add a receiver").clicked() {
                 self.active = t.vfos.len();
+                self.prefs.colors.push(channel_color(self.active));
                 t.vfos.push(Vfo {
                     offset: (self.rate as i32 / 8).min(60000),
                     ..Default::default()
@@ -101,6 +111,11 @@ impl Radio {
                 && self.recording == Paths::default()
                 && s.extra.decoders.is_empty()
                 && s.extra.recorders.is_empty()
+                && !s
+                    .extra
+                    .streams
+                    .iter()
+                    .any(|r| live || r.vfo == self.active + 1)
                 && !self.scanning_range
                 && (!live
                     || (s.extra.iq_vfo.is_none() && s.extra.decoder == crate::decoder::Kind::Off))
@@ -110,7 +125,12 @@ impl Radio {
                     .clicked()
             {
                 t.vfos.remove(self.active);
-                self.prefs.colors[self.active..].rotate_left(1);
+                self.prefs.colors.remove(self.active);
+                for r in &mut s.extra.streams {
+                    if r.vfo > self.active + 1 {
+                        r.vfo -= 1;
+                    }
+                }
                 if let Some(i) = &mut s.extra.iq_vfo {
                     *i = i
                         .saturating_sub(usize::from(*i > self.active + 1))
@@ -137,8 +157,10 @@ impl Radio {
             ui.scope(|ui| {
                 ui.style_mut().override_text_style = Some(egui::TextStyle::Heading);
                 ui.visuals_mut().override_text_color = Some(c);
-                if ui
-                    .add(
+                let changed = if self.prefs.digit_tuning {
+                    digit_control(ui, &mut hz)
+                } else {
+                    ui.add(
                         DragValue::new(&mut hz)
                             .speed(match t.vfos[self.active].snap_hz {
                                 0 => self.prefs.step,
@@ -159,7 +181,8 @@ impl Radio {
                     )
                     .on_hover_text("Drag to tune or click to enter Hz")
                     .changed()
-                {
+                };
+                if changed {
                     if self.prefs.center_mode
                         && (!live || s.extra.rig_if != 0 || tunable(s.source.kind))
                     {
@@ -299,6 +322,55 @@ impl Radio {
                 });
             }
             let x = &mut s.extra;
+            ui.separator();
+            if ui.button("Add channel stream").clicked() {
+                x.streams.push(crate::stream::Route {
+                    vfo: self.active + 1,
+                    ..Default::default()
+                });
+            }
+            let mut remove = None;
+            for (i, r) in x.streams.iter_mut().enumerate() {
+                ui.push_id(("stream", i), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            DragValue::new(&mut r.vfo)
+                                .range(1..=s.tuning.vfos.len())
+                                .prefix("VFO "),
+                        );
+                        ui.selectable_value(&mut r.iq, false, "Audio");
+                        if ui.selectable_value(&mut r.iq, true, "I/Q").clicked() {
+                            r.output.mono = false;
+                        }
+                        if ui.button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    field(ui, "Host:port (empty disables)", &mut r.output.address);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut r.udp, true, "UDP");
+                        ui.selectable_value(&mut r.udp, false, "TCP");
+                        if !r.udp {
+                            ui.checkbox(&mut r.output.connect, "Connect as client");
+                        }
+                        if !r.iq {
+                            ui.checkbox(&mut r.output.mono, "Mono");
+                        }
+                        ui.add(
+                            DragValue::new(&mut r.rate)
+                                .range(8000..=if r.iq { 50000000 } else { 192000 })
+                                .suffix(" Hz"),
+                        );
+                        for kind in [Sample::I8, Sample::I16, Sample::I32, Sample::F32] {
+                            ui.selectable_value(&mut r.output.sample, kind, format!("{kind:?}"));
+                        }
+                    });
+                    ui.separator();
+                });
+            }
+            if let Some(i) = remove {
+                x.streams.remove(i);
+            }
             let mut single = x.iq_vfo.is_some();
             if ui.checkbox(&mut single, "Export one VFO").changed() {
                 x.iq_vfo = single.then_some(self.active + 1);
@@ -364,7 +436,7 @@ impl Radio {
                         (Input::Soapy, "SoapySDR"),
                         #[cfg(all(feature = "audio", not(target_os = "android")))]
                         (Input::Soundcard, "Soundcard · stereo I/Q"),
-                        (Input::Native,"Native SDR drivers"),
+                        (Input::Native, "Native SDR drivers"),
                         (Input::RtlTcp, "RTL-TCP"),
                         (Input::Sdrpp, "SDR++ server"),
                         (Input::Spyserver, "SpyServer"),
@@ -375,9 +447,17 @@ impl Radio {
                     }
                 });
             if src.kind != prev {
-                src.remote_setup=false;
+                src.bias_tee = false;
+                self.confirm_bias = false;
+                src.gain = None;
+                src.device = 0;
+                src.hardware = Default::default();
+                src.remote_setup = false;
                 src.address = match src.kind {
-                    Input::Native=>{src.rate=2500000;"airspy"},
+                    Input::Native => {
+                        src.rate = 2500000;
+                        "airspy"
+                    }
                     Input::RtlTcp => "127.0.0.1:1234",
                     Input::Sdrpp => "127.0.0.1:5259",
                     Input::Spyserver => "127.0.0.1:5555",
@@ -400,9 +480,20 @@ impl Radio {
                 }
                 Input::Wav | Input::Raw => {
                     ui.label("File path or drop file");
- let changed=ui.text_edit_singleline(&mut src.address).changed();
- let detect=ui.checkbox(&mut self.prefs.detect_center,"Read frequency from filename").changed();
- if (changed||detect) && self.prefs.detect_center && let Some(hz)=crate::source::recording_center(&src.address){s.tuning.center=hz;}
+                    let changed = ui.text_edit_singleline(&mut src.address).changed()
+                        | picker::browse(ui, &mut src.address, false);
+                    let detect = ui
+                        .checkbox(
+                            &mut self.prefs.detect_center,
+                            "Read frequency from filename",
+                        )
+                        .changed();
+                    if (changed || detect)
+                        && self.prefs.detect_center
+                        && let Some(hz) = crate::source::recording_center(&src.address)
+                    {
+                        s.tuning.center = hz;
+                    }
                     ui.checkbox(&mut src.repeat, "Loop playback");
                 }
                 Input::Rtl => {
@@ -446,23 +537,53 @@ impl Radio {
                             });
                     }
                 }
-                Input::Native=>{
-                    ComboBox::from_label("Driver").selected_text(&src.address).show_ui(ui,|ui|{
-                        for &(key,label,rate) in crate::native::DRIVERS{
-                            if cfg!(target_os="android") && crate::native::family(key).is_none() && !matches!(key,"hermes"|"spectran"|"rfspace"){continue}
-                            if ui.selectable_label(src.address==key,label).clicked(){src.hardware=Default::default();src.device=0;src.address=key.into();src.rate=rate;src.remote_setup=crate::native::hosted(key);}
-                        }
-                    });
-                    if crate::native::hosted(&src.address){ui.small("Uses an installed SDR++ source module. Choose the device and rate after Start.");}
-                    else{
-                        #[cfg(all(target_os="android",feature="rtl"))]
-                        if let Some(family)=crate::native::family(&src.address){
-                            match self.usb.devices(family){
-                                Ok(devices)=>{if devices.is_empty(){ui.small("Connect the receiver by USB.");} for (index,name) in devices.iter().enumerate(){ui.selectable_value(&mut src.device,index,name);}}
-                                Err(e)=>{ui.label(e.to_string());}
+                Input::Native => {
+                    ComboBox::from_label("Driver")
+                        .selected_text(&src.address)
+                        .show_ui(ui, |ui| {
+                            for &(key, label, rate) in crate::native::DRIVERS {
+                                if cfg!(target_os = "android")
+                                    && crate::native::family(key).is_none()
+                                    && !matches!(
+                                        key,
+                                        "hermes" | "spectran" | "rfspace" | "pluto-ip"
+                                    )
+                                {
+                                    continue;
+                                }
+                                if ui.selectable_label(src.address == key, label).clicked() {
+                                    src.hardware = Default::default();
+                                    src.device = 0;
+                                    src.bias_tee = false;
+                                    self.confirm_bias = false;
+                                    src.gain = None;
+                                    src.address = key.into();
+                                    src.rate = rate;
+                                    src.remote_setup = crate::native::hosted(key);
+                                }
+                            }
+                        });
+                    if crate::native::hosted(&src.address) {
+                        ui.small("Choose the module’s device and rate after Start.");
+                    } else {
+                        #[cfg(all(target_os = "android", feature = "rtl"))]
+                        if let Some(family) = crate::native::family(&src.address) {
+                            match self.usb.devices(family) {
+                                Ok(devices) => {
+                                    if devices.is_empty() {
+                                        ui.small("Connect the receiver by USB.");
+                                    }
+                                    for (index, name) in devices.iter().enumerate() {
+                                        ui.selectable_value(&mut src.device, index, name);
+                                    }
+                                }
+                                Err(e) => {
+                                    ui.label(e.to_string());
+                                }
                             }
                         }
-                        hardware_controls(ui,src);
+                        self.discover.show(ui, src);
+                        hardware_controls(ui, src);
                     }
                 }
                 Input::Soapy => field(ui, "Device arguments", &mut src.address),
@@ -479,7 +600,13 @@ impl Radio {
             }
             if matches!(src.kind, Input::Tcp | Input::Udp | Input::Raw) {
                 ui.horizontal(|ui| {
-                    for fmt in [Format::Cu8, Format::Cs8, Format::Cs16, Format::Cs32, Format::Cf32] {
+                    for fmt in [
+                        Format::Cu8,
+                        Format::Cs8,
+                        Format::Cs16,
+                        Format::Cs32,
+                        Format::Cf32,
+                    ] {
                         ui.selectable_value(&mut src.format, fmt, format!("{fmt:?}"));
                     }
                 });
@@ -495,17 +622,35 @@ impl Radio {
                 ui.checkbox(&mut src.remote_setup, "Configure server before streaming");
             }
             if src.kind == Input::Spyserver {
-                let h=&mut src.hardware;
- ui.horizontal_wrapped(|ui|{ui.selectable_value(&mut h.spy_format,None,"Auto");for fmt in [Format::Cu8,Format::Cs16,Format::Cf32]{ui.selectable_value(&mut h.spy_format,Some(fmt),format!("{fmt:?}"));}});
- let mut manual=h.spy_decimation.is_some();
- if ui.checkbox(&mut manual,"Set SpyServer decimation").changed(){h.spy_decimation=manual.then_some(0);}
- if let Some(d)=&mut h.spy_decimation{ui.add(DragValue::new(d).range(0..=31).prefix("2 ^ "));}else{ui.small("Nearest supported sample rate is used.");}
+                let h = &mut src.hardware;
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut h.spy_format, None, "Auto");
+                    for fmt in [Format::Cu8, Format::Cs16, Format::Cf32] {
+                        ui.selectable_value(&mut h.spy_format, Some(fmt), format!("{fmt:?}"));
+                    }
+                });
+                let mut manual = h.spy_decimation.is_some();
+                if ui
+                    .checkbox(&mut manual, "Set SpyServer decimation")
+                    .changed()
+                {
+                    h.spy_decimation = manual.then_some(0);
+                }
+                if let Some(d) = &mut h.spy_decimation {
+                    ui.add(DragValue::new(d).range(0..=31).prefix("2 ^ "));
+                } else {
+                    ui.small("Nearest supported sample rate is used.");
+                }
             }
-            ui.horizontal_wrapped(|ui|{
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Decimate");
-                for n in [1,2,4,8,16,32,64]{ui.selectable_value(&mut s.extra.decimate,n,format!("{n}×"));}
+                for n in [1, 2, 4, 8, 16, 32, 64] {
+                    ui.selectable_value(&mut s.extra.decimate, n, format!("{n}×"));
+                }
             });
-            if !matches!(src.kind, Input::Wav | Input::Sdrpp) && !(src.kind==Input::Native && crate::native::hosted(&src.address)) {
+            if !matches!(src.kind, Input::Wav | Input::Sdrpp)
+                && !(src.kind == Input::Native && crate::native::hosted(&src.address))
+            {
                 ui.horizontal(|ui| {
                     ui.label("Rate");
                     rate_control(ui, &mut src.rate);
@@ -528,8 +673,32 @@ impl Radio {
             ui.separator();
         }
         let before = src.clone();
+        let native = src.kind == Input::Native;
+        let ready = self.samples > 0 && !self.stopping;
+        if native {
+            ui.add_enabled_ui(!live || ready, |ui| {
+                for k in crate::native::panel::controls(src, self.rsp_model) {
+                    let mut n = k.value;
+                    if k.toggle {
+                        let mut yes = n != 0;
+                        if ui.checkbox(&mut yes, k.name).changed() {
+                            k.set(src, yes as i32);
+                        }
+                    } else if ui
+                        .add(
+                            Slider::new(&mut n, k.min..=k.max)
+                                .step_by(k.step.into())
+                                .text(k.name),
+                        )
+                        .changed()
+                    {
+                        k.set(src, n);
+                    }
+                }
+            });
+        }
         let rtl = matches!(src.kind, Input::Rtl | Input::RtlTcp);
-        ui.add_enabled_ui(!live || (rtl && self.samples > 0 && !self.stopping), |ui| {
+        ui.add_enabled_ui(!live || ((rtl||native) && ready), |ui| {
             if matches!(
                 src.kind,
                 Input::Rtl | Input::RtlTcp | Input::Soapy | Input::Spyserver
@@ -578,6 +747,15 @@ impl Radio {
                     });
                 if src.kind == Input::Rtl {
                     ui.small("I/Q below 28.8 MHz requires compatible wiring. Leave Off for Blog V4.");
+                }
+            }
+            let can_power = native && match src.address.as_str() {
+                "hackrf" | "airspy" | "hydrasdr" => true,
+                "sdrplay" => src.bias_tee || (!src.hardware.high_z &&
+                    self.rsp_model.is_none_or(|m|matches!(m,2|3|4|6|7|255))),
+                _ => false,
+            };
+            if src.kind == Input::Rtl || can_power {
                     if src.bias_tee {
                         if ui.button("Disable bias tee").clicked() { src.bias_tee = false; }
                     } else if self.confirm_bias {
@@ -592,14 +770,13 @@ impl Radio {
                     } else if ui.add_enabled(live,Button::new("Bias tee…")).clicked() {
                         self.confirm_bias = true;
                     }
-                }
             }
         });
-        if rtl
+        if (rtl || native)
             && *src != before
             && let Some(session) = &self.session
         {
-            let _ = session.commands.send(Control::Rtl(src.clone()));
+            let _ = session.commands.send(Control::Hardware(src.clone()));
         }
         #[cfg(feature = "audio")]
         if ui.checkbox(&mut s.audio, "Play audio").changed()
@@ -898,6 +1075,7 @@ impl Radio {
             }
         });
         field(ui, "Output directory", &mut self.prefs.record_dir);
+        picker::browse(ui, &mut self.prefs.record_dir, true);
         field(ui, "WAV file name", &mut self.prefs.record_template);
         ui.small("{kind}  {date}  {time}  {ms}  {hz}  {vfo}  {mode}");
         ui.checkbox(&mut self.prefs.record_utc, "UTC time");
@@ -1032,8 +1210,48 @@ impl Radio {
                 ui.selectable_value(&mut p.theme, i as u8, l);
             }
         });
+        for (i, t) in self.themes.iter().enumerate() {
+            ui.selectable_value(&mut p.theme, 4 + i as u8, &t.name);
+        }
+        ui.checkbox(&mut p.digit_tuning, "Tune individual digits");
+        ui.collapsing("Custom themes, bands and palettes", |ui| {
+            field(ui, "Resources folder", &mut p.resource_dir);
+            picker::browse(ui, &mut p.resource_dir, true);
+            if ui.button("Load resources").clicked() {
+                let result = if p.resource_dir.is_empty() {
+                    Ok(assets::Resources::default())
+                } else {
+                    assets::read_dir(std::path::Path::new(&p.resource_dir))
+                };
+                match result {
+                    Ok(mut bundle) => {
+                        (self.plans, self.palettes) = assets::load();
+                        p.theme = 0;
+                        p.plan = if bundle.plans.is_empty() {
+                            7
+                        } else {
+                            self.plans.len()
+                        };
+                        p.palette = if bundle.palettes.is_empty() {
+                            10
+                        } else {
+                            self.palettes.len()
+                        };
+                        self.themes = bundle.themes;
+                        if !self.themes.is_empty() {
+                            p.theme = 4;
+                        }
+                        self.plans.append(&mut bundle.plans);
+                        self.palettes.append(&mut bundle.palettes);
+                        self.scope.scale = None;
+                        style(ui.ctx(), p.theme, &self.themes);
+                    }
+                    Err(e) => self.note = format!("{e:#}"),
+                }
+            }
+        });
         if before != p.theme {
-            style(ui.ctx(), p.theme);
+            style(ui.ctx(), p.theme, &self.themes);
         }
         ui.horizontal(|ui| {
             ui.label("Selected VFO");
@@ -1181,6 +1399,7 @@ impl Radio {
         match x.decoder {
             Kind::Atv => {
                 ui.checkbox(&mut x.ntsc, "NTSC timing (default PAL)");
+                ui.checkbox(&mut x.atv_interlace, "Weave fields at 768 pixels per line");
                 ui.add(Slider::new(&mut x.atv_level, 0.01..=0.8).text("Sync threshold"));
                 ui.add(Slider::new(&mut x.atv_horizontal, 0.0..=0.2).text("Line start"));
                 ui.add(Slider::new(&mut x.atv_vertical, 0..=64).text("Skip lines"));
@@ -1195,6 +1414,7 @@ impl Radio {
                     }
                 });
                 ui.checkbox(&mut x.oqpsk, "OQPSK");
+                ui.checkbox(&mut x.meteor_broken, "Broken modulation recovery");
                 ui.checkbox(&mut x.meteor_conjugate, "Invert Q");
                 ui.horizontal(|ui| {
                     for n in 0..4 {
@@ -1297,7 +1517,7 @@ impl Radio {
             ui.small("Shares mode and channel count with Discord. Clear to disable.");
             ui.separator();
             ui.strong("SDR++ plugins");
-            ui.small("Enter module=instance for a trusted installed plugin. The module opens in a separate SDR++ window.");
+            ui.small("Enter module=instance for a trusted plugin. It opens in a separate window.");
             x.sdrpp_plugins.retain_mut(|p| {
                 ui.horizontal(|ui| {
                     let keep = !ui.small_button("Remove").clicked();
@@ -1312,6 +1532,7 @@ impl Radio {
             ui.strong("DSP plugins");
             ui.small("Only load trusted native code. Instances last until the app closes.");
             field(ui, "Absolute library path", &mut self.plugin_path);
+            picker::browse(ui, &mut self.plugin_path, false);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Install copy").clicked() {
                     match crate::plugins::install(
@@ -1357,6 +1578,7 @@ impl Radio {
         }
         ui.separator();
         field(ui, "SDR++ settings folder", &mut self.profile_path);
+        picker::browse(ui, &mut self.profile_path, true);
         ui.small("Replaces current controls and lists. Skips plugin paths, network addresses and bias power.");
         if ui.button("Import profile").clicked() {
             match profile::load(std::path::Path::new(&self.profile_path)) {
@@ -1375,7 +1597,7 @@ impl Radio {
                         p.settings.tuning.vfos.len(),
                         p.settings.source.kind
                     );
-                    style(ui.ctx(), p.theme);
+                    style(ui.ctx(), p.theme, &self.themes);
                     self.prefs = p;
                 }
                 Err(e) => self.note = format!("{e:#}"),
@@ -1384,11 +1606,58 @@ impl Radio {
     }
 }
 
+fn digit_control(ui: &mut Ui, hz: &mut u64) -> bool {
+    let old = *hz;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 1.;
+        for n in (0..12).rev() {
+            if n % 3 == 2 && n < 11 {
+                ui.add_space(4.);
+            }
+            let unit = 10u64.pow(n);
+            let digit = (old / unit) % 10;
+            let hit = ui
+                .add_sized(
+                    [14., 28.],
+                    Button::new(RichText::new(digit.to_string()).monospace()).frame(false),
+                )
+                .on_hover_text("Click above or below the middle, or scroll to tune");
+            if hit.hovered() || hit.clicked() {
+                let wheel = ui.input(|i| i.raw_scroll_delta.y);
+                let up = if hit.clicked() {
+                    hit.interact_pointer_pos()
+                        .is_some_and(|p| p.y < hit.rect.center().y)
+                } else if wheel != 0. {
+                    wheel > 0.
+                } else {
+                    continue;
+                };
+                *hz = if up {
+                    old.saturating_add(unit).min(100_000_000_000)
+                } else {
+                    old.saturating_sub(unit)
+                };
+            }
+        }
+        ui.label("Hz");
+    });
+    *hz != old
+}
+
 fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
     let h = &mut src.hardware;
     let key = src.address.as_str();
-    if matches!(key, "rfspace" | "hermes" | "spectran") {
+    if matches!(key, "rfspace" | "hermes" | "spectran" | "pluto-ip") {
+        if key == "pluto-ip" {
+            ui.small("IIOD default 192.168.2.1:30431");
+        }
         field(ui, "Receiver host:port", &mut h.endpoint);
+    }
+    if matches!(key, "kcsdr")
+        || (!cfg!(target_os = "android")
+            && matches!(key, "airspy" | "airspyhf" | "hydrasdr" | "hackrf"))
+    {
+        field(ui, "Serial (empty for first)", &mut h.serial);
     }
     if matches!(key, "dlcr" | "rfnm") {
         field(ui, "Serial", &mut h.serial);
@@ -1401,66 +1670,16 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
     if matches!(key, "perseus" | "rtlsdr" | "fobossdr") {
         ui.add(DragValue::new(&mut src.device).prefix("Device "));
     }
-    fn stage(ui: &mut Ui, name: &str, val: &mut Option<u8>, max: u8, step: u8) {
-        ui.horizontal(|ui| {
-            let mut enabled = val.is_some();
-            if ui.checkbox(&mut enabled, name).changed() {
-                *val = enabled.then_some(0);
-            }
-            if let Some(v) = val {
-                ui.add(Slider::new(v, 0..=max).step_by(step.into()));
-            }
-        });
+    if matches!(key, "sdrplay" | "harogic") {
+        ui.add(DragValue::new(&mut src.device).prefix("Device "));
     }
-    match key {
-        "hackrf" => {
-            stage(ui, "LNA", &mut h.lna, 40, 8);
-            stage(ui, "VGA", &mut h.vga, 62, 2);
-            let mut manual = h.rf_filter.is_some();
-            if ui.checkbox(&mut manual, "Baseband filter").changed() {
-                h.rf_filter = manual.then_some(1750000);
-            }
-            if let Some(b) = &mut h.rf_filter {
-                ui.add(DragValue::new(b).suffix(" Hz"));
-            }
+    if matches!(key, "hackrf" | "pluto-ip") {
+        let mut manual = h.rf_filter.is_some();
+        if ui.checkbox(&mut manual, "Baseband filter").changed() {
+            h.rf_filter = manual.then_some(1750000);
         }
-        "airspy" | "hydrasdr" | "dlcr" => {
-            if key == "hydrasdr" {
-                stage(ui, "RX port", &mut h.antenna, 2, 1);
-            }
-            stage(ui, "LNA", &mut h.lna, 15, 1);
-            stage(ui, "Mixer", &mut h.mixer, 15, 1);
-            stage(ui, "VGA", &mut h.vga, 15, 1);
-        }
-        "airspyhf" => stage(ui, "HF attenuation (6 dB steps)", &mut h.lna, 8, 1),
-        "fobossdr" => {
-            stage(ui, "LNA", &mut h.lna, 2, 1);
-            stage(ui, "VGA", &mut h.vga, 15, 1);
-        }
-        "rfspace" => stage(ui, "Antenna", &mut h.antenna, 1, 1),
-        "perseus" => {
-            ui.checkbox(&mut h.dither, "ADC dither");
-            ui.checkbox(&mut h.preselector, "Preselector");
-            stage(ui, "Attenuation (dB)", &mut h.lna, 30, 10);
-        }
-        "rfnm" => {
-            ui.checkbox(&mut h.notch, "FM notch");
-        }
-        _ => {}
-    }
-    if matches!(key, "hackrf" | "perseus" | "airspyhf") {
-        ui.checkbox(&mut h.amp, "Amplifier");
-    }
-    if matches!(
-        key,
-        "rtlsdr" | "rfnm" | "rfspace" | "hermes" | "airspy" | "hydrasdr"
-    ) {
-        let mut manual = src.gain.is_some();
-        if ui.checkbox(&mut manual, "Manual gain").changed() {
-            src.gain = manual.then_some(0.);
-        }
-        if let Some(g) = &mut src.gain {
-            ui.add(DragValue::new(g));
+        if let Some(bw) = &mut h.rf_filter {
+            ui.add(DragValue::new(bw).suffix(" Hz"));
         }
     }
 }

@@ -4,7 +4,7 @@ namespace Radio.Interface
 open Radio.Tables
 
 theorem sharedConstants :
-    AUDIO_RATE = 48000 ∧ MAX_VFOS = 8 ∧ W = 1536 ∧ H = 384 := by decide +kernel
+    AUDIO_RATE = 48000 ∧ MIN_VFOS = 1 ∧ W = 1536 ∧ H = 384 := by decide +kernel
 
 theorem bandwidthAccepted (m : Mode) :
     100 ≤ bandwidth m ∧ bandwidth m ≤ 350000 := by cases m <;> decide +kernel

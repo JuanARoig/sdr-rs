@@ -9,12 +9,15 @@ use std::{
     ptr::NonNull,
 };
 
+pub use crate::native::host::run_core;
+type Audio = unsafe extern "C" fn(*mut c_void, *mut f32, usize, usize, u64, u32) -> i32;
 type Create = unsafe extern "C" fn(u32) -> *mut c_void;
 type Process = unsafe extern "C" fn(*mut c_void, *mut f32, usize, u64) -> i32;
 type Destroy = unsafe extern "C" fn(*mut c_void);
 struct Instance {
     state: NonNull<c_void>,
-    process: Process,
+    process: Option<Process>,
+    audio: Option<Audio>,
     destroy: Destroy,
     _library: Library,
 }
@@ -61,12 +64,18 @@ impl Chain {
             unsafe {
                 let lib = Library::new(path)?;
                 let create = *lib.get::<Create>(b"sdr_rs_create_v1\0")?;
-                let process = *lib.get::<Process>(b"sdr_rs_process_v1\0")?;
+                let process = lib.get::<Process>(b"sdr_rs_process_v1\0").ok().map(|f| *f);
+                let audio = lib.get::<Audio>(b"sdr_rs_audio_v2\0").ok().map(|f| *f);
+                ensure!(
+                    process.is_some() || audio.is_some(),
+                    "Missing DSP or audio entry point"
+                );
                 let destroy = *lib.get::<Destroy>(b"sdr_rs_destroy_v1\0")?;
                 let state = NonNull::new(create(rate)).context("Plugin rejected input rate")?;
                 list.push(Instance {
                     state,
                     process,
+                    audio,
                     destroy,
                     _library: lib,
                 });
@@ -74,11 +83,44 @@ impl Chain {
         }
         Ok(Self(list))
     }
+    pub(crate) fn audio(
+        &mut self,
+        frames: &mut [crate::dsp::Frame],
+        channel: usize,
+        hz: u64,
+    ) -> Result<()> {
+        for (idx, inst) in self.0.iter_mut().enumerate() {
+            let Some(process) = inst.audio else { continue };
+            // SAFETY: a Frame is two consecutive f32 values. Calls are synchronous and exclusive.
+            let rc = unsafe {
+                process(
+                    inst.state.as_ptr(),
+                    frames.as_mut_ptr().cast(),
+                    frames.len(),
+                    channel,
+                    hz,
+                    crate::dsp::AUDIO_RATE,
+                )
+            };
+            ensure!(rc == 0, "Audio plugin {} returned {rc}", idx + 1);
+            ensure!(
+                frames
+                    .iter()
+                    .flatten()
+                    .all(|v| v.is_finite() && v.abs() <= 1e6),
+                "Invalid audio plugin output"
+            );
+        }
+        Ok(())
+    }
     pub fn process(&mut self, samples: &mut [C], hz: u64) -> Result<()> {
         for (idx, inst) in self.0.iter_mut().enumerate() {
+            let Some(process) = inst.process else {
+                continue;
+            };
             // SAFETY: Complex32 is repr(C) with two adjacent f32 values.
             let rc = unsafe {
-                (inst.process)(
+                process(
                     inst.state.as_ptr(),
                     samples.as_mut_ptr().cast(),
                     samples.len(),

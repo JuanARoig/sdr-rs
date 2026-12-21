@@ -105,6 +105,93 @@ impl Source for Radio {
         while self.rx.try_recv().is_ok() {}
         Ok(())
     }
+    fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+        let l = &self.lib;
+        let d = self.dev;
+        let h = &c.hardware;
+        // SAFETY: each symbol is specific to the selected SDK and device.
+        unsafe {
+            match self.config.address.as_str() {
+                "perseus" => {
+                    status(
+                        api!(l,"perseus_set_adc",(Handle,i32,i32)->i32)(
+                            d,
+                            h.dither.into(),
+                            h.amp.into(),
+                        ),
+                        "ADC",
+                    )?;
+                    status(
+                        api!(l,"perseus_set_attenuator_in_db",(Handle,i32)->i32)(
+                            d,
+                            h.lna.unwrap_or(0).into(),
+                        ),
+                        "Attenuation",
+                    )?;
+                }
+                "dlcr" => {
+                    for (name, value) in [("lna", h.lna), ("mixer", h.mixer), ("vga", h.vga)] {
+                        if let Some(v) = value {
+                            status(
+                                api!(l,format!("dlcr_set_{name}_gain"),(Handle,i32,i32)->i32)(
+                                    d,
+                                    255,
+                                    v.into(),
+                                ),
+                                name,
+                            )?;
+                        }
+                    }
+                }
+                "fobossdr" => {
+                    for (name, value) in [("lna", h.lna), ("vga", h.vga)] {
+                        if let Some(v) = value {
+                            status(
+                                api!(l,format!("fobos_rx_set_{name}_gain"),(Handle,u32)->i32)(
+                                    d,
+                                    v.into(),
+                                ),
+                                name,
+                            )?;
+                        }
+                    }
+                }
+                "rtlsdr" => {
+                    status(
+                        api!(l,"rtlsdr_set_tuner_gain_mode",(Handle,i32)->i32)(
+                            d,
+                            c.gain.is_some().into(),
+                        ),
+                        "Gain mode",
+                    )?;
+                    if let Some(g) = c.gain {
+                        status(
+                            api!(l,"rtlsdr_set_tuner_gain",(Handle,i32)->i32)(
+                                d,
+                                (g * 10.).round() as i32,
+                            ),
+                            "Gain",
+                        )?;
+                    }
+                }
+                "rfnm" => status(
+                    api!(l,"sdr_rfnm_controls",(Handle,i32,i32)->i32)(
+                        d,
+                        c.gain.unwrap_or(0.) as i32,
+                        h.notch.into(),
+                    ),
+                    "RFNM controls",
+                )?,
+                _ => bail!("Unsupported gain"),
+            }
+        }
+        let pre = self.config.hardware.preselector;
+        self.config.hardware = h.clone();
+        if self.config.address == "perseus" && pre != h.preselector {
+            self.tune(c.center)?;
+        }
+        Ok(())
+    }
     fn read(&mut self, dst: &mut [C]) -> Result<usize> {
         let l = &self.lib;
         let d = self.dev;
@@ -291,39 +378,12 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
                     api!(l,"perseus_set_sampling_rate",(Handle,i32)->i32)(d, c.rate.try_into()?),
                     "Rate",
                 )?;
-                status(
-                    api!(l,"perseus_set_adc",(Handle,i32,i32)->i32)(
-                        d,
-                        h.dither.into(),
-                        h.amp.into(),
-                    ),
-                    "ADC",
-                )?;
-                status(
-                    api!(l,"perseus_set_attenuator_in_db",(Handle,i32)->i32)(
-                        d,
-                        h.lna.unwrap_or(0).into(),
-                    ),
-                    "Attenuation",
-                )?;
             }
             "dlcr" => {
                 status(
                     api!(l,"dlcr_enable_channel",(Handle,i32)->i32)(d, 255),
                     "Enable channels",
                 )?;
-                for (name, value) in [("lna", h.lna), ("mixer", h.mixer), ("vga", h.vga)] {
-                    if let Some(v) = value {
-                        status(
-                            api!(l,format!("dlcr_set_{name}_gain"),(Handle,i32,i32)->i32)(
-                                d,
-                                255,
-                                v.into(),
-                            ),
-                            name,
-                        )?;
-                    }
-                }
             }
             "fobossdr" => {
                 let mut rate = 0.;
@@ -337,39 +397,12 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
                 )?;
                 crate::source::validate_rate(rate.round() as u32)?;
                 r.config.rate = rate.round() as u32;
-                for (name, value) in [("lna", h.lna), ("vga", h.vga)] {
-                    if let Some(v) = value {
-                        status(
-                            api!(l,format!("fobos_rx_set_{name}_gain"),(Handle,u32)->i32)(
-                                d,
-                                v.into(),
-                            ),
-                            name,
-                        )?;
-                    }
-                }
             }
             "rtlsdr" => {
                 status(
                     api!(l,"rtlsdr_set_sample_rate",(Handle,u32)->i32)(d, c.rate),
                     "Rate",
                 )?;
-                status(
-                    api!(l,"rtlsdr_set_tuner_gain_mode",(Handle,i32)->i32)(
-                        d,
-                        c.gain.is_some().into(),
-                    ),
-                    "Gain mode",
-                )?;
-                if let Some(g) = c.gain {
-                    status(
-                        api!(l,"rtlsdr_set_tuner_gain",(Handle,i32)->i32)(
-                            d,
-                            (g * 10.).round() as i32,
-                        ),
-                        "Gain",
-                    )?;
-                }
                 if c.ppm != 0 {
                     status(
                         api!(l,"rtlsdr_set_freq_correction",(Handle,i32)->i32)(d, c.ppm),
@@ -379,6 +412,7 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
             }
             _ => return Ok(Box::new(r)),
         }
+        r.configure_hardware(c)?;
         r.tune(c.center)?;
         let l = &r.lib;
         let ctx = std::ptr::from_ref(&*r.output);

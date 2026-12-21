@@ -15,7 +15,7 @@ use std::{
 };
 
 pub const MAX_FFT: usize = 524288;
-pub const MAX_VFOS: usize = 8;
+pub const MIN_VFOS: usize = 1;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Tuning {
@@ -82,10 +82,14 @@ impl Settings {
             "Choose a power-of-two FFT from 256 to 524288 and 1 to 60 FPS"
         );
         ensure!(
-            (1..=MAX_VFOS).contains(&self.tuning.vfos.len()),
-            "Expected 1 to {MAX_VFOS} VFOs"
+            self.tuning.vfos.len() >= MIN_VFOS,
+            "Expected at least one VFO"
         );
         let x = &self.extra;
+        for route in &x.streams {
+            route.validate(self.tuning.vfos.len())?;
+        }
+
         ensure!(
             x.recorders.len() <= 16 && x.decoders.len() <= 16,
             "Up to 16 extra instances of each type"
@@ -172,6 +176,7 @@ pub enum Control {
     Begin,
     Tune(Tuning),
     Record(Paths, RecordOptions),
+    Hardware(SourceConfig),
     Rtl(SourceConfig),
     Scan(Option<(usize, ScanRange)>),
     Skip,
@@ -181,6 +186,7 @@ pub enum Control {
 }
 pub enum Event {
     Decoded(crate::decoder::Update),
+    RspModel(u8),
     Started(u32),
     Menu(Vec<crate::remote::Widget>),
     ScanStopped,
@@ -306,10 +312,13 @@ fn run(
                     break;
                 }
                 Control::Stop => return Ok(Report::default()),
-                Control::Tune(t) if (1..=MAX_VFOS).contains(&t.vfos.len()) => tuning = t,
+                Control::Tune(t) if t.vfos.len() >= MIN_VFOS => tuning = t,
                 _ => {}
             }
         }
+    }
+    if let Some(model) = src.rsp_model() {
+        events.send(Event::RspModel(model))?;
     }
     let mut src = crate::frontend::Front::new(src, x.decimate, x.converter)?;
     let rate = src.rate();
@@ -363,6 +372,13 @@ fn run(
     let mut tcp_audio = crate::stream::Sink::open(&settings.tcp_audio)?;
     let mut tcp_iq = crate::stream::Sink::open(&settings.tcp_iq)?;
     let mut net_rate = crate::dsp::AudioRate::new(x.network_rate)?;
+    let mut channel_outputs = x
+        .streams
+        .iter()
+        .filter(|r| !r.output.address.trim().is_empty())
+        .map(|r| crate::stream::ChannelOutput::open(r, rate, &tuning.vfos))
+        .collect::<Result<Vec<_>>>()?;
+
     let mut rig = Rig::bind(&settings.rigctl)?;
     if let Some(r) = &mut rig {
         r.permissions(x);
@@ -414,7 +430,7 @@ fn run(
                 Control::Action(action) => src.action(action)?,
                 Control::Stop => break 'rx,
                 Control::Tune(t) => {
-                    ensure!((1..=MAX_VFOS).contains(&t.vfos.len()), "Invalid VFO count");
+                    ensure!(t.vfos.len() >= MIN_VFOS, "Invalid VFO count");
                     if let Some(scan) = &scanner
                         && (t.center != tuning.center
                             || t.vfos.len() != tuning.vfos.len()
@@ -435,7 +451,7 @@ fn run(
                         r.detach_recorder();
                     }
                 }
-                Control::Rtl(cfg) => rtl = Some(cfg),
+                Control::Hardware(cfg) | Control::Rtl(cfg) => rtl = Some(cfg),
                 Control::Scan(plan) => {
                     scanner = match plan {
                         Some((index, range)) => {
@@ -522,8 +538,8 @@ fn run(
             } else {
                 tuning.center
             };
-            src.configure_rtl(&cfg)
-                .context("Applying live RTL controls")?;
+            src.configure_hardware(&cfg)
+                .context("Applying live receiver controls")?;
         }
         if changed {
             ensure!(
@@ -533,6 +549,9 @@ fn run(
                         .all(|r| r.selected().is_none_or(|i| i < tuning.vfos.len())),
                 "Decoder channel removed"
             );
+            for ch in &mut channel_outputs {
+                ch.tune(rate, &tuning.vfos)?;
+            }
             if let Some(p) = &mut presence {
                 p.update(&tuning);
             }
@@ -678,6 +697,21 @@ fn run(
             for r in &mut recorders {
                 if r.selected() == Some(i) {
                     r.write(iq, &scratch)?;
+                }
+            }
+            filters.audio(
+                &mut scratch,
+                i + 1,
+                tuning
+                    .center
+                    .saturating_add_signed(tuning.vfos[i].offset as i64),
+            )?;
+            for ch in channel_outputs.iter_mut().filter(|ch| ch.index == i) {
+                if ch.send(iq, &scratch, x.udp_packet)? {
+                    events.send(Event::Warning(format!(
+                        "VFO {} TCP output queue full",
+                        i + 1
+                    )))?;
                 }
             }
             if record_vfo == Some(i) {

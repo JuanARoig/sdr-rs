@@ -24,6 +24,13 @@ Receiver* sdr_rfnm_open(const char* serial, unsigned ch, uint32_t rate, int gain
         return rx.release();
     } catch (...) { return nullptr; }
 }
+int sdr_rfnm_controls(Receiver* rx, int gain, int notch) noexcept {
+    try {
+        if (rx->radio.set_rx_channel_gain(rx->channel, gain)) return -1;
+        return rx->radio.set_rx_channel_fm_notch(rx->channel,
+            notch ? RFNM_FM_NOTCH_ON : RFNM_FM_NOTCH_OFF);
+    } catch (...) { return -1; }
+}
 int sdr_rfnm_tune(Receiver* rx, int64_t hz) noexcept {
     try { return rx->radio.set_rx_channel_freq(rx->channel, hz, true); }
     catch (...) { return -1; }

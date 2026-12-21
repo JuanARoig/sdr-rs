@@ -122,6 +122,7 @@ profiles = [
     "dsp",
     "io",
     "plugin",
+    "audio_plugin",
     "unit",
     "desktop_driver",
     "usb_driver",
@@ -163,7 +164,7 @@ checks += [
     ("usbFdBeforeTune", "android", r"^fn callback::open\(",
      r" as AsRawFd>::as_raw_fd\(", r" as source::Source>::tune\("),
 
-    ("metisLength", "desktop", r"^fn metis\(",
+    ("metisLength", "desktop", r"^fn network::metis\(",
      r" = Eq\(.*const 1032_usize", r"::as_chunks::<512>"),
     ("rfspaceLength", "desktop", r"^fn rfspace\(",
      r" = Ge\(.*const 8_usize", r"::as_chunks::<4>"),
@@ -357,7 +358,7 @@ checks += [
         "android",
         r"^fn android_main\(",
         r"AndroidApp::external_data_path\(",
-        r" = launch\(",
+        r" = gui::launch\(",
     ),
     (
         "saveBeforeStart",
@@ -444,6 +445,45 @@ checks += [
         r" = Spectrum::new\(",
         r" as source::Source>::read\(",
     ),
+]
+for profile in ("desktop", "android"):
+    checks += [
+        (profile + "RouteBounds", profile, r"^fn stream::.*::open\(_1: &stream::Route,",
+         r"Route::validate\(", r"SubWithOverflow\(|(?:UdpSink|stream::Sink)::open\("),
+        (profile + "AudioBeforeRoute", profile, r"^fn (?:engine::)?run\(",
+         r"Chain::audio\(", r"ChannelOutput::send\("),
+        (profile + "PlutoContext", profile, r"^fn (?:native::)?pluto::open\(",
+         r"RangeInclusive::<usize>::contains", r"::read_exact\("),
+        (profile + "PlutoDevices", profile, r"^fn (?:native::)?pluto::open\(",
+         r"::read_exact\(", r" = (?:pluto::)?devices\("),
+        (profile + "PlutoSize", profile, r"^fn (?:native::)?pluto::.*::refill\(",
+         r" = Le\(", r"::is_multiple_of\("),
+        (profile + "PlutoFrame", profile, r"^fn (?:native::)?pluto::.*::refill\(",
+         r"::is_multiple_of\(.*const 4_usize", r"::read_exact\("),
+        (profile + "BookmarkName", profile, r"^fn gui::profile::load\(",
+         r'Path::join.*"frequency_manager_config\.json"', r"Path::try_exists\("),
+        (profile + "BookmarkFallback", profile, r"^fn gui::profile::load\(",
+         r"Path::try_exists\(", r'= const "frequency_manager\.json"'),
+    ]
+checks += [
+    ("nativePairCount", "desktop", r"^fn additional::.*::read\(",
+     r"RangeInclusive::<i32>::contains", r"::as_chunks::<2>"),
+    ("panelBounds", "desktop", r"^fn native::panel::.*::set\(",
+     r"RangeInclusive::<i32>::contains", r" = Rem\("),
+    ("panelStep", "desktop", r"^fn native::panel::.*::set\(",
+     r" = Rem\(", r" = move _\d+\(copy _2, copy _3\)"),
+    ("serverPanel", "desktop", r"^fn remote::.*::apply\(_1: &mut Server,",
+     r" = controls\(", r"Knob::set\("),
+    ("resourceLimit", "desktop", r"^fn gui::assets::read_dir\(",
+     r"::take\(.*const 2097153_u64", r"::read_to_string\("),
+    ("portableHost", "desktop", r"^fn run_core\(",
+     r" = runtime\(", r"Library::open::"),
+    ("channelPlugin", "desktop", r"^fn plugins::.*::audio\(_1: &mut plugins::Chain,",
+     r"::as_mut_ptr\(", r" = copy _\d+\(.*const dsp::AUDIO_RATE"),
+    ("audioBeforeUdp", "desktop", r"^fn stream::.*::send\(_1: &mut ChannelOutput,",
+     r"AudioRate::convert\(", r"UdpSink::send::<Copied"),
+    ("iqBeforeUdp", "desktop", r"^fn stream::.*::send\(_1: &mut ChannelOutput,",
+     r"Tap::process\(", r"UdpSink::send::<std::iter::Map"),
 ]
 out = header()
 audit = []
@@ -549,7 +589,9 @@ for var, path in [
     ("W", "gui/scope.rs"),
     ("H", "gui/scope.rs"),
     ("AUDIO_RATE", "dsp.rs"),
-    ("MAX_VFOS", "engine.rs"),
+    ("MIN_VFOS", "engine.rs"),
+    ("ATV_WIDTH", "decoder.rs"),
+    ("PLUTO_SAMPLES", "native/pluto.rs"),
     ("MAX_FFT", "engine.rs"),
     ("RDS_TIMEOUT", "rds.rs"),
     ("GROUP_GUARD", "rds.rs"),
@@ -589,9 +631,15 @@ wire = re.findall(r"Mode::(\w+)", modes[2])
 assert len(wire) == int(modes[1])
 out += "def bookmarkModes : List Mode := [" + ", ".join("." + m for m in wire) + "]\n"
 native = (repo / "src/native.rs").read_text()
-drivers = re.findall(r'\("([a-z0-9-]+)", "[^"]+", (\d+)\)', native)
-assert drivers and len(set(d[0] for d in drivers)) == len(drivers)
+driver_table = native.split("pub const DRIVERS:", 1)[1].split("];", 1)[0]
+drivers = re.findall(r'\("([a-z0-9-]+)", "[^"]+", ([\d_]+)\)', driver_table)
+assert drivers and len(set(d[0] for d in drivers)) == len(drivers) == driver_table.count('("')
 out += f"def vendorRates : List Nat := {[int(d[1]) for d in drivers]}\n"
+out += f"def driverNames : List String := {json.dumps([d[0] for d in drivers])}\n"
+panel = (repo / "src/native/panel.rs").read_text()
+fields = re.findall(r'field!\(\w+, "[^"]+", (\d+), (\d+), (\d+), (\d+)\)', panel)
+assert fields and len(fields) == panel.count("field!(")
+out += f"def byteKnobs : List (Nat × Nat × Nat × Nat) := {[tuple(map(int, x)) for x in fields]}\n"
 decoder = (repo / "src/decoder.rs").read_text()
 for key in ["pager", "meteor"]:
     [body] = re.findall(r"matches!\(opt\." + key + r"_baud, ([0-9 |]+)\)", decoder)

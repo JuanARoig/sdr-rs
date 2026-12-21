@@ -51,15 +51,78 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
         &sibling("rtl_sdr_config.json")?,
         &sibling("recorder_config.json")?,
     )?;
-    let lists = sibling("frequency_manager.json")?;
+    let lists = if dir.join("frequency_manager_config.json").try_exists()? {
+        sibling("frequency_manager_config.json")?
+    } else {
+        sibling("frequency_manager.json")?
+    };
     if lists["lists"].as_object().is_some_and(|v| !v.is_empty()) || lists["bookmarks"].is_object() {
         p.library.import(&lists, "SDR++")?;
     }
     import_source(&config, &mut p.settings, sibling)?;
-    if p.settings.extra.decoder == crate::decoder::Kind::Meteor {
-        let meteor = sibling("meteor_demodulator_config.json")?;
-        let name = instance(&config, "meteor_demodulator", "Meteor Demodulator");
-        p.settings.extra.oqpsk = flag(&meteor[name]["oqpsk"], false);
+    let meteor = sibling("meteor_demodulator_config.json")?;
+    let net = sibling("network_sink_config.json")?;
+    let iq = sibling("iq_exporter_config.json")?;
+    let mut channel = 0;
+    let mut decoder = 0;
+    if let Some(modules) = config["moduleInstances"].as_object() {
+        for (name, m) in modules {
+            if !flag(&m["enabled"], true) {
+                continue;
+            }
+            let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
+            let x = &mut p.settings.extra;
+            match id {
+                "radio" => {
+                    channel += 1;
+                    let r = &net[name];
+                    if r.is_object() {
+                        let mut route = crate::stream::Route {
+                            vfo: channel,
+                            rate: num(&r["sampleRate"], 48000.).clamp(8000., 192000.) as u32,
+                            udp: r["protocol"] != 0,
+                            ..Default::default()
+                        };
+                        route.output.mono = !flag(&r["stereo"], false);
+                        x.streams.push(route);
+                    }
+                }
+                "iq_exporter" if iq[name]["mode"] == "VFO" => {
+                    let r = &iq[name];
+                    let mut route = crate::stream::Route {
+                        iq: true,
+                        rate: num(&r["samplerate"], 48000.).clamp(8000., 50000000.) as u32,
+                        udp: r["protocol"] == "UDP",
+                        ..Default::default()
+                    };
+                    route.output.connect = r["protocol"] == "TCP (Client)";
+                    use crate::stream::Sample;
+                    route.output.sample = match r["sampleType"].as_str() {
+                        Some("Int8") => Sample::I8,
+                        Some("Int16") => Sample::I16,
+                        Some("Int32") => Sample::I32,
+                        _ => Sample::F32,
+                    };
+                    x.streams.push(route);
+                }
+                "meteor_demodulator" | "atv_decoder" | "pager_decoder" | "pocsag_decoder"
+                | "m17_decoder" => {
+                    if id == "meteor_demodulator" {
+                        let oq = flag(&meteor[name]["oqpsk"], false);
+                        let broken = flag(&meteor[name]["brokenModulation"], false);
+                        if decoder == 0 {
+                            x.oqpsk = oq;
+                            x.meteor_broken = broken;
+                        } else if let Some(d) = x.decoders.get_mut(decoder - 1) {
+                            d.oqpsk = oq;
+                            d.meteor_broken = broken;
+                        }
+                    }
+                    decoder += 1;
+                }
+                _ => {}
+            }
+        }
     }
     p.settings.validate()?;
     Ok(p)
@@ -124,9 +187,111 @@ fn import_source(
                 _ => Default::default(),
             };
         }
+        name if native_key(name).is_some() => {
+            let key = native_key(name).unwrap();
+            let file = match key {
+                "rfspace" => "rfspace_source",
+                "plutosdr" => "plutosdr_source",
+                _ => key,
+            };
+            let root = sibling(&format!("{file}_config.json"))?;
+            let dev = root["device"]
+                .as_str()
+                .and_then(|s| root["devices"].get(s))
+                .or_else(|| root["devices"].as_object()?.values().next())
+                .unwrap_or(&root);
+            src.kind = Input::Native;
+            src.address = if cfg!(target_os = "android") && key == "plutosdr" {
+                "pluto-ip"
+            } else {
+                key
+            }
+            .into();
+            let base = crate::native::DRIVERS
+                .iter()
+                .find(|d| d.0 == key)
+                .context("Unknown driver")?
+                .2;
+            let rate = num(&dev["sampleRate"], num(&dev["samplerate"], base as f64)) as u32;
+            src.rate = if crate::source::validate_rate(rate).is_ok() {
+                rate
+            } else {
+                base
+            };
+            let val = |k: &str, max: u8| {
+                dev[k]
+                    .as_u64()
+                    .filter(|v| *v <= max as u64)
+                    .map(|v| v as u8)
+            };
+            let h = &mut src.hardware;
+            match key {
+                "hackrf" => {
+                    h.lna = val("lnaGain", 40).filter(|g| g % 8 == 0);
+                    h.vga = val("vgaGain", 62).filter(|g| g % 2 == 0);
+                    h.amp = flag(&dev["amp"], false);
+                }
+                "airspy" | "hydrasdr" => {
+                    src.gain = val("linearGain", 21).map(f32::from);
+                    h.antenna = val("port", 2);
+                    if dev["gainMode"] == 0 || src.gain.is_none() {
+                        h.lna = val("lnaGain", 15);
+                        h.mixer = val("mixerGain", 15);
+                        h.vga = val("vgaGain", 15);
+                    }
+                }
+                "airspyhf" => {
+                    h.amp = flag(&dev["lna"], false);
+                    h.lna = val("attenuation", 8);
+                }
+                "sdrplay" => {
+                    h.lna = val("lnaGain", 27);
+                    h.vga = val("ifGain", 59).filter(|v| *v >= 20);
+                    h.if_agc = flag(&dev["agc"], false);
+                    h.notch = flag(&dev["fmmwNotch"], flag(&dev["fmmwnotch"], false));
+                    h.dab_notch = flag(&dev["dabNotch"], false);
+                    h.antenna = val("antenna", 2);
+                }
+                "fobossdr" => {
+                    h.lna = val("lnaGain", 2);
+                    h.vga = val("vgaGain", 15);
+                }
+                "rfspace" => {
+                    h.antenna = val("rfPort", 1);
+                    src.gain = dev["gain"].as_f64().map(|x| x.clamp(-30., 0.) as f32);
+                }
+                "bladerf" => {
+                    src.gain = dev["overallGain"]
+                        .as_f64()
+                        .map(|x| x.clamp(-15., 60.) as f32)
+                }
+                _ => {}
+            }
+        }
         _ => {}
     }
     Ok(())
+}
+fn native_key(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Airspy" => "airspy",
+        "Airspy HF+" => "airspyhf",
+        "HydraSDR" => "hydrasdr",
+        "HackRF" => "hackrf",
+        "SDRplay" => "sdrplay",
+        "FobosSDR" => "fobossdr",
+        "RFspace" => "rfspace",
+        "Hermes" => "hermes",
+        "LimeSDR" => "limesdr",
+        "BladeRF" | "bladeRF" => "bladerf",
+        "PlutoSDR" => "plutosdr",
+        "USRP" => "usrp",
+        "RFNM" => "rfnm",
+        "Perseus" => "perseus",
+        "Harogic" => "harogic",
+        "KCSDR" => "kcsdr",
+        _ => return None,
+    })
 }
 fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Preferences> {
     ensure!(
@@ -247,7 +412,7 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 "recorder" => recorders.push(name.as_str()),
                 "meteor_demodulator" => decoders.push(crate::decoder::Kind::Meteor),
                 "atv_decoder" => decoders.push(crate::decoder::Kind::Atv),
-                "pocsag_decoder" => decoders.push(crate::decoder::Kind::Pocsag),
+                "pager_decoder" | "pocsag_decoder" => decoders.push(crate::decoder::Kind::Pocsag),
                 "m17_decoder" => decoders.push(crate::decoder::Kind::M17),
                 _ => {}
             }
@@ -269,10 +434,7 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     if names.is_empty() {
         names.push("Radio");
     }
-    ensure!(
-        names.len() <= MAX_VFOS,
-        "Profile exceeds eight enabled radios"
-    );
+    sync_colors(&mut p.colors, names.len());
     if let Some(menu) = c["menuElements"].as_array() {
         for entry in menu {
             let name = entry["name"].as_str().unwrap_or("");
@@ -435,4 +597,51 @@ fn import_modes_modules_and_colors() {
     assert_eq!((v.snap_hz, v.bandwidth, v.squelch), (9000, 8000, -65.));
     v.set_mode(Mode::WFM);
     assert_eq!(v.snap_hz, 100000);
+}
+
+#[test]
+fn real_profile_names_and_more_than_eight_channels() -> Result<()> {
+    use serde_json::json;
+    let folder = std::env::temp_dir().join(format!(
+        "sdr-rs-profile-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    fs::create_dir(&folder)?;
+    let mut c = json!({"source":"HackRF","frequency":99900000,"moduleInstances":{"Weather":{"module":"meteor_demodulator"}}});
+    for i in 0..12 {
+        c["moduleInstances"][format!("Radio{i:02}")] = json!({"module":"radio"});
+    }
+    let write = |name: &str, v: Value| fs::write(folder.join(name), v.to_string());
+    write("config.json", c)?;
+    write(
+        "hackrf_config.json",
+        json!({"device":"demo","devices":{"demo":{"sampleRate":8000000,"biasT":true,"lnaGain":24,"vgaGain":32}}}),
+    )?;
+    write(
+        "network_sink_config.json",
+        json!({"Radio11":{"hostname":"localhost","listening":true,"sampleRate":24000}}),
+    )?;
+    write(
+        "meteor_demodulator_config.json",
+        json!({"Weather":{"brokenModulation":true}}),
+    )?;
+    let list = |n: u64| json!({"selectedList":"FM","lists":{"FM":{"bookmarks":{"Radio":{"frequency":n,"mode":1,"bandwidth":180000}}}}});
+    write("frequency_manager_config.json", list(99900000))?;
+    write("frequency_manager.json", list(95000000))?;
+    let p = load(&folder)?;
+    assert_eq!(p.library.current().items[0].hz, 99900000);
+    assert_eq!(p.settings.tuning.vfos.len(), 12);
+    assert_eq!(p.colors.len(), 12);
+    assert_eq!(p.settings.extra.streams[0].vfo, 12);
+    assert!(p.settings.extra.streams[0].output.address.is_empty());
+    assert!(p.settings.extra.meteor_broken);
+    assert_eq!(p.settings.source.hardware.lna, Some(24));
+    assert!(!p.settings.source.bias_tee);
+    fs::write(folder.join("frequency_manager_config.json"), b"{")?;
+    assert!(load(&folder).is_err());
+    fs::remove_file(folder.join("frequency_manager_config.json"))?;
+    assert_eq!(load(&folder)?.library.current().items[0].hz, 95000000);
+    fs::remove_dir_all(folder)?;
+    Ok(())
 }

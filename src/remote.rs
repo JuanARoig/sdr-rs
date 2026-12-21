@@ -127,6 +127,7 @@ pub fn parse(mut data: &[u8]) -> Result<Vec<Widget>> {
 pub const SOURCE_LABEL: &str = "Receiver source";
 #[derive(Default)]
 pub struct Server {
+    pub rsp_model: Option<u8>,
     pub choices: Vec<SourceConfig>,
     pub selected: usize,
     pub running: bool,
@@ -197,6 +198,42 @@ impl Server {
                 ],
             )?;
         }
+        if c.kind == Input::Native {
+            step(0x8e, &[Text(c.address.clone())])?;
+            for k in crate::native::panel::controls(c, self.rsp_model) {
+                if k.toggle {
+                    step(0x8b, &[Text(k.name.into()), Bool(k.value != 0)])?;
+                } else if k.step > 1 {
+                    // SmGui's SliderInt takes a format ID, not a step. Send discrete
+                    // gains as choices so clients can only select supported values.
+                    let labels = (k.min..=k.max)
+                        .step_by(k.step as usize)
+                        .map(|v| format!("{v}\0"))
+                        .collect::<String>();
+                    step(
+                        0x80,
+                        &[
+                            Text(k.name.into()),
+                            Int((k.value - k.min) / k.step),
+                            Text(labels),
+                            Int(-1),
+                        ],
+                    )?;
+                } else {
+                    step(
+                        0x88,
+                        &[
+                            Text(k.name.into()),
+                            Int(k.value),
+                            Int(k.min),
+                            Int(k.max),
+                            Int(1),
+                            Int(0),
+                        ],
+                    )?;
+                }
+            }
+        }
         if matches!(c.kind, Input::Rtl | Input::RtlTcp) {
             step(0x8b, &[Text(AGC.into()), Bool(c.gain.is_none())])?;
             if let Some(db) = c.gain {
@@ -259,6 +296,26 @@ impl Server {
                     .context("Invalid sample rate selection")?;
                 return Ok(false);
             }
+            (label, v) if c.kind == Input::Native => {
+                let k = crate::native::panel::controls(c, self.rsp_model)
+                    .into_iter()
+                    .find(|k| k.name == label)
+                    .context("Unknown receiver control")?;
+                let n = match (k.toggle, v) {
+                    (true, Bool(v)) => i32::from(v),
+                    (false, Int(i)) if k.step > 1 => {
+                        ensure!(
+                            (0..=(k.max - k.min) / k.step).contains(&i),
+                            "Invalid receiver control selection"
+                        );
+                        k.min + i * k.step
+                    }
+                    (false, Int(n)) => n,
+                    _ => bail!("Invalid receiver control type"),
+                };
+                ensure!(k.set(c, n), "Invalid receiver control value");
+                return Ok(true);
+            }
             _ if !matches!(c.kind, Input::Rtl | Input::RtlTcp) => bail!("No RTL controls"),
             (AGC, Bool(auto)) => c.gain = (!auto).then_some(21.),
             (GAIN, Int(index)) if c.gain.is_some() => {
@@ -308,4 +365,42 @@ mod tests {
         assert!(parse(&[0, 0x8e, 0, 4, 5, 0, 1]).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn native_controls_validate_wire_values_while_running() -> Result<()> {
+    let mut c = SourceConfig {
+        kind: Input::Native,
+        address: "hackrf".into(),
+        ..Default::default()
+    };
+    let mut s = Server {
+        running: true,
+        ..Default::default()
+    };
+    for (id, value) in [
+        ("LNA", Int(9)),
+        ("VGA", Int(64)),
+        ("Amplifier", Int(1)),
+        ("Bias tee", Bool(true)),
+        ("LNA", Int(i32::MIN)),
+        (SOURCE_LABEL, Int(0)),
+    ] {
+        assert!(s.apply(&mut c, Action(id.into(), value)).is_err());
+    }
+    let widgets = parse(&s.menu(&c, c.rate)?)?;
+    assert!(widgets.iter().any(|w| w.code == 0x80
+        && w.args
+            == [
+                Text("LNA".into()),
+                Int(2),
+                Text("0\x008\x0016\x0024\x0032\x0040\x00".into()),
+                Int(-1)
+            ]));
+    assert_eq!(c.hardware.lna, None);
+    assert!(s.apply(&mut c, Action("LNA".into(), Int(4)))?);
+    assert_eq!(c.hardware.lna, Some(32));
+    assert!(s.apply(&mut c, Action("Amplifier".into(), Bool(true)))?);
+    assert!(c.hardware.amp);
+    Ok(())
 }

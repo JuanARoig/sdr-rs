@@ -12,7 +12,7 @@ pub struct Scope {
     peak: Vec<f32>,
     pixels: Vec<Color32>,
     history: Vec<f32>,
-    scale: Option<(usize, f32, f32)>,
+    pub(super) scale: Option<(usize, f32, f32)>,
     edge: bool,
     drag_center: Option<u64>,
     texture: Option<TextureHandle>,

@@ -80,13 +80,13 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     #[cfg(not(unix))]
     fs::create_dir(&dir)?;
     let mut host = Host { dir, child: None };
-    let config = serde_json::json!({"modulesDirectory":host.dir,"modules":[file],
+    let mut config = serde_json::json!({"modulesDirectory":host.dir,"modules":[file],
         "moduleInstances":{(format!("{name} Source")):{"module":module,"enabled":true}},
         "source":name,"frequency":cfg.center});
+    let mut child = launch(&bin, &mut config)?;
     fs::write(host.dir.join("config.json"), serde_json::to_vec(&config)?)?;
     host.child = Some(
-        Command::new(&bin)
-            .current_dir(bin.parent().context("No SDR++ directory")?)
+        child
             .args([
                 "-s",
                 "-a",
@@ -117,7 +117,93 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     bail!("SDR++ {name} host did not start")
 }
 
+/// Portable compatibility runtime. Run the upstream ABI in a dedicated
+/// process so its event loop and C++ global state never enter the DSP thread.
+fn runtime() -> Result<Option<PathBuf>> {
+    let Some(path) = std::env::var_os("SDR_RS_CPP_RUNTIME").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    ensure!(
+        path.is_absolute() && path.is_dir(),
+        "Select an absolute C++ runtime directory"
+    );
+    Ok(Some(path))
+}
+fn launch(bin: &std::path::Path, config: &mut serde_json::Value) -> Result<Command> {
+    let mut child = Command::new(bin);
+    child.current_dir(bin.parent().context("Missing host directory")?);
+    if let Some(dir) = runtime()? {
+        let lib = dir.join("Frameworks");
+        let res = dir.join("Resources");
+        ensure!(
+            res.is_dir() && lib.is_dir(),
+            "Missing runtime Resources or Frameworks"
+        );
+        config["resourcesDirectory"] = serde_json::json!(res);
+        child.arg("--sdr-rs-core-host");
+        let var = if cfg!(target_os = "macos") {
+            "DYLD_LIBRARY_PATH"
+        } else if cfg!(windows) {
+            "PATH"
+        } else {
+            "LD_LIBRARY_PATH"
+        };
+        let old = std::env::var_os(var).unwrap_or_default();
+        child.env(
+            var,
+            std::env::join_paths(
+                std::iter::once(lib).chain(std::env::split_paths(&old).filter(|v| v.is_absolute())),
+            )?,
+        );
+    }
+    Ok(child)
+}
+#[doc(hidden)]
+pub fn run_core() -> Result<()> {
+    use std::ffi::{CString, c_char};
+    let root = runtime()?.context("Select SDR_RS_CPP_RUNTIME")?;
+    let path = root.join("Frameworks").join(
+        std::env::consts::DLL_PREFIX.to_owned() + "sdrpp_core." + std::env::consts::DLL_EXTENSION,
+    );
+    let mut args = std::env::args()
+        .skip(1)
+        .map(|s| CString::new(s).map(CString::into_bytes_with_nul))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    ensure!(!args.is_empty(), "Missing host arguments");
+    args[0] =
+        CString::new(std::env::current_exe()?.to_string_lossy().as_bytes())?.into_bytes_with_nul();
+    let argc = i32::try_from(args.len())?;
+    let mut pointers: Vec<*mut c_char> = args.iter_mut().map(|s| s.as_mut_ptr().cast()).collect();
+    pointers.push(null_mut());
+    // SAFETY: explicit trusted ABI runtime. Keep library and writable argv
+    // storage alive until the child has finished all C++ destructors.
+    unsafe {
+        #[cfg(unix)]
+        let lib: Library = libloading::os::unix::Library::open(
+            Some(&path),
+            libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_GLOBAL,
+        )?
+        .into();
+        #[cfg(not(unix))]
+        let lib = Library::new(&path)?;
+        type Main = unsafe extern "C" fn(i32, *mut *mut c_char) -> i32;
+        let entry = *lib
+            .get::<Main>(b"_Z10sdrpp_mainiPPc")
+            .or_else(|_| lib.get::<Main>(b"?sdrpp_main@@YAHHPEAPEAD@Z"))
+            .or_else(|_| lib.get::<Main>(b"sdrpp_main"))?;
+        let code = entry(argc, pointers.as_mut_ptr());
+        std::mem::forget(lib);
+        ensure!(code == 0, "C++ host returned {code}");
+    }
+    Ok(())
+}
 fn paths() -> Result<(PathBuf, PathBuf)> {
+    if let Some(dir) = runtime()? {
+        let modules = dir.join("Plugins");
+        ensure!(modules.is_dir(), "Missing runtime Plugins");
+        return Ok((std::env::current_exe()?, modules));
+    }
+
     let (bin, plugins) = if cfg!(target_os = "macos") {
         (
             "/Applications/SDR++.app/Contents/MacOS/sdrpp",
@@ -199,16 +285,16 @@ impl Companion {
         #[cfg(not(unix))]
         fs::create_dir(&dir)?;
         let mut host = Host { child: None, dir };
-        let main = serde_json::json!({"modulesDirectory":host.dir,"modules":modules,"moduleInstances":instances,"source":"Network","frequency":hz});
+        let mut main = serde_json::json!({"modulesDirectory":host.dir,"modules":modules,"moduleInstances":instances,"source":"Network","frequency":hz});
         let network = serde_json::json!({"Network Source":{"host":"127.0.0.1","protocol":"TCP (Client)","port":port,"samplerate":rate,"sampleType":"Float32"}});
+        let mut child = launch(&bin, &mut main)?;
         fs::write(host.dir.join("config.json"), serde_json::to_vec(&main)?)?;
         fs::write(
             host.dir.join("network_source_config.json"),
             serde_json::to_vec(&network)?,
         )?;
         host.child = Some(
-            Command::new(&bin)
-                .current_dir(bin.parent().context("Missing binary directory")?)
+            child
                 .arg("--autostart")
                 .arg("-r")
                 .arg(&host.dir)

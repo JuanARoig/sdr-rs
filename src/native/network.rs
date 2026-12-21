@@ -178,6 +178,16 @@ impl Source for Radio {
             Link::Http(a, _) => config(*a, hz, self.rate),
         }
     }
+    fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+        match &mut self.link {
+            Link::Metis(s, seq) => reg(s, seq, 10, (c.gain.unwrap_or(0.) as u32).min(60) | 64),
+            Link::Cloud(_, s, _) => {
+                ctrl(s, 0x30, &[0, 1 + c.hardware.antenna.unwrap_or(0).min(1)])?;
+                ctrl(s, 0x38, &[0, c.gain.unwrap_or(0.) as i8 as u8])
+            }
+            Link::Http(..) => bail!("HTTP receiver has no gain controls"),
+        }
+    }
     fn read(&mut self, dst: &mut [C]) -> Result<usize> {
         if self.pos == self.buf.len() {
             self.pos = 0;

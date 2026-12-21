@@ -66,6 +66,14 @@ pub enum Direct {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, clap::Args)]
 #[serde(default)]
 pub struct Hardware {
+    /// DAB broadcast rejection on supported SDRplay models.
+    #[arg(long)]
+    pub dab_notch: bool,
+    #[arg(long)]
+    pub if_agc: bool,
+    #[arg(long)]
+    pub high_z: bool,
+
     /// Receiver address including port (Hermes, RFspace, Spectran).
     #[arg(long, default_value = "")]
     pub endpoint: String,
@@ -296,6 +304,7 @@ pub(crate) fn connect(address: &str) -> Result<TcpStream> {
         last.context("No addresses found")?
     )
 }
+pub use crate::native::discover::enumerate;
 pub trait Source {
     fn menu(&mut self) -> Option<Vec<crate::remote::Widget>> {
         None
@@ -309,8 +318,14 @@ pub trait Source {
     fn rate(&self) -> u32;
     /// Return zero only at end of input.
     fn read(&mut self, dst: &mut [C]) -> Result<usize>;
+    fn rsp_model(&self) -> Option<u8> {
+        None
+    }
+    fn configure_hardware(&mut self, cfg: &SourceConfig) -> Result<()> {
+        self.configure_rtl(cfg)
+    }
     fn configure_rtl(&mut self, _cfg: &SourceConfig) -> Result<()> {
-        bail!("This source has no RTL controls")
+        bail!("This source has no live controls")
     }
     fn tune(&mut self, _hz: u64) -> Result<()> {
         bail!("Input has a fixed center frequency")
@@ -470,7 +485,7 @@ impl Source for TcpInput {
         rtl_cmd(self.reader.get_mut(), 1, hz.try_into()?)
     }
     fn configure_rtl(&mut self, cfg: &SourceConfig) -> Result<()> {
-        ensure!(self.rtl, "Raw TCP has no RTL controls");
+        ensure!(self.rtl, "Raw TCP has no live controls");
         rtl_controls(self.reader.get_mut(), cfg)
     }
 }

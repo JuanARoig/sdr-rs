@@ -2418,7 +2418,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdr-rs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "android-activity",
  "anyhow",
@@ -2432,6 +2432,7 @@ dependencies = [
  "jni 0.22.5",
  "libloading",
  "m17core",
+ "quick-xml",
  "ringbuf",
  "rtlsdr-nusb-android",
  "rustfft",

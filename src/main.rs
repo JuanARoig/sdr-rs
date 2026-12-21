@@ -41,10 +41,10 @@ struct Args {
     center: Option<u64>,
     #[arg(long, default_value = "cu8")]
     format: Format,
-    /// RTL-SDR device index.
+    /// Receiver device index.
     #[arg(long, default_value_t = 0)]
     device: usize,
-    /// Enumerate local RTL-SDR receivers without opening them.
+    /// List RTL devices or use --source native --address DRIVER for USB serials or Hermes addresses.
     #[arg(long)]
     list_devices: bool,
     /// Manual tuner gain in dB. Omit for automatic.
@@ -159,9 +159,9 @@ struct Args {
     audio_format: Encoding,
     #[arg(long, default_value = "float32")]
     iq_format: Encoding,
-    /// Record a single VFO (1 to 8). Default captures the full mix.
-    #[arg(long,value_parser=clap::value_parser!(u8).range(1..=8))]
-    record_vfo: Option<u8>,
+    /// Record a single VFO (numbered from 1). Default captures the full mix.
+    #[arg(long)]
+    record_vfo: Option<std::num::NonZeroUsize>,
     #[arg(long)]
     mono: bool,
     #[arg(long)]
@@ -220,15 +220,25 @@ fn parse_tone(s: &str) -> Result<u16, String> {
     }
 }
 fn main() -> Result<()> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--sdr-rs-core-host")
+    {
+        return sdr_rs::plugins::run_core();
+    }
     #[cfg(all(feature = "gui", not(target_os = "android")))]
     if std::env::args_os().len() == 1 {
         return sdr_rs::gui::desktop();
     }
     let a = Args::parse();
     if a.list_devices {
-        let devices = sdr_rs::source::devices()?;
+        let devices = if a.source == Input::Native {
+            sdr_rs::source::enumerate(&a.address)?
+        } else {
+            sdr_rs::source::devices()?
+        };
         if devices.is_empty() {
-            println!("No RTL-SDR devices found");
+            println!("No receivers found");
         }
         for name in devices {
             println!("{name}");
@@ -330,7 +340,7 @@ fn main() -> Result<()> {
             audio: a.audio_format,
             iq: a.iq_format,
             mono: a.mono,
-            vfo: a.record_vfo.map(|i| usize::from(i - 1)),
+            vfo: a.record_vfo.map(|i| i.get() - 1),
             skip_silence: a.skip_silence,
             threshold_db: a.threshold_db,
             hang_ms: a.hang_ms,
@@ -420,6 +430,7 @@ fn main() -> Result<()> {
     })?;
     loop {
         match session.events.recv()? {
+            Event::RspModel(_) => {}
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),
             Event::Warning(msg) => eprintln!("{msg}"),
             Event::Decoded(update) => eprintln!("{}", update.message),

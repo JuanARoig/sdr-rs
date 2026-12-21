@@ -104,6 +104,9 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         _ => d.usrp(c.center)?,
     }
     crate::source::validate_rate(d.rate)?;
+    if c.address != "plutosdr" {
+        d.configure_hardware(c)?;
+    }
     Ok(Box::new(d))
 }
 impl Device {
@@ -382,6 +385,37 @@ impl Source for Device {
                     }
                 },
                 "Tuning",
+            )
+        }
+    }
+    fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+        let Some(g) = c.gain else { return Ok(()) };
+        ensure!(g.is_finite(), "Invalid gain");
+        let lib = &self.lib;
+        // SAFETY: RX channel zero of the active vendor handle.
+        unsafe {
+            status(
+                match self.rx {
+                    Rx::Blade(_) => {
+                        api!(lib,"bladerf_set_gain",(Handle,i32,i32)->i32)(self.dev, 0, g as i32)
+                    }
+                    Rx::Lime(_) => api!(lib,"LMS_SetNormalizedGain",(Handle,bool,usize,f64)->i32)(
+                        self.dev,
+                        false,
+                        0,
+                        (g as f64 / 100.).clamp(0., 1.),
+                    ),
+                    Rx::Usrp { .. } => {
+                        api!(lib,"uhd_usrp_set_rx_gain",(Handle,f64,usize,Str)->i32)(
+                            self.dev,
+                            g as f64,
+                            0,
+                            c"".as_ptr(),
+                        )
+                    }
+                    _ => bail!("Use Pluto over IP for live gain"),
+                },
+                "Set RX gain",
             )
         }
     }

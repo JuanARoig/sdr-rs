@@ -1,4 +1,4 @@
-//! Read and write the SDR++ frequency_manager.json and list export formats.
+//! Read and write the SDR++ frequency_manager_config.json and list export formats.
 use super::*;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -305,6 +305,7 @@ impl Radio {
         ui.collapsing("SDR++ JSON files", |ui| {
             ui.small("Absolute path or filename in the recorder directory");
             ui.text_edit_singleline(&mut self.list_path);
+            picker::browse(ui, &mut self.list_path, false);
             ui.horizontal_wrapped(|ui| {
                 for (label, op) in [
                     ("Import", None),

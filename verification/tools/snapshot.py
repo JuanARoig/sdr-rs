@@ -65,6 +65,7 @@ def files():
         "android/hackrf_fd.c",
         "android/USB-NOTICES.txt",
         "drivers/rfnm.cpp",
+        "drivers/harogic.cpp",
         "android/app/src/main/AndroidManifest.xml",
         ".github/workflows/build.yml",
         "verification/Radio/Graphs.lean",

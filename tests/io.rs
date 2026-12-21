@@ -523,3 +523,106 @@ fn hermes_loopback() -> Result<()> {
     assert_eq!(data[3], 0);
     Ok(())
 }
+
+#[test]
+fn channel_nine_udp_audio_and_separate_iq() -> Result<()> {
+    let receive = || -> Result<_> {
+        let s = UdpSocket::bind("127.0.0.1:0")?;
+        s.set_read_timeout(Some(Duration::from_secs(3)))?;
+        Ok(s)
+    };
+    let audio = receive()?;
+    let iq = receive()?;
+    let mut cfg = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    cfg.tuning.vfos.resize(9, cfg.tuning.vfos[0].clone());
+    cfg.tuning.vfos[8].set_mode(Mode::AM);
+    cfg.tuning.vfos[8].offset = -60000;
+    cfg.extra.streams = vec![
+        serde_json::from_value(serde_json::json!({
+            "vfo":9,"rate":24000,"address":audio.local_addr()?.to_string(),"mono":true
+        }))?,
+        serde_json::from_value(serde_json::json!({
+            "vfo":1,"rate":96000,"iq":true,"sample":"F32","address":iq.local_addr()?.to_string()
+        }))?,
+    ];
+    cfg.extra.streams[0].vfo = 10;
+    assert!(cfg.validate().is_err());
+    cfg.extra.streams[0].vfo = 9;
+    let report = run(
+        cfg,
+        RunOptions {
+            seconds: Some(0.025),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(report.frames, 1200);
+    for (s, expected) in [(audio, 600 * 2), (iq, 2400 * 8)] {
+        let mut data = vec![];
+        let mut buf = [0; 65536];
+        while data.len() < expected {
+            let n = s.recv(&mut buf)?;
+            data.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(data.len(), expected);
+        assert!(data.iter().any(|&b| b != 0));
+    }
+    Ok(())
+}
+
+#[test]
+fn pluto_iiod_discovery_tune_and_split_refill() -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut cfg = SourceConfig {
+        kind: Input::Native,
+        address: "pluto-ip".into(),
+        rate: 2000000,
+        center: 99900000,
+        ..Default::default()
+    };
+    cfg.hardware.endpoint = listener.local_addr()?.to_string();
+    let peer = thread::spawn(move || -> Result<()> {
+        let mut conn = BufReader::new(listener.accept()?.0);
+        conn.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(3)))?;
+        let request = |s: &mut BufReader<std::net::TcpStream>, cmd: &str| -> Result<()> {
+            let mut line = String::new();
+            s.read_line(&mut line)?;
+            assert_eq!(line, format!("{cmd}\r\n"));
+            Ok(())
+        };
+        request(&mut conn, "PRINT")?;
+        let xml = "<context><device id='iio:device2' name='ad9361-phy'/><device id='iio:device7' name='cf-ad9361-lpc'/></context>";
+        writeln!(conn.get_mut(), "{}\n{xml}", xml.len())?;
+        for (key, v) in [
+            ("INPUT voltage0 sampling_frequency", "2000000"),
+            ("INPUT voltage0 rf_bandwidth", "2000000"),
+            ("OUTPUT altvoltage0 frequency", "99900000"),
+        ] {
+            request(&mut conn, &format!("WRITE iio:device2 {key} {}", v.len()))?;
+            let mut value = vec![0; v.len()];
+            conn.read_exact(&mut value)?;
+            assert_eq!(value, v.as_bytes());
+            writeln!(conn.get_mut(), "{}", v.len())?;
+        }
+        request(&mut conn, "OPEN iio:device7 8192 00000003")?;
+        conn.get_mut().write_all(b"0\n")?;
+        request(&mut conn, "READBUF iio:device7 32768")?;
+        conn.get_mut()
+            .write_all(b"4\n00000003\n\x00\x04\x00\xfc32764\n")?;
+        conn.get_mut().write_all(&[0; 32764])?;
+        request(&mut conn, "READBUF iio:device7 32768")?;
+        conn.get_mut().write_all(b"32769\n")?;
+        Ok(())
+    });
+    let mut src = cfg.open()?;
+    let mut samples = vec![C::ZERO; 8192];
+    assert_eq!(src.read(&mut samples[..1])?, 1);
+    assert_eq!(samples[0], C::new(0.5, -0.5));
+    assert_eq!(src.read(&mut samples)?, 8191);
+    assert!(src.read(&mut samples).is_err());
+    peer.join().unwrap()
+}
