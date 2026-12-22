@@ -672,6 +672,8 @@ for name, profile, fn, match, protected in checks:
 def variants(source, name):
     data = (repo / "src" / source).read_text()
     body = re.search("pub enum " + name + r" \{([^}]+)\}", data)[1]
+    # A default marker doesn't change a variant's discriminant.
+    body = re.sub(r"(?m)^\s*#\[default\]\s*", "", body)
     fields = [i.strip() for i in body.split(",") if i.strip()]
     assert all(re.fullmatch(r"[A-Za-z0-9]+", v) for v in fields)
     return fields
@@ -693,7 +695,7 @@ def lookup(profile, method, names):
     for i in range(len(names)):
         body = bs[int(cases.get(str(i), cases["otherwise"]))][4].strip()
         m = re.fullmatch(
-            r"_0 = const (true|false|[0-9]+)(?:_usize|_u32|_u16)?;\s+goto -> bb(\d+);", body
+            r"_0 = const (true|false|[0-9]+)(?:_usize|_u32|_u16|_u8)?;\s+goto -> bb(\d+);", body
         )
         assert m and bs[int(m[2])][4].strip() == "return;", body
         values.append(m[1])
@@ -703,6 +705,7 @@ def lookup(profile, method, names):
 out = "import Std\nnamespace Radio.Tables\n"
 for enumName, filename, methods in [
     ("Mode", "dsp.rs", ["bandwidth"]),
+    ("NrPreset", "filters.rs", ["strength"]),
     ("Encoding", "source.rs", ["width"]),
     ("WavEncoding", "sink.rs", ["bits"]),
     ("Input", "source.rs", ["paced", "tunable"]),
@@ -723,6 +726,14 @@ for enumName, filename, methods in [
         out += "def " + method + " : " + enumName + " → " + ty + "\n"
         for name, value in zip(names, vals):
             out += f"  | .{name} => {value}\n"
+# Match the iPad build against the test build that exercises the same receiver.
+ipad_mir = [(logs / f"{profile}.mir").read_text() for profile in ("unit", "ipad")]
+for name, ty, target in [("OFFSET", "u32", "ipadOffset"), ("RATE", "u32", "ipadRate"),
+                         ("FFT", "usize", "ipadFFT")]:
+    pattern = rf"^const ipad::{name}: {ty} = const (\d+)_{ty};$"
+    values = [re.findall(pattern, data, re.M) for data in ipad_mir]
+    assert len(values[0]) == 1 and values[0] == values[1], (name, values)
+    out += f"def {target} : Nat := {values[0][0]}\n"
 gui = (repo / "src/gui/assets.rs").read_text()
 paths = [repo / "src/gui" / s for s in re.findall(r'include_str!\("(.+?)"\)', gui)]
 plans = [json.loads(f.read_text()) for f in paths if "bandplans" in f.parts]

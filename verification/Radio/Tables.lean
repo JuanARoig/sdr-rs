@@ -12,6 +12,15 @@ def bandwidth : Mode → Nat
   | .DSB => 5400
   | .CW => 500
   | .RAW => 40000
+inductive NrPreset where
+  | Custom | Voice | Narrow | NoaaApt | Broadcast
+  deriving DecidableEq
+def strength : NrPreset → Nat
+  | .Custom => 0
+  | .Voice => 65
+  | .Narrow => 90
+  | .NoaaApt => 50
+  | .Broadcast => 40
 inductive Encoding where
   | Cu8 | Cs8 | Cs16 | Cs32 | Cf32
   deriving DecidableEq
@@ -59,6 +68,9 @@ def tunable : Input → Bool
   | .Soapy => true
   | .Soundcard => false
   | .Native => true
+def ipadOffset : Nat := 245000
+def ipadRate : Nat := 1024000
+def ipadFFT : Nat := 1024
 def planCount : Nat := 22
 def stops : List Nat := [15,13,4,256,2,256,256,256,8,22,256,256,23,5]
 def W : Nat := 4096

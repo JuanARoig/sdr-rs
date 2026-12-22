@@ -1,4 +1,4 @@
-import Radio.Ipad
+import Radio.Bindings
 import Radio.Operation
 
 namespace Radio.Consistency
@@ -77,15 +77,15 @@ theorem sidebandOverlay (w : Int) :
   omega
 
 def widthValid (m : Mode) (bw : Nat) : Prop :=
-  (match m with | .CW => 50 | _ => 100) ≤ bw ∧ bw ≤ 350000
+  Radio.Bindings.minBandwidth m ≤ bw ∧ bw ≤ 350000
 
 theorem cwRange (bw : Nat) (ok : 50 ≤ bw ∧ bw ≤ 500) : widthValid .CW bw := by
-  simp only [widthValid]
+  simp [widthValid, Radio.Bindings.minBandwidth]
   omega
 
 theorem narrowOnlyCW (m : Mode) (bw : Nat) (valid : widthValid m bw) (narrow : bw < 100) :
     m = .CW := by
-  cases m <;> simp [widthValid] at * <;> omega
+  cases m <;> simp [widthValid, Radio.Bindings.minBandwidth] at * <;> omega
 
 theorem captureName (hz : Nat) (low : 24000000 ≤ hz) :
     max 24000000 (hz - 245000) = Ipad.center hz ∧

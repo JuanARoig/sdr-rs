@@ -1,5 +1,5 @@
 import Radio.Operation
-import Radio.Ipad
+import Radio.Bindings
 open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 
 def main : IO Unit := do
@@ -12,8 +12,7 @@ def main : IO Unit := do
           IO.println s!"r {c} {w} {k} {firstByte c w} {next c w k} {offset c w} {front c w k} {back c w k}"
   for h in [24000000,24000001,24244999,24245000,24245001,99900000,1765999999,1766000000] do
     IO.println s!"i {h} {center h} {shift h}"
-  let modes : List Mode := [.NFM,.WFM,.AM,.USB,.LSB,.DSB,.CW,.RAW]
-  for (m, id) in modes.zipIdx do
+  for (m, id) in Radio.Bindings.receiverModes.zipIdx do
     for bw in [50,101,2700,180000,350000,bandwidth m] do
       let (l, r) := radii m bw
       for rate in ([8001,48000,48001,1024000,50000000] : List Int) do

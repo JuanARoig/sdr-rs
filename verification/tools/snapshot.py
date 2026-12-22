@@ -10,6 +10,8 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import generate
+
 here = Path(__file__).resolve().parents[1]
 root = here.parent
 manifest = here / "inputs.json"
@@ -130,27 +132,43 @@ def proof_imports():
         raise SystemExit("Unimported proof modules: " + ", ".join(map(str, sorted(missing))))
 
 
-package_checks()
-proof_imports()
-snapshot = {
-    p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-    for p in files()
-}
-rust = sum(name.endswith(".rs") for name in snapshot)
-new = json.dumps(snapshot, indent=2, sort_keys=True) + "\n"
-if sys.argv[1:] == ["--write"]:
-    manifest.write_text(new)
-elif sys.argv[1:]:
-    raise SystemExit("Usage: python3 tools/snapshot.py [--write]")
-elif (old := manifest.read_text()) != new:
-    print(
-        "".join(
-            difflib.unified_diff(
-                old.splitlines(True), new.splitlines(True), "snapshot", "working tree"
-            )
-        )
-    )
-    raise SystemExit(
-        "Stale verification inputs. Review model changes and regenerate from MIR."
-    )
-print(f"Checked {len(snapshot)} files including all {rust} Rust files")
+
+def fingerprints(*, allow_missing=False):
+    data = {}
+    for path in files():
+        name = path.relative_to(root).as_posix()
+        if not path.is_file():
+            if allow_missing:
+                continue
+            raise SystemExit(f"Missing verification input: {name}")
+        data[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return data
+
+
+def encode(data):
+    return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+
+def check(data):
+    old = manifest.read_text() if manifest.exists() else ""
+    new = encode(data)
+    if old != new:
+        print("".join(difflib.unified_diff(
+            old.splitlines(True), new.splitlines(True), "snapshot", "working tree"
+        )))
+        raise SystemExit("Stale verification inputs. Run bash verification/check.sh --update")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:]:
+        raise SystemExit("Usage: python3 tools/snapshot.py")
+    package_checks()
+    try:
+        generate.check()
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Cannot generate Lean: {exc}") from exc
+    proof_imports()
+    data = fingerprints()
+    check(data)
+    rust = sum(name.endswith(".rs") for name in data)
+    print(f"Checked {len(data)} files including all {rust} Rust files")
