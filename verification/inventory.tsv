@@ -12653,45 +12653,45 @@ io	cfg987	227	392	113	fn rig_controls_the_second_recorder_with_first_disabled() 
 io	cfg1	1	0	0	const rig_controls_the_second_recorder_with_first_disabled::promoted[0]: &&[u8; 7] =
 io	cfg1	1	0	0	const rig_controls_the_second_recorder_with_first_disabled::promoted[1]: &usize =
 io	cfg1	1	0	0	static live_fft_recorder_and_symbol_controls: TestDescAndFn =
-io	cfg5	3	2	0	fn live_fft_recorder_and_symbol_controls::{closure#0}(_1: &{closure@tests/io.rs:793:1: 872:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn live_fft_recorder_and_symbol_controls::{closure#0}(_1: &{closure@tests/io.rs:793:1: 875:2}) -> Result<(), std::string::String>
 io	cfg988	146	251	79	fn live_fft_recorder_and_symbol_controls() -> Result<(), anyhow::Error>
 io	cfg1	1	0	0	const live_fft_recorder_and_symbol_controls::promoted[0]: &usize =
 io	cfg1	1	0	0	const live_fft_recorder_and_symbol_controls::promoted[1]: &usize =
-io	cfg5	3	2	0	fn live_fft_recorder_and_symbol_controls::{closure#0}(_1: &{closure@tests/io.rs:819:16: 819:21}, _2: Control) -> ()
-io	cfg56	4	3	0	fn live_fft_recorder_and_symbol_controls::{closure#1}(_1: &{closure@tests/io.rs:826:16: 826:18}) -> sdr_rs::engine::Display
-io	cfg10	2	1	0	fn live_fft_recorder_and_symbol_controls::{closure#2}(_1: &mut {closure@tests/io.rs:833:14: 833:17}, _2: i32) -> sdr_rs::engine::Display
-io	cfg10	2	1	0	fn live_fft_recorder_and_symbol_controls::{closure#3}(_1: &mut {closure@tests/io.rs:834:15: 834:18}, _2: &sdr_rs::engine::Display) -> bool
-io	cfg1	1	0	0	fn live_fft_recorder_and_symbol_controls::{closure#6}(_1: &mut {closure@tests/io.rs:838:46: 838:49}, _2: &f32) -> bool
-io	cfg10	2	1	0	fn live_fft_recorder_and_symbol_controls::{closure#4}(_1: &mut {closure@tests/io.rs:850:14: 850:17}, _2: i32) -> sdr_rs::engine::Display
-io	cfg10	2	1	0	fn live_fft_recorder_and_symbol_controls::{closure#5}(_1: &mut {closure@tests/io.rs:851:15: 851:18}, _2: &sdr_rs::engine::Display) -> bool
-io	cfg989	16	23	3	fn live_fft_recorder_and_symbol_controls::{closure#7}(_1: &mut {closure@tests/io.rs:867:18: 867:21}, _2: Event) -> bool
+io	cfg5	3	2	0	fn live_fft_recorder_and_symbol_controls::{closure#0}(_1: &{closure@tests/io.rs:822:16: 822:21}, _2: Control) -> ()
+io	cfg56	4	3	0	fn live_fft_recorder_and_symbol_controls::{closure#1}(_1: &{closure@tests/io.rs:829:16: 829:18}) -> sdr_rs::engine::Display
+io	cfg10	2	1	0	fn live_fft_recorder_and_symbol_controls::{closure#2}(_1: &mut {closure@tests/io.rs:836:14: 836:17}, _2: i32) -> sdr_rs::engine::Display
+io	cfg10	2	1	0	fn live_fft_recorder_and_symbol_controls::{closure#3}(_1: &mut {closure@tests/io.rs:837:15: 837:18}, _2: &sdr_rs::engine::Display) -> bool
+io	cfg1	1	0	0	fn live_fft_recorder_and_symbol_controls::{closure#6}(_1: &mut {closure@tests/io.rs:841:46: 841:49}, _2: &f32) -> bool
+io	cfg10	2	1	0	fn live_fft_recorder_and_symbol_controls::{closure#4}(_1: &mut {closure@tests/io.rs:853:14: 853:17}, _2: i32) -> sdr_rs::engine::Display
+io	cfg10	2	1	0	fn live_fft_recorder_and_symbol_controls::{closure#5}(_1: &mut {closure@tests/io.rs:854:15: 854:18}, _2: &sdr_rs::engine::Display) -> bool
+io	cfg989	16	23	3	fn live_fft_recorder_and_symbol_controls::{closure#7}(_1: &mut {closure@tests/io.rs:870:18: 870:21}, _2: Event) -> bool
 io	cfg1	1	0	0	static live_atv_lock_mode: TestDescAndFn =
-io	cfg5	3	2	0	fn live_atv_lock_mode::{closure#0}(_1: &{closure@tests/io.rs:875:1: 905:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn live_atv_lock_mode::{closure#0}(_1: &{closure@tests/io.rs:878:1: 911:2}) -> Result<(), std::string::String>
 io	cfg990	37	55	11	fn live_atv_lock_mode() -> Result<(), anyhow::Error>
-io	cfg991	12	13	1	fn live_atv_lock_mode::{closure#0}(_1: &mut {closure@tests/io.rs:896:29: 896:32}, _2: i32) -> bool
+io	cfg991	12	13	1	fn live_atv_lock_mode::{closure#0}(_1: &mut {closure@tests/io.rs:902:29: 902:32}, _2: i32) -> bool
 io	cfg1	1	0	0	static any_tone_starts_and_rejects_unlisted_tones: TestDescAndFn =
-io	cfg5	3	2	0	fn any_tone_starts_and_rejects_unlisted_tones::{closure#0}(_1: &{closure@tests/io.rs:908:1: 925:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn any_tone_starts_and_rejects_unlisted_tones::{closure#0}(_1: &{closure@tests/io.rs:914:1: 934:2}) -> Result<(), std::string::String>
 io	cfg992	27	40	13	fn any_tone_starts_and_rejects_unlisted_tones() -> Result<(), anyhow::Error>
 io	cfg1	1	0	0	static toggle_rig_and_plugins_without_reopening_input: TestDescAndFn =
-io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#0}(_1: &{closure@tests/io.rs:928:1: 1002:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#0}(_1: &{closure@tests/io.rs:937:1: 1011:2}) -> Result<(), std::string::String>
 io	cfg993	494	879	210	fn toggle_rig_and_plugins_without_reopening_input() -> Result<(), anyhow::Error>
-io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#0}(_1: &{closure@tests/io.rs:955:16: 955:18}) -> Result<Event, std::sync::mpmc::RecvTimeoutError>
-io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#1}(_1: &{closure@tests/io.rs:959:16: 959:21}, _2: Control) -> ()
-io	cfg994	7	7	2	fn toggle_rig_and_plugins_without_reopening_input::{closure#2}(_1: &{closure@tests/io.rs:982:17: 982:22}, _2: Vec<std::string::String>) -> ()
+io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#0}(_1: &{closure@tests/io.rs:964:16: 964:18}) -> Result<Event, std::sync::mpmc::RecvTimeoutError>
+io	cfg5	3	2	0	fn toggle_rig_and_plugins_without_reopening_input::{closure#1}(_1: &{closure@tests/io.rs:968:16: 968:21}, _2: Control) -> ()
+io	cfg994	7	7	2	fn toggle_rig_and_plugins_without_reopening_input::{closure#2}(_1: &{closure@tests/io.rs:991:17: 991:22}, _2: Vec<std::string::String>) -> ()
 io	cfg1	1	0	0	static live_module_add_replace_and_remove: TestDescAndFn =
-io	cfg5	3	2	0	fn live_module_add_replace_and_remove::{closure#0}(_1: &{closure@tests/io.rs:1005:1: 1068:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn live_module_add_replace_and_remove::{closure#0}(_1: &{closure@tests/io.rs:1014:1: 1077:2}) -> Result<(), std::string::String>
 io	cfg995	120	214	75	fn live_module_add_replace_and_remove() -> Result<(), anyhow::Error>
-io	cfg5	3	2	0	fn live_module_add_replace_and_remove::{closure#0}(_1: &{closure@tests/io.rs:1023:16: 1023:21}, _2: Control) -> ()
-io	cfg56	4	3	0	fn live_module_add_replace_and_remove::{closure#1}(_1: &{closure@tests/io.rs:1037:16: 1037:18}) -> sdr_rs::engine::Display
-io	cfg10	2	1	0	fn live_module_add_replace_and_remove::{closure#2}(_1: &mut {closure@tests/io.rs:1039:14: 1039:17}, _2: i32) -> sdr_rs::engine::Display
-io	cfg56	4	3	0	fn live_module_add_replace_and_remove::{closure#3}(_1: &mut {closure@tests/io.rs:1040:15: 1040:18}, _2: &sdr_rs::engine::Display) -> bool
-io	cfg1	1	0	0	fn live_module_add_replace_and_remove::{closure#3}::{closure#0}(_1: {closure@tests/io.rs:1040:47: 1040:50}, _2: &Meter) -> bool
-io	cfg996	6	7	0	fn live_module_add_replace_and_remove::{closure#6}(_1: &mut {closure@tests/io.rs:1046:18: 1046:21}, _2: &Live) -> bool
-io	cfg1	1	0	0	fn live_module_add_replace_and_remove::{closure#7}(_1: &mut {closure@tests/io.rs:1057:40: 1057:43}, _2: &Live) -> bool
-io	cfg10	2	1	0	fn live_module_add_replace_and_remove::{closure#4}(_1: &mut {closure@tests/io.rs:1061:14: 1061:17}, _2: i32) -> sdr_rs::engine::Display
-io	cfg61	5	5	0	fn live_module_add_replace_and_remove::{closure#5}(_1: &mut {closure@tests/io.rs:1062:15: 1062:18}, _2: &sdr_rs::engine::Display) -> bool
+io	cfg5	3	2	0	fn live_module_add_replace_and_remove::{closure#0}(_1: &{closure@tests/io.rs:1032:16: 1032:21}, _2: Control) -> ()
+io	cfg56	4	3	0	fn live_module_add_replace_and_remove::{closure#1}(_1: &{closure@tests/io.rs:1046:16: 1046:18}) -> sdr_rs::engine::Display
+io	cfg10	2	1	0	fn live_module_add_replace_and_remove::{closure#2}(_1: &mut {closure@tests/io.rs:1048:14: 1048:17}, _2: i32) -> sdr_rs::engine::Display
+io	cfg56	4	3	0	fn live_module_add_replace_and_remove::{closure#3}(_1: &mut {closure@tests/io.rs:1049:15: 1049:18}, _2: &sdr_rs::engine::Display) -> bool
+io	cfg1	1	0	0	fn live_module_add_replace_and_remove::{closure#3}::{closure#0}(_1: {closure@tests/io.rs:1049:47: 1049:50}, _2: &Meter) -> bool
+io	cfg996	6	7	0	fn live_module_add_replace_and_remove::{closure#6}(_1: &mut {closure@tests/io.rs:1055:18: 1055:21}, _2: &Live) -> bool
+io	cfg1	1	0	0	fn live_module_add_replace_and_remove::{closure#7}(_1: &mut {closure@tests/io.rs:1066:40: 1066:43}, _2: &Live) -> bool
+io	cfg10	2	1	0	fn live_module_add_replace_and_remove::{closure#4}(_1: &mut {closure@tests/io.rs:1070:14: 1070:17}, _2: i32) -> sdr_rs::engine::Display
+io	cfg61	5	5	0	fn live_module_add_replace_and_remove::{closure#5}(_1: &mut {closure@tests/io.rs:1071:15: 1071:18}, _2: &sdr_rs::engine::Display) -> bool
 io	cfg1	1	0	0	static remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect: TestDescAndFn =
-io	cfg5	3	2	0	fn remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect::{closure#0}(_1: &{closure@tests/io.rs:1071:1: 1130:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect::{closure#0}(_1: &{closure@tests/io.rs:1080:1: 1139:2}) -> Result<(), std::string::String>
 io	cfg997	241	426	117	fn remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect() -> Result<(), anyhow::Error>
 io	cfg1	1	0	0	const remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect::promoted[0]: &&[u8; 7] =
 io	cfg1	1	0	0	const remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect::promoted[1]: &&str =
@@ -12829,15 +12829,15 @@ io	cfg1	1	0	0	const regression::unpadded_legacy_port_and_numeric_rfspace_port::p
 io	cfg1	1	0	0	const regression::unpadded_legacy_port_and_numeric_rfspace_port::promoted[6]: &i32 =
 io	cfg1	1	0	0	const regression::unpadded_legacy_port_and_numeric_rfspace_port::promoted[7]: &&str =
 io	cfg1	1	0	0	static power_cycle_releases_and_reopens_live_input: TestDescAndFn =
-io	cfg5	3	2	0	fn power_cycle_releases_and_reopens_live_input::{closure#0}(_1: &{closure@tests/io.rs:1137:1: 1204:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn power_cycle_releases_and_reopens_live_input::{closure#0}(_1: &{closure@tests/io.rs:1146:1: 1213:2}) -> Result<(), std::string::String>
 io	cfg1020	185	330	96	fn power_cycle_releases_and_reopens_live_input() -> Result<(), anyhow::Error>
 io	cfg1	1	0	0	const power_cycle_releases_and_reopens_live_input::promoted[0]: &&[u8; 7] =
 io	cfg1	1	0	0	const power_cycle_releases_and_reopens_live_input::promoted[1]: &&[u8; 2] =
 io	cfg1	1	0	0	const power_cycle_releases_and_reopens_live_input::promoted[2]: &&[u8; 7] =
 io	cfg1	1	0	0	const power_cycle_releases_and_reopens_live_input::promoted[3]: &[u8; 20480] =
-io	cfg1021	36	53	7	fn power_cycle_releases_and_reopens_live_input::{closure#0}(_1: &{closure@tests/io.rs:1163:18: 1163:41}) -> Result<TcpStream, anyhow::Error>
+io	cfg1021	36	53	7	fn power_cycle_releases_and_reopens_live_input::{closure#0}(_1: &{closure@tests/io.rs:1172:18: 1172:41}) -> Result<TcpStream, anyhow::Error>
 io	cfg1	1	0	0	static display_refresh_rates_and_capture_lengths: TestDescAndFn =
-io	cfg5	3	2	0	fn display_refresh_rates_and_capture_lengths::{closure#0}(_1: &{closure@tests/io.rs:1207:1: 1227:2}) -> Result<(), std::string::String>
+io	cfg5	3	2	0	fn display_refresh_rates_and_capture_lengths::{closure#0}(_1: &{closure@tests/io.rs:1216:1: 1236:2}) -> Result<(), std::string::String>
 io	cfg1022	39	60	15	fn display_refresh_rates_and_capture_lengths() -> Result<(), anyhow::Error>
 io	cfg1	1	0	0	const display_refresh_rates_and_capture_lengths::promoted[0]: &(u64, u64) =
 io	cfg10	2	1	0	const display_refresh_rates_and_capture_lengths::promoted[1]: &std::ops::RangeInclusive<u32> =

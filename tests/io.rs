@@ -801,7 +801,10 @@ fn live_fft_recorder_and_symbol_controls() -> Result<()> {
     fs::create_dir(&base)?;
     let wav = base.join("audio.wav");
     let symbols = base.join("meteor.s");
-    let mut s = Settings::default();
+    let mut s = Settings {
+        audio: false,
+        ..Default::default()
+    };
     s.extra.decoder = Kind::Meteor;
     s.extra.recorders.push(RecorderProfile::default());
     let job = RecorderProfile {
@@ -877,7 +880,10 @@ fn live_atv_lock_mode() -> Result<()> {
         decoder::{Kind, LiveControl, Monitor},
         engine::Control,
     };
-    let mut s = Settings::default();
+    let mut s = Settings {
+        audio: false,
+        ..Default::default()
+    };
     s.tuning.vfos[0].offset = 0;
     s.extra.decoder = Kind::Atv;
     let session = Session::start(
@@ -906,7 +912,10 @@ fn live_atv_lock_mode() -> Result<()> {
 
 #[test]
 fn any_tone_starts_and_rejects_unlisted_tones() -> Result<()> {
-    let mut settings = Settings::default();
+    let mut settings = Settings {
+        audio: false,
+        ..Default::default()
+    };
     let v = &mut settings.tuning.vfos[0];
     v.mode = Mode::NFM;
     v.bandwidth = 12500;
