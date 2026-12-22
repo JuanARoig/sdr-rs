@@ -1,5 +1,5 @@
 {
-  ".github/workflows/build.yml": "881c2a6891bda4e6cbbb57528a599ea59ea4e4021068b2907ed6656646ad7816",
+  ".github/workflows/build.yml": "5b4fb97f27b1082ddd1bcfe06700437bf469f73629bca596932632bc6c8c2569",
   "Cargo.lock": "2a5da7be99e520835f1d387231fda49a4207a9ed62f1538dc17bca197b11932d",
   "Cargo.toml": "b214e9701184739cce8a80071c07929bb452bfd272214dca46bad1fe1a08a855",
   "android/USB-NOTICES.txt": "afea62c9f4d5063ed3b251fc9f482bb2333e92d5976e341d6451c365766a5740",
@@ -138,6 +138,7 @@
   "tests/io/regression.rs": "400b82a78f4a5ddf6c205491854cdfd608ba1f667bae1ede324cdd17651ecef7",
   "tools/adapters.py": "0719774a597b43f4d4dafa0f23ffb16e0e42a5e13f1385f2efe415c525cf02c7",
   "tools/deb.sh": "e9205aa5309ca505fbb045cd7a6256f48f5dd97e3a0cc4b8c0c504c2427ab23c",
+  "tools/macos.py": "77561a48854cdcd0cb83c3b7b368ac7566184201e8ecf2b79dd5b3422c92b088",
   "tools/receiver_check.py": "d4d03ed2594fe7ad3dc5dfc130e7047028d6d1561f77eb8a67a9bb3cff447162",
   "vendor/rtlsdr-nusb-android/Cargo.toml": "929a1075fd951affce7d1f4c3f2db874a5046d2e28a0a034c90cea565fde5b01",
   "vendor/rtlsdr-nusb-android/src/config.rs": "de751965a1ffc040bafb8954389a75af8718c149f3258c1cf0e60c312a4bc00b",
@@ -199,7 +200,7 @@
   "verification/tools/extract.py": "23f48cb14ac268a60df9d81daba8b803ac9b53f7fa5b3f219c5d4ef63f10f483",
   "verification/tools/generate.py": "10f71b868a33161a5c98b40efa83529b6ce01d676e56e553d82b4efb9818ec69",
   "verification/tools/mir.sh": "8bac7ca2d7dd660b4665d918ceb9b9c339651fc0065c77ef6f894b71615e88d4",
-  "verification/tools/snapshot.py": "788d00c8e8e48f9450b4086bc6e2a87808502bbb235d61831f974c64db30dfe9",
+  "verification/tools/snapshot.py": "0438310e974de756f4a6077fd67397b6d98e5fc52ab0268ffc6d114a6618fa98",
   "verification/tools/test_workflow.py": "f532deb3d07762ac093057454ce68369cd878097038d9f0ef859836df6706c28",
   "verification/tools/update.py": "ca3f7c6a2c68a15f7e6229d900a2fdfe0f0ed5ef55c3fa1b81c65a9e923b9567"
 }
