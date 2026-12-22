@@ -92,3 +92,31 @@ jobs:
             target/apk/sdr-rs-debug.apk
             LICENSE
             README.md
+  ipad:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          bash ipad/check.sh
+      - name: Package unsigned iPad and simulator apps
+        run: |
+          set -eu
+          root=target/ipad-check/build/Build/Products
+          mkdir -p target/ipad-packages/Payload
+          cp -R "$root/Release-iphoneos/sdr-rs.app" target/ipad-packages/Payload/
+          test ! -e target/ipad-packages/Payload/sdr-rs.app/embedded.mobileprovision
+          test ! -d target/ipad-packages/Payload/sdr-rs.app/_CodeSignature
+          ditto -ck --norsrc --keepParent target/ipad-packages/Payload target/ipad-packages/ipad-unsigned.ipa
+          ditto -ck --norsrc --keepParent "$root/Release-iphonesimulator/sdr-rs.app" target/ipad-packages/ipad-simulator-arm64.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdr-rs-ipad
+          if-no-files-found: error
+          path: |
+            target/ipad-packages/ipad-unsigned.ipa
+            target/ipad-packages/ipad-simulator-arm64.zip

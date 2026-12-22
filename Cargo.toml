@@ -1,6 +1,6 @@
 [package]
 name = "sdr-rs"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Independent Rust port of the SDR++ software-defined radio receiver"

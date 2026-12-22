@@ -1,0 +1,4 @@
+RTLSDRShared.h
+Copyright 2026 Arved Viehweger
+Apache License 2.0. This header is unmodified.
+https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include

@@ -127,6 +127,7 @@ profiles = [
     "unit",
     "desktop_driver",
     "usb_driver",
+    "ipad",
 ]
 stats = {}
 for profile in profiles:
@@ -591,6 +592,32 @@ for profile in ["desktop", "android"]:
         checks.append((profile + name, profile, "^fn " + fn, gate, op))
 
 checks += [
+    ("ipadReceiverBeforeStart", "ipad", r"^fn sdr_begin::\{closure#0\}\(",
+     r" = receiver\(", r"Session::start\("),
+    ("ipadReceiverBeforeAdjustment", "ipad", r"^fn sdr_adjust::\{closure#0\}\(",
+     r" = receiver\(", r"Panel::send\("),
+    ("ipadGainBeforeConnect", "ipad", r"^fn usb::open\(",
+     r" = gain\(", r"usb::sdr_connect\("),
+    ("ipadCenterBeforeConnect", "ipad", r"^fn usb::open\(",
+     r"TryInto<u32>>::try_into\(", r"usb::sdr_connect\("),
+    ("ipadWindowBeforeRead", "ipad", r"^fn usb::.*::read\(_1: &mut usb::Radio,",
+     r"Window::plan\(", r"Radio::copy_pairs\("),
+    ("ipadRecheckBeforePublish", "ipad", r"^fn usb::.*::read\(_1: &mut usb::Radio,",
+     r"Window::intact\(", r"Radio::publish\("),
+    ("ipadPublishBeforeDecode", "ipad", r"^fn usb::.*::read\(_1: &mut usb::Radio,",
+     r"Radio::publish\(", r"Format::decode\("),
+    ("ipadPairsBeforeDecode", "ipad", r"^fn usb::.*::read\(_1: &mut usb::Radio,",
+     r"::as_chunks::<2>\(", r"Format::decode\("),
+    ("ipadSpaceBeforeCopy", "ipad", r"^fn usb::.*::copy_pairs\(",
+     r"Vec::<u8>::resize\(", r"usb::sdr_copy\("),
+    ("ipadSplitBeforeCopy", "ipad", r"^fn usb::.*::copy_pairs\(",
+     r"Window::spans\(", r"usb::sdr_copy\("),
+    ("ipadGainBeforeControl", "ipad", r"^fn usb::.*::configure_rtl\(",
+     r" = gain\(", r"usb::sdr_gain\("),
+    ("ipadFrequencyBeforeTune", "ipad", r"^fn usb::.*::tune\(",
+     r"TryInto<u32>>::try_into\(", r"usb::sdr_tune\("),
+    ("ipadCaptureBeforeMix", "ipad", r"^fn dsp::.*::process\(_1: &mut (?:dsp::)?Channel,",
+     r"Vfo::in_capture\(", r"Osc::tick\("),
     ("rfnmRowCount", "desktop", r"^fn rfnm_paths\(",
      r"RangeInclusive::<i32>::contains", r"Index<RangeTo<usize>>>::index\("),
     ("rfnmPort", "desktop", r"^fn rfnm_row\(",
@@ -680,7 +707,7 @@ for enumName, filename, methods in [
     )
     for method in methods:
         vals = lookup("desktop", method, names)
-        for prof in ["default", "core", "android", "unit"]:
+        for prof in ["default", "core", "android", "unit", "ipad"]:
             assert lookup(prof, method, names) == vals
         ty = "Bool" if vals[0] in ("true", "false") else "Nat"
         out += "def " + method + " : " + enumName + " → " + ty + "\n"

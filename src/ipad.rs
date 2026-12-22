@@ -1,0 +1,158 @@
+//! RTLBridge provides free-running byte counters and a two-MiB I/Q ring.
+//! The driver may advance its read count on overflow. Keep our own cursor.
+use crate::dsp::{Mode, Vfo};
+use crate::engine::Settings;
+use crate::source::Input;
+use anyhow::{Result, ensure};
+
+#[cfg(target_os = "ios")]
+mod app;
+#[cfg(target_os = "ios")]
+pub(crate) mod usb;
+
+const CAPACITY: u64 = 2 * 1024 * 1024;
+const RATE: u32 = 1_024_000;
+const OFFSET: u32 = 245_000;
+const FFT: usize = 1024;
+
+#[derive(Debug, PartialEq)]
+struct Window {
+    start: u64,
+    end: u64,
+}
+
+impl Window {
+    fn plan(cursor: u64, written: u64, pairs: usize) -> Result<Self> {
+        ensure!(
+            written >= cursor && cursor.is_multiple_of(2),
+            "USB counter reset"
+        );
+        // Round the oldest surviving byte UP to the next I component,
+        // and leave any trailing unpaired I byte for the next read.
+        let oldest = written.saturating_sub(CAPACITY).next_multiple_of(2);
+        let start = cursor.max(oldest);
+        let available = (written - start) / 2;
+        let count = available.min(pairs as u64);
+        Ok(Self {
+            start,
+            end: start + count * 2,
+        })
+    }
+
+    fn spans(&self) -> (usize, usize, usize) {
+        let offset = (self.start % CAPACITY) as usize;
+        let len = (self.end - self.start) as usize;
+        let first = len.min(CAPACITY as usize - offset);
+        (offset, first, len - first)
+    }
+
+    fn intact(&self, published: u64) -> bool {
+        published >= self.end && published - self.start <= CAPACITY
+    }
+}
+
+fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<Settings> {
+    ensure!(
+        (24_000_000..=1_766_000_000).contains(&hz),
+        "Tune between 24 and 1766 MHz"
+    );
+    ensure!((0.0..=1.0).contains(&volume), "Invalid volume");
+    ensure!((-1..=496).contains(&gain), "Invalid tuner gain");
+    let mode = *Mode::ALL
+        .get(mode as usize)
+        .ok_or_else(|| anyhow::anyhow!("Invalid mode"))?;
+    let offset = OFFSET.min(hz - 24_000_000);
+    let center = u64::from(hz - offset);
+    let mut settings = Settings {
+        fft: FFT,
+        fft_fps: 20,
+        ..Default::default()
+    };
+    settings.source.kind = input;
+    settings.source.center = center;
+    settings.source.rate = RATE;
+    settings.source.gain = (gain >= 0).then_some(gain as f32 / 10.);
+    settings.tuning.center = center;
+    settings.tuning.dc_block = true;
+    settings.tuning.vfos[0] = Vfo {
+        offset: offset as i32,
+        mode,
+        bandwidth: mode.bandwidth(),
+        volume,
+        muted: volume == 0.,
+        ..Default::default()
+    };
+    settings.validate()?;
+    Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ring_wrap_partial_lap_reset_and_counter_limit() -> Result<()> {
+        let n = CAPACITY;
+        let w = Window::plan(n - 4, n + 7, 16)?;
+        assert_eq!(w.spans(), (n as usize - 4, 4, 6));
+        assert_eq!(Window::plan(w.end, n + 7, 16)?.end, w.end);
+        assert_eq!(Window::plan(0, n + 7, 8)?, Window { start: 8, end: 24 });
+        assert!(w.intact(2 * n - 4));
+        assert!(!w.intact(2 * n - 3));
+        assert!(!w.intact(n));
+        assert!(Window::plan(4, 2, 64).is_err());
+        assert!(Window::plan(3, 4, 64).is_err());
+        assert_eq!(Window::plan(0, u64::MAX, usize::MAX)?.end, u64::MAX - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn windows_match_contiguous_pairs() -> Result<()> {
+        for cursor in [0, 2, CAPACITY - 14, CAPACITY - 2, CAPACITY * 2] {
+            for delta in [
+                0,
+                1,
+                2,
+                3,
+                64,
+                CAPACITY - 1,
+                CAPACITY,
+                CAPACITY + 1,
+                2 * CAPACITY + 17,
+            ] {
+                for limit in [0, 1, 7, 16, 1024, usize::MAX] {
+                    let written = cursor + delta;
+                    let win = Window::plan(cursor, written, limit)?;
+                    let (off, a, b) = win.spans();
+                    assert!(win.intact(written));
+                    assert!((off + a) <= CAPACITY as usize && b <= off);
+                    assert_eq!((off | a | b) & 1, 0);
+                    assert!(win.start >= cursor && (a + b) / 2 <= limit);
+                    assert_eq!(win.end - win.start, (a + b) as u64);
+                    assert!(win.end + 1 >= written || (a + b) / 2 == limit);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn usb_profile_matches_pixel_station() -> Result<()> {
+        let s = receiver(99_900_000, 1, 0.45, -1, Input::Rtl)?;
+        assert_eq!(s.tuning.center, 99_655_000);
+        assert_eq!(s.tuning.vfos[0].offset, 245_000);
+        assert_eq!(s.tuning.vfos[0].mode, Mode::WFM);
+        assert!(!s.source.bias_tee && s.source.gain.is_none());
+        for mode in 0..8 {
+            for hz in [24_000_000, 24_001_000, 99_900_000, 1_766_000_000] {
+                let s = receiver(hz, mode, 0., 297, Input::Rtl)?;
+                let v = &s.tuning.vfos[0];
+                assert!(v.muted && v.in_capture(s.source.rate));
+                assert_eq!(s.tuning.center + v.offset as u64, u64::from(hz));
+            }
+        }
+        assert!(receiver(0, 1, 0., 0, Input::Rtl).is_err());
+        assert!(receiver(99_900_000, 8, 0., 0, Input::Rtl).is_err());
+        assert!(receiver(99_900_000, 1, f32::NAN, 0, Input::Rtl).is_err());
+        Ok(())
+    }
+}

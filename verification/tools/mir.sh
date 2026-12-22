@@ -26,6 +26,14 @@ extract_mir audio_plugin --example channel_gain
 extract_mir receiver_plugin --example receiver
 extract_mir core --lib --crate-type rlib --no-default-features
 extract_mir android --lib --crate-type rlib --target aarch64-linux-android
+(
+    export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
+    export IPHONEOS_DEPLOYMENT_TARGET=26.0
+    export PATH="$(dirname "$(xcrun --find clang)"):$PATH"
+    export LIBCLANG_PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+    unset CFLAGS CXXFLAGS CPPFLAGS
+    extract_mir ipad --lib --crate-type rlib --target aarch64-apple-ios --no-default-features --features audio
+)
 extract_mir desktop_driver -p rtlsdr-nusb-android --lib
 extract_mir usb_driver -p rtlsdr-nusb-android --lib --target aarch64-linux-android
 cargo rustc --offline --locked --profile bench --lib -- -Copt-level=0 -Coverflow-checks=yes --emit="mir=$D/logs/unit.mir"

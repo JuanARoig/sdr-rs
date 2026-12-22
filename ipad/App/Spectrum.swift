@@ -1,0 +1,117 @@
+import SwiftUI
+
+// One compact RGB row per FFT update. No interpolation between frequency bins.
+struct Trace {
+  static let width = 1024
+  static let height = 256
+  static let palette: [[UInt8]] = (0...100).map { i in
+    let stops = [
+      [5, 15, 30], [13, 47, 91], [0, 148, 189], [68, 235, 203], [255, 207, 66], [255, 93, 39],
+    ]
+    let a = min(i / 20, 4)
+    let t = i - 20 * a
+    var rgb: [UInt8] = []
+    for ch in 0...2 {
+      let x = stops[a][ch] * (20 - t)
+      let y = stops[a + 1][ch] * t
+      rgb.append(UInt8((x + y) / 20))
+    }
+    return rgb
+  }
+
+  var levels = [Float]()
+  var image: CGImage?
+  private var pixels = Data(repeating: 0, count: width * height * 3)
+
+  mutating func push(_ bins: [Float]) {
+    guard bins.count == Self.width else { return }
+    var row = [UInt8]()
+    row.reserveCapacity(Self.width * 3)
+    if levels.isEmpty { levels = Array(repeating: -100, count: Self.width) }
+    for i in bins.indices {
+      let level = bins[i].isFinite ? min(0, max(-100, bins[i])) : -100
+      levels[i] = max(level, 0.8 * levels[i] + 0.2 * level)
+      row.append(contentsOf: Self.palette[min(100, max(0, Int((level + 85) * 1.45)))])
+    }
+    pixels.removeLast(row.count)
+    pixels.insert(contentsOf: row, at: 0)
+    guard let data = CGDataProvider(data: pixels as CFData) else { return }
+    image = CGImage(
+      width: Self.width, height: Self.height, bitsPerComponent: 8,
+      bitsPerPixel: 24, bytesPerRow: Self.width * 3, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGBitmapInfo(rawValue: 0), provider: data,
+      decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+  }
+}
+
+struct Spectrum: View {
+  let trace: Trace
+  let hz: Int
+  let bandwidth: Int
+  let tune: (Int) -> Void
+  private var center: Int { max(24_000_000, hz - 245_000) }
+  private let span = 1_024_000
+
+  var body: some View {
+    GeometryReader { frame in
+      Canvas { c, size in
+        let w = size.width
+        let h = size.height * 0.49
+        let marker = w * (0.5 + CGFloat(hz - center) / CGFloat(span))
+        let bw = max(2, w * CGFloat(bandwidth) / CGFloat(span))
+        let mint = Color(red: 0.28, green: 0.93, blue: 0.80)
+        let ticks = w < 550 ? 4 : 8
+        for n in 0...ticks {
+          let x = w * CGFloat(n) / CGFloat(ticks)
+          let mhz = Double(center - span / 2 + span * n / ticks) / 1e6
+          rule(&c, x, 0, x, h, .white.opacity(0.13))
+          label(&c, String(format: "%.3f", mhz), min(w - 30, max(30, x)), h + 14)
+        }
+        for step in 1...4 {
+          let y = h * CGFloat(step) / 5
+          rule(&c, 0, y, w, y, .white.opacity(0.13))
+          label(&c, "-\(step*20)", 20, y - 9)
+        }
+        if let image = trace.image {
+          let rect = CGRect(x: 0, y: h + 29, width: w, height: max(0, size.height - h - 29))
+          c.draw(Image(decorative: image, scale: 1), in: rect)
+        }
+        c.fill(
+          Path(CGRect(x: marker - bw / 2, y: 0, width: bw, height: h)),
+          with: .color(mint.opacity(0.11)))
+        var signal = Path()
+        for (n, db) in trace.levels.enumerated() {
+          let p = CGPoint(x: w * CGFloat(n) / CGFloat(Trace.width), y: h * CGFloat(-db) / 100)
+          if n == 0 { signal.move(to: p) } else { signal.addLine(to: p) }
+        }
+        c.stroke(signal, with: .color(.cyan), lineWidth: 1.25)
+        signal.addLine(to: CGPoint(x: w, y: h))
+        signal.addLine(to: CGPoint(x: 0, y: h))
+        c.fill(signal, with: .color(.cyan.opacity(0.11)))
+        rule(&c, marker, 0, marker, h, mint)
+        rule(&c, marker, h + 29, marker, size.height, mint.opacity(0.45))
+      }
+      .background(Color(red: 0.023, green: 0.06, blue: 0.106))
+      .clipShape(RoundedRectangle(cornerRadius: 16))
+      .onTapGesture { point in
+        let delta = (point.x / max(frame.size.width, 1) - 0.5) * CGFloat(span)
+        tune(center + Int(delta.rounded()))
+      }
+    }
+    .accessibilityLabel("Spectrum and waterfall")
+  }
+  private func rule(
+    _ c: inout GraphicsContext, _ x: CGFloat, _ y: CGFloat, _ xx: CGFloat, _ yy: CGFloat,
+    _ color: Color
+  ) {
+    var line = Path()
+    line.move(to: CGPoint(x: x, y: y))
+    line.addLine(to: CGPoint(x: xx, y: yy))
+    c.stroke(line, with: .color(color))
+  }
+  private func label(_ c: inout GraphicsContext, _ s: String, _ x: CGFloat, _ y: CGFloat) {
+    c.draw(
+      Text(s).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary),
+      at: CGPoint(x: x, y: y))
+  }
+}

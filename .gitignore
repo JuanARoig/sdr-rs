@@ -10,3 +10,7 @@ android/app/src/main/jniLibs/
 *.cf32
 *.cs16
 .DS_Store
+
+# Xcode local state
+xcuserdata/
+*.xcworkspace/

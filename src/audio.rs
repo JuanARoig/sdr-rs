@@ -120,7 +120,7 @@ pub struct Speaker {
     prev: Frame,
     state: Arc<PlaybackState>,
     dropped: usize,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     last_log: Instant,
 }
 pub fn output_names() -> Result<Vec<String>> {
@@ -214,10 +214,10 @@ impl Speaker {
             cfg.channels > 0 && (4..=u32::MAX - (AUDIO_RATE - 1)).contains(&cfg.sample_rate.0),
             "Invalid audio device channel count or sample rate"
         );
-        // Android can request several output blocks in quick succession.
+        // Mobile mixers can request several output blocks in quick succession.
         // Reserve 250 ms at startup and leave the same space for USB bursts.
         let rate = cfg.sample_rate.0 as usize;
-        let (capacity, prefill) = if cfg!(target_os = "android") {
+        let (capacity, prefill) = if cfg!(any(target_os = "android", target_os = "ios")) {
             let reserve = rate / 4;
             (2 * reserve, reserve)
         } else {
@@ -243,7 +243,7 @@ impl Speaker {
             prev: [0.; 2],
             state,
             dropped: 0,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             last_log: Instant::now(),
         })
     }
@@ -268,7 +268,7 @@ impl Speaker {
             self.prev = next;
         }
         // Log on the producer thread, never inside the device callback.
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.last_log.elapsed() >= Duration::from_secs(5) {
             eprintln!(
                 "sdr-rs playback: rate={} step={} played={} missing={} dropped={} queued={}",

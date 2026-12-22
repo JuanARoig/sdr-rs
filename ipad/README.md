@@ -1,0 +1,44 @@
+# sdr-rs for iPad
+
+Use an M-series iPad running iPadOS 26 or later and an RTL2832U receiver supported by [RTLBridge](https://apps.apple.com/app/id6823332375). The Nooelec NESDR SMArt v5 works with this driver.
+
+## Listen to 99.9 FM
+
+1. Install RTLBridge and enable its driver under Settings > Apps > RTLBridge. Stop its radio and server.
+2. Attach the antenna and plug the SDR into the iPad with a USB-C adapter.
+3. Open sdr-rs, select **RTL-SDR USB** and **WFM**, then tap **Start**. The default frequency is 99.9 MHz.
+
+Tap the frequency to enter MHz. Use the step buttons or tap the spectrum to tune. Choose **Record** to save audio or I/Q as a WAV file under Files > On My iPad > sdr-rs. Stop reception before unplugging the receiver. The app stops when it enters the background.
+
+The driver handles USB transfers. sdr-rs reads I/Q directly from its shared memory at 1.024 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
+
+## GitHub downloads
+
+The unsigned IPA is a developer build. A physical iPad requires a signed app and a provisioning profile with **Communicates with Drivers**. To install from source, follow the Xcode instructions below.
+
+For the Apple silicon simulator, unzip the simulator download and drag sdr-rs.app onto a running iPad simulator. Select **Demo** and tap **Start**.
+
+[Privacy policy](PRIVACY.md)
+
+## Build and install
+
+On an Apple silicon Mac with Xcode 26 or later and stable Rust, run these commands from the repository root.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+open ipad/sdr-rs.xcodeproj
+```
+
+Choose your team under **Signing & Capabilities**. Use a unique bundle ID and keep **Communicates with Drivers** enabled. The development profile must include that entitlement. Pair the iPad in Xcode, enable Developer Mode and run the app. Wireless debugging leaves USB-C free for the receiver.
+
+Run `bash ipad/check.sh` to check the C transport with a mock driver and build unsigned apps for the device and simulator. The simulator supports **Demo**. Direct USB needs a physical iPad.
+
+## Tests
+
+On an 11-inch M4 iPad Pro running iPadOS 27.2.1, v0.13.0 received KISS99.9 through a Nooelec NESDR SMArt v5 over USB. The speaker sounded clear. The playback counters showed 6,965,248 frames at 48 kHz over 145 seconds with none missing or dropped.
+
+The M2 iPad Pro simulator decoded KISS99.9 from a recorded I/Q file. It cannot test USB hardware.
+
+[Lean verification](../verification/README.md#ipados-in-v0130)
+
+[RTLBridge header attribution](Vendor/NOTICE.txt)

@@ -3,6 +3,7 @@
 import difflib
 import hashlib
 import json
+import plistlib
 import sys
 import tomllib
 import xml.etree.ElementTree as ET
@@ -23,9 +24,21 @@ def package_checks():
     lib = package["name"].replace("-", "_")
     script = (root / "android/build.sh").read_text()
     ci = (root / ".github/workflows/build.yml").read_text()
+    ipad = root / "ipad"
+    driver = "com.apple.developer.driverkit.communicates-with-drivers"
+    entitlements = plistlib.loads((ipad / "sdr-rs.entitlements").read_bytes())
+    build = (ipad / "Settings.xcconfig").read_text().splitlines()
     if not all(
         [
             package["name"] == app.get(ns + "label") == "sdr-rs",
+            f'MARKETING_VERSION = {package["version"]}' in build,
+            f'CURRENT_PROJECT_VERSION = {xml.getroot().get(ns + "versionCode")}' in build,
+            "TARGETED_DEVICE_FAMILY = 2" in build,
+            "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*] = sdr-rs.entitlements" in build,
+            entitlements.get(driver) is True,
+            (ipad / "Assets.xcassets/AppIcon.appiconset/receiver.png").read_bytes()[25] == 2,
+            plistlib.loads((ipad / "PrivacyInfo.xcprivacy").read_bytes())["NSPrivacyTracking"] is False,
+            "bash ipad/check.sh" in ci,
             package["license"] == "GPL-3.0-only",
             package["version"] == xml.getroot().get(ns + "versionName") == lean["version"],
             app.get(ns + "icon") == "@drawable/receiver",
@@ -51,10 +64,15 @@ def package_checks():
             ),
         ]
     ):
-        raise SystemExit("Android, desktop or license metadata changed")
+        raise SystemExit("Android, iPadOS, desktop or license metadata changed")
 
 
 def files():
+    for pattern in ["*.swift", "*.c", "*.h", "*.sh", "*.xcconfig", "*.entitlements",
+                    "Info.plist", "*.xcprivacy", "project.pbxproj", "Contents.json", "*.txt", "receiver.png"]:
+        for path in (root / "ipad").rglob(pattern):
+            if "xcuserdata" not in path.parts and "project.xcworkspace" not in path.parts:
+                yield path
     yield from (root / "android/app/src/main/java").rglob("*.java")
     yield from (root / "vendor/rtlsdr-nusb-android/src").rglob("*.rs")
     for folder in ["src", "tests", "assets", "examples"]:
@@ -79,6 +97,8 @@ def files():
         "drivers/harogic.cpp",
         "android/app/src/main/AndroidManifest.xml",
         ".github/workflows/build.yml",
+        "verification/Radio/Ipad.lean",
+        "verification/Radio.lean",
         "verification/Radio/Graphs.lean",
         "verification/Radio/Guards.lean",
         "verification/Radio/Tables.lean",

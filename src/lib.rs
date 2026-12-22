@@ -7,6 +7,8 @@ pub mod dsp;
 pub mod engine;
 pub mod filters;
 pub mod frontend;
+#[cfg(any(target_os = "ios", test))]
+mod ipad;
 mod native;
 pub mod options;
 pub mod plugins;

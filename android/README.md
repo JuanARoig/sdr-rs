@@ -31,7 +31,7 @@ The four new drivers passed software checks and still need hardware tests. We te
 
 ## Upgrading
 
-The public APKs from v0.3.0 through v0.12.0 use the same debug signing certificate and support in-place updates. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+The public APKs from v0.3.0 through v0.13.0 use the same debug signing certificate and support in-place updates. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
 
 ## Direct USB reception
 

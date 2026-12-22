@@ -1,0 +1,164 @@
+//! The C transport handles mapping lifetime and atomic publication. All I/O
+//! happens on the existing engine worker. No shared references into USB memory.
+use super::{RATE, Window};
+use crate::source::{Format, Source, SourceConfig};
+use anyhow::{Result, bail, ensure};
+use rustfft::num_complex::Complex32;
+use std::{
+    ffi::c_void,
+    ptr::NonNull,
+    time::{Duration, Instant},
+};
+
+unsafe extern "C" {
+    fn sdr_connect(out: *mut *mut c_void, rate: u32, hz: u32, gain: i32) -> i32;
+    fn sdr_tune(d: *mut c_void, hz: u32) -> bool;
+    fn sdr_gain(d: *mut c_void, gain: i32) -> bool;
+    fn sdr_written(d: *mut c_void) -> u64;
+    fn sdr_consumed(d: *mut c_void, position: u64);
+    fn sdr_copy(
+        d: *mut c_void,
+        dst: *mut u8,
+        capacity: usize,
+        offset: usize,
+        first: usize,
+        second: usize,
+    ) -> bool;
+    fn sdr_disconnect(d: *mut c_void);
+}
+
+struct Radio {
+    driver: NonNull<c_void>,
+    cursor: u64,
+    buffer: Vec<u8>,
+}
+
+fn gain(cfg: &SourceConfig) -> Result<i32> {
+    ensure!(
+        !cfg.bias_tee && cfg.rate == RATE,
+        "Use 1.024 MS/s with bias power off"
+    );
+    match cfg.gain {
+        None => Ok(-1),
+        Some(db) if (0.0..=49.6).contains(&db) => Ok((db * 10.).round() as i32),
+        _ => bail!("Invalid RTL-SDR gain"),
+    }
+}
+
+pub(crate) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
+    let mut ptr = std::ptr::null_mut();
+    let hz = cfg.center.try_into()?;
+    let setting = gain(cfg)?;
+    // SAFETY: connect either initializes one owned mapping or cleans up on failure.
+    let code = unsafe { sdr_connect(&mut ptr, RATE, hz, setting) };
+    let driver = match code {
+        0 => NonNull::new(ptr).ok_or_else(|| anyhow::anyhow!("Missing USB handle"))?,
+        1 => bail!("Enable RTLBridge in Settings under Apps, then connect the RTL-SDR to USB-C."),
+        2 => bail!("Driver access denied. Check the Communicates with Drivers entitlement."),
+        3 => bail!("RTLBridge cannot read device information. Reconnect the receiver."),
+        4 => bail!("Stop the radio or server in RTLBridge before starting sdr-rs."),
+        5 => bail!("The tuner rejected the USB settings. Check the frequency and gain."),
+        6 => bail!("The RTL-SDR did not accept 1.024 MS/s."),
+        7 => bail!("Cannot map the RTLBridge I/Q buffer. Check the driver version."),
+        8 => bail!("RTLBridge could not start the USB stream."),
+        10 => bail!("USB requires a physical M-series iPad. Choose Demo in Simulator."),
+        _ => bail!("Cannot open the RTL-SDR ({code})"),
+    };
+    let mut radio = Radio {
+        driver,
+        cursor: 0,
+        buffer: vec![],
+    };
+    radio.skip_backlog();
+    Ok(Box::new(radio))
+}
+
+impl Drop for Radio {
+    fn drop(&mut self) {
+        // SAFETY: this is the sole owner and the engine has finished reading.
+        unsafe { sdr_disconnect(self.driver.as_ptr()) };
+    }
+}
+
+impl Radio {
+    fn written(&self) -> u64 {
+        // SAFETY: the connection retains the mapped ring until Drop.
+        unsafe { sdr_written(self.driver.as_ptr()) }
+    }
+    fn publish(&mut self, cursor: u64) {
+        self.cursor = cursor;
+        // SAFETY: the cursor is a byte counter in the live mapping.
+        unsafe { sdr_consumed(self.driver.as_ptr(), cursor) }
+    }
+    fn skip_backlog(&mut self) {
+        self.publish(self.written() & !1);
+    }
+
+    fn copy_pairs(&mut self, plan: &Window) -> Result<()> {
+        let (off, a, b) = plan.spans();
+        self.buffer.resize(a + b, 0);
+        // SAFETY: the destination has room for both spans. C rechecks each range.
+        let copied = unsafe {
+            sdr_copy(
+                self.driver.as_ptr(),
+                self.buffer.as_mut_ptr(),
+                self.buffer.len(),
+                off,
+                a,
+                b,
+            )
+        };
+        ensure!(copied, "Invalid USB I/Q range");
+        Ok(())
+    }
+}
+
+impl Source for Radio {
+    fn rate(&self) -> u32 {
+        RATE
+    }
+    fn read(&mut self, dst: &mut [Complex32]) -> Result<usize> {
+        ensure!(!dst.is_empty(), "Empty I/Q destination");
+        let started = Instant::now();
+        loop {
+            ensure!(
+                started.elapsed() < Duration::from_secs(2),
+                "No USB samples. Reconnect the RTL-SDR and press Start."
+            );
+            let plan = Window::plan(self.cursor, self.written(), dst.len())?;
+            if plan.start == plan.end {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            self.copy_pairs(&plan)?;
+            // Producer lapped us during the copy. Discard it without publishing.
+            if !plan.intact(self.written()) {
+                continue;
+            }
+            self.publish(plan.end);
+            for (z, bytes) in dst.iter_mut().zip(self.buffer.as_chunks::<2>().0) {
+                *z = Format::Cu8.decode(bytes);
+            }
+            return Ok(self.buffer.len() / 2);
+        }
+    }
+    fn tune(&mut self, hz: u64) -> Result<()> {
+        let hz = hz.try_into()?;
+        // SAFETY: only the worker holding this handle issues commands.
+        ensure!(
+            unsafe { sdr_tune(self.driver.as_ptr(), hz) },
+            "RTL-SDR tuning failed"
+        );
+        self.skip_backlog();
+        Ok(())
+    }
+    fn configure_rtl(&mut self, cfg: &SourceConfig) -> Result<()> {
+        let setting = gain(cfg)?;
+        // SAFETY: only the worker holding this handle issues commands.
+        ensure!(
+            unsafe { sdr_gain(self.driver.as_ptr(), setting) },
+            "RTL-SDR gain failed"
+        );
+        Ok(())
+    }
+}

@@ -401,6 +401,8 @@ impl SourceConfig {
                 any(target_os = "linux", target_os = "macos", target_os = "windows")
             ))]
             Input::Rtl => rtl::open(self),
+            #[cfg(target_os = "ios")]
+            Input::Rtl => crate::ipad::usb::open(self),
             #[cfg(feature = "soapy")]
             Input::Soapy => soapy::open(self),
             #[cfg(feature = "audio")]

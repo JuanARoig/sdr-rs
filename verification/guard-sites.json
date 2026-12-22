@@ -579,7 +579,7 @@
   [
     "androidLiveConfig",
     "android",
-    "fn rtl::<impl at src/source.rs:789:5: 789:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:791:5: 791:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -590,7 +590,7 @@
   [
     "desktopLiveConfig",
     "desktop",
-    "fn rtl::<impl at src/source.rs:789:5: 789:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:791:5: 791:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -671,7 +671,7 @@
   [
     "usbReadBeforePeriodCheck",
     "android",
-    "fn rtl::<impl at src/source.rs:789:5: 789:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:791:5: 791:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       1
     ],
@@ -682,7 +682,7 @@
   [
     "usbPeriodCheckBeforeSuccess",
     "android",
-    "fn rtl::<impl at src/source.rs:789:5: 789:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:791:5: 791:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       13
     ],
@@ -2459,6 +2459,150 @@
       57,
       92,
       109
+    ]
+  ],
+  [
+    "ipadReceiverBeforeStart",
+    "ipad",
+    "fn sdr_begin::{closure#0}(_1: {closure@src/ipad/app.rs:49:11: 49:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
+    [
+      15
+    ],
+    [
+      33
+    ]
+  ],
+  [
+    "ipadReceiverBeforeAdjustment",
+    "ipad",
+    "fn sdr_adjust::{closure#0}(_1: {closure@src/ipad/app.rs:91:11: 91:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
+    [
+      4
+    ],
+    [
+      12,
+      17
+    ]
+  ],
+  [
+    "ipadGainBeforeConnect",
+    "ipad",
+    "fn usb::open(_1: &source::SourceConfig) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    [
+      5
+    ],
+    [
+      9
+    ]
+  ],
+  [
+    "ipadCenterBeforeConnect",
+    "ipad",
+    "fn usb::open(_1: &source::SourceConfig) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
+    [
+      1
+    ],
+    [
+      9
+    ]
+  ],
+  [
+    "ipadWindowBeforeRead",
+    "ipad",
+    "fn usb::<impl at src/ipad/usb.rs:116:1: 116:22>::read(_1: &mut usb::Radio, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      16
+    ],
+    [
+      24
+    ]
+  ],
+  [
+    "ipadRecheckBeforePublish",
+    "ipad",
+    "fn usb::<impl at src/ipad/usb.rs:116:1: 116:22>::read(_1: &mut usb::Radio, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      29
+    ],
+    [
+      31
+    ]
+  ],
+  [
+    "ipadPublishBeforeDecode",
+    "ipad",
+    "fn usb::<impl at src/ipad/usb.rs:116:1: 116:22>::read(_1: &mut usb::Radio, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      31
+    ],
+    [
+      40
+    ]
+  ],
+  [
+    "ipadPairsBeforeDecode",
+    "ipad",
+    "fn usb::<impl at src/ipad/usb.rs:116:1: 116:22>::read(_1: &mut usb::Radio, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      34
+    ],
+    [
+      40
+    ]
+  ],
+  [
+    "ipadSpaceBeforeCopy",
+    "ipad",
+    "fn usb::<impl at src/ipad/usb.rs:83:1: 83:11>::copy_pairs(_1: &mut usb::Radio, _2: &ipad::Window) -> std::result::Result<(), anyhow::Error> {",
+    [
+      2
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "ipadSplitBeforeCopy",
+    "ipad",
+    "fn usb::<impl at src/ipad/usb.rs:83:1: 83:11>::copy_pairs(_1: &mut usb::Radio, _2: &ipad::Window) -> std::result::Result<(), anyhow::Error> {",
+    [
+      0
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "ipadGainBeforeControl",
+    "ipad",
+    "fn usb::<impl at src/ipad/usb.rs:116:1: 116:22>::configure_rtl(_1: &mut usb::Radio, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    [
+      0
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "ipadFrequencyBeforeTune",
+    "ipad",
+    "fn usb::<impl at src/ipad/usb.rs:116:1: 116:22>::tune(_1: &mut usb::Radio, _2: u64) -> std::result::Result<(), anyhow::Error> {",
+    [
+      0
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "ipadCaptureBeforeMix",
+    "ipad",
+    "fn dsp::<impl at src/dsp.rs:520:1: 520:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
+    [
+      5
+    ],
+    [
+      20
     ]
   ],
   [
