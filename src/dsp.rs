@@ -45,6 +45,14 @@ impl Mode {
             Self::RAW => 40000,
         }
     }
+    pub fn max_bandwidth(self) -> u32 {
+        match self {
+            Self::WFM => 250_000,
+            Self::NFM => 50_000,
+            Self::RAW => 192_000,
+            _ => 46_000,
+        }
+    }
     pub fn min_bandwidth(self) -> u32 {
         if self == Self::CW { 50 } else { 100 }
     }
@@ -77,6 +85,7 @@ impl Route {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vfo {
+    pub disabled: bool,
     pub name: String,
     /// Decoder and I/Q-only receivers stay out of the mixed audio bus.
     #[serde(default)]
@@ -190,6 +199,7 @@ impl Default for Vfo {
     fn default() -> Self {
         Self {
             fm_follow_bandwidth: false,
+            disabled: false,
             raw_rate_lock: false,
             auxiliary: false,
             modes: Default::default(),
@@ -234,6 +244,11 @@ impl Vfo {
 
     // Integer dial limits, rounded inward. SSB includes the 150 Hz carrier guard.
     pub fn dial_limits(&self, rate: u32) -> Option<(i64, i64)> {
+        // A disabled receiver has no occupied band. In spectrum-only
+        // operation the dial moves the input center, even on narrow captures.
+        if self.disabled {
+            return Some((0, 0));
+        }
         let half = i64::from(rate / 2);
         let bw = i64::from(self.bandwidth);
         let (left, right) = match self.mode {
@@ -276,12 +291,14 @@ impl Vfo {
     }
     pub fn match_monitor(&mut self, hz: u32) {
         if self.mode == Mode::RAW && self.raw_rate_lock {
-            self.bandwidth = hz.clamp(8000, AUDIO_RATE);
+            self.bandwidth = hz.clamp(8000, Mode::RAW.max_bandwidth());
         }
     }
     fn fm_deviation(&self) -> f32 {
         if self.fm_follow_bandwidth {
-            self.bandwidth.clamp(self.mode.min_bandwidth(), 350000) as f32 * 0.5
+            self.bandwidth
+                .clamp(self.mode.min_bandwidth(), self.mode.max_bandwidth()) as f32
+                * 0.5
         } else if self.mode == Mode::WFM {
             75000.
         } else {
@@ -436,6 +453,7 @@ struct Detector {
     phase: f32,
     blend: f32,
     rds: Option<Box<crate::rds::Decoder>>,
+    tone_half: Option<f32>,
 }
 fn pole(hz: u32) -> f32 {
     let a = TAU * hz as f32 / AUDIO_RATE as f32;
@@ -458,7 +476,13 @@ impl Detector {
                 let audio = (x * self.previous.conj()).arg() * (rate / (TAU * dev));
                 self.previous = x;
                 if let Some(ctcss) = &mut self.ctcss {
-                    ctcss.push(audio);
+                    if rate == AUDIO_RATE as f32 {
+                        ctcss.push(audio);
+                    } else if let Some(last) = self.tone_half.take() {
+                        ctcss.push((last + audio) * 0.5);
+                    } else {
+                        self.tone_half = Some(audio);
+                    }
                 }
                 if let Some(rds) = &mut self.rds {
                     rds.push(audio);
@@ -545,6 +569,7 @@ pub struct Channel {
     rate: u32,
     frame_phase: u64,
     pending: Option<Frame>,
+    pub(crate) monitor_level: Option<f32>,
 }
 impl Channel {
     pub fn new(config: &Vfo, sample_rate: u32) -> Self {
@@ -552,12 +577,17 @@ impl Channel {
     }
     pub(crate) fn with_phase(config: &Vfo, sample_rate: u32, frame_phase: u64) -> Self {
         assert!(frame_phase < sample_rate as u64);
-        let bw = config.bandwidth.clamp(config.mode.min_bandwidth(), 350000);
+        let bw = config
+            .bandwidth
+            .clamp(config.mode.min_bandwidth(), config.mode.max_bandwidth());
         let shift = config.mode.shift(bw);
-        let rate = if config.mode == Mode::WFM {
-            240000
-        } else {
-            AUDIO_RATE
+        // Keep an integer multiple of the shared audio clock. The extra
+        // headroom leaves room for the filter transition at the top of FM.
+        let rate = match config.mode {
+            Mode::WFM if bw > 225_000 => 6 * AUDIO_RATE,
+            Mode::WFM => 5 * AUDIO_RATE,
+            Mode::NFM if bw > 46_000 => 2 * AUDIO_RATE,
+            _ => AUDIO_RATE,
         };
         let mut div = 1;
         let mut coarse = vec![];
@@ -572,7 +602,7 @@ impl Channel {
             _ => 127,
         };
         // A newly added or retuned VFO must join the session's audio clock.
-        // WFM has five intermediate samples per frame. Split the fractional
+        // FM has an integral number of intermediate samples per frame. Split the fractional
         // frame between the channel and audio stages without rounding.
         let mut channel = Resampler::new(sample_rate, div, rate, bw as f32 * 0.5, taps);
         let intermediate = frame_phase * (rate / AUDIO_RATE) as u64;
@@ -608,13 +638,15 @@ impl Channel {
             detector: Detector {
                 ctcss: (config.mode == Mode::NFM && config.ctcss.is_some()).then(Box::default),
                 nr: FmFilter::new(config.nr_preset, rate),
-                rds: (config.mode == Mode::WFM && config.decode_rds).then(Box::default),
+                rds: (config.mode == Mode::WFM && config.decode_rds)
+                    .then(|| Box::new(crate::rds::Decoder::at_rate(rate))),
                 ..Default::default()
             },
             rate,
             audio,
             frame_phase,
             pending: None,
+            monitor_level: None,
         }
     }
     pub fn update(&mut self, config: &Vfo, rate: u32) {
@@ -649,6 +681,12 @@ impl Channel {
             .as_ref()?
             .station_with_updates(self.config.incremental_rds)
     }
+    pub fn symbols(&self) -> Vec<f32> {
+        self.detector
+            .rds
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.symbols())
+    }
     pub fn details(&self) -> Option<crate::rds::Details> {
         self.detector.rds.as_ref()?.details()
     }
@@ -656,9 +694,11 @@ impl Channel {
         self.detector.ctcss.as_ref()?.tone
     }
     pub fn level(&self) -> f32 {
-        10. * self.detector.level.max(1e-15).log10()
+        self.monitor_level
+            .unwrap_or_else(|| 10. * self.detector.level.max(1e-15).log10())
     }
     pub fn process(&mut self, input: &[C], out: &mut Vec<Frame>) {
+        self.monitor_level = None;
         out.clear();
         let ticks = self.frame_phase as u128 + input.len() as u128 * AUDIO_RATE as u128;
         let due = (ticks / self.channel.input as u128) as usize;
@@ -1039,4 +1079,104 @@ fn compatible_bandwidth_tracks_dial_and_mode_changes() {
     assert_eq!(v.bandwidth, AUDIO_RATE);
     v.set_mode(Mode::WFM);
     assert_eq!(v.bandwidth, 150000);
+}
+
+/// At high output rates the RAW monitor must tap the baseband *before*
+/// the 48 kHz recording mixer. The two stereo channels are I and Q.
+#[cfg(any(feature = "audio", test))]
+pub(crate) struct WideBus {
+    pub rate: u32,
+    taps: std::collections::HashMap<usize, Tap>,
+    temp: Vec<C>,
+    raw: Vec<Frame>,
+    normal: AudioRate,
+    pending: std::collections::VecDeque<Frame>,
+}
+#[cfg(any(feature = "audio", test))]
+impl WideBus {
+    pub fn new(rate: u32) -> anyhow::Result<Self> {
+        Ok(Self {
+            rate,
+            taps: Default::default(),
+            temp: vec![],
+            raw: vec![],
+            normal: AudioRate::new(rate)?,
+            pending: Default::default(),
+        })
+    }
+    pub fn add(&mut self, i: usize, v: &Vfo, input: u32, iq: &[C]) -> anyhow::Result<f32> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.taps.entry(i) {
+            entry.insert(Tap::new(input, self.rate, v.offset)?);
+        }
+        self.taps.get_mut(&i).unwrap().process(iq, &mut self.temp);
+        // Measure the same band we deliver to the speaker. The recording
+        // mixer discards signals outside its 48 kHz passband.
+        let power =
+            self.temp.iter().map(|z| z.norm_sqr()).sum::<f32>() / self.temp.len().max(1) as f32;
+        let level = 10. * power.max(1e-15).log10();
+        self.raw.resize(self.temp.len(), [0.; 2]);
+        if !v.muted && (v.squelch <= -120. || level >= v.squelch) {
+            for (pair, z) in self.raw.iter_mut().zip(&self.temp) {
+                let [l, r] = v.route.apply([z.re * v.volume, z.im * v.volume]);
+                pair[0] += l;
+                pair[1] += r;
+            }
+        }
+        Ok(level)
+    }
+    pub fn finish(&mut self, standard: &[Frame]) -> &[Frame] {
+        self.pending.extend(self.normal.convert(standard));
+        for pair in &mut self.raw {
+            let [l, r] = self.pending.pop_front().unwrap_or_default();
+            pair[0] = (pair[0] + l).clamp(-1., 1.);
+            pair[1] = (pair[1] + r).clamp(-1., 1.);
+        }
+        &self.raw
+    }
+    pub fn begin(&mut self) {
+        self.raw.clear();
+    }
+}
+#[test]
+fn wide_raw_preserves_positive_and_negative_frequencies_above_24khz() {
+    for rate in [96000, 192000] {
+        for tone in [-32000., 32000.] {
+            let v = Vfo {
+                mode: Mode::RAW,
+                bandwidth: rate,
+                offset: 40000,
+                squelch: -20.,
+                volume: 1.,
+                route: Route::Stereo,
+                ..Default::default()
+            };
+            let samples: Vec<_> = (0..38400)
+                .map(|i| C::from_polar(0.5, TAU * (tone + 40000.) * i as f32 / 384000.))
+                .collect();
+            let mut bus = WideBus::new(rate).unwrap();
+            bus.begin();
+            let db = bus.add(0, &v, 384000, &samples).unwrap();
+            assert!((-7. ..-5.).contains(&db), "{db} dBFS");
+            let out = bus.finish(&vec![[0.; 2]; 4800]);
+            assert_eq!(out.len(), rate as usize / 10);
+            let freq = out[200..]
+                .windows(2)
+                .map(|s| (C::new(s[1][0], s[1][1]) * C::new(s[0][0], -s[0][1])).arg())
+                .sum::<f32>()
+                * rate as f32
+                / TAU
+                / (out.len() - 201) as f32;
+            assert!((freq - tone).abs() < 30., "{freq}");
+            assert!(out[401][0].hypot(out[401][1]) > 0.42);
+            bus.begin();
+            bus.add(0, &Vfo { muted: true, ..v }, 384000, &samples)
+                .unwrap();
+            assert!(
+                bus.finish(&vec![[0.; 2]; 4800])
+                    .iter()
+                    .flatten()
+                    .all(|&v| v == 0.)
+            );
+        }
+    }
 }

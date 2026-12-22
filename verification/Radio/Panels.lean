@@ -144,8 +144,13 @@ theorem choiceBound {value upper count : Nat} (h : value ≤ upper)
 
 theorem textBudget : PANEL_ITEMS * MAX_TEXT_BYTES = 16384 := by decide
 theorem fftPeriod {fps : Nat} (h : 1 ≤ fps ∧ fps ≤ MAX_FPS) :
-    8333333 ≤ 1000000000 / fps := by
+    4166666 ≤ 1000000000 / fps := by
   unfold MAX_FPS at h
+  apply (Nat.le_div_iff_mul_le h.1).mpr
+  omega
+
+theorem standardPeriod {fps : Nat} (h : 1 ≤ fps ∧ fps ≤ 120) :
+    8333333 ≤ 1000000000 / fps := by
   apply (Nat.le_div_iff_mul_le h.1).mpr
   omega
 

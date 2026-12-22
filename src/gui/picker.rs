@@ -65,3 +65,51 @@ pub(super) fn browse(ui: &mut egui::Ui, path: &mut String, folder: bool) -> bool
     }
     false
 }
+
+#[cfg(not(target_os = "android"))]
+pub(super) fn lists() -> std::io::Result<Vec<PathBuf>> {
+    use std::process::Command;
+    #[cfg(target_os = "macos")]
+    let out = Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            r#"set files to choose file of type {"public.json"} with multiple selections allowed
+set resultText to ""
+repeat with f in files
+set resultText to resultText & POSIX path of f & linefeed
+end repeat
+return resultText"#,
+        ])
+        .output()?;
+    #[cfg(windows)]
+    let out=Command::new("powershell.exe").args(["-NoProfile","-STA","-Command","Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $d=New-Object Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='JSON|*.json'; if($d.ShowDialog() -eq 'OK'){$d.FileNames}"]).output()?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let out = Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--multiple",
+            "--separator=\n",
+            "--file-filter=*.json",
+        ])
+        .output()
+        .or_else(|_| {
+            Command::new("kdialog")
+                .args([
+                    "--getopenfilename",
+                    ".",
+                    "*.json",
+                    "--multiple",
+                    "--separate-output",
+                ])
+                .output()
+        })?;
+    if !out.status.success() {
+        return Ok(vec![]);
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}

@@ -87,7 +87,7 @@ fn boundary(items: &[Widget], column: bool) -> usize {
 
 // Use the original labels for outgoing actions, even in nested tables.
 fn render(ui: &mut Ui, items: &mut [Widget], actions: &mut Vec<Action>) {
-    use eframe::egui::{CollapsingHeader, Grid};
+    use eframe::egui::Grid;
     let mut i = 0;
     let mut cell = 0;
     let mut width = None;
@@ -109,10 +109,25 @@ fn render(ui: &mut Ui, items: &mut [Widget], actions: &mut Vec<Action>) {
                     .next()
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Settings");
-                CollapsingHeader::new(title)
-                    .id_salt(("popup", i))
-                    .open(open.then_some(true))
-                    .show(ui, |ui| render(ui, &mut items[i + 1..end], actions));
+                let state = key.with("visible");
+                let mut visible =
+                    open || ui.data_mut(|m| m.get_temp::<bool>(state).unwrap_or(false));
+                if ui.button(title).clicked() {
+                    visible = true;
+                }
+                if visible {
+                    let result = eframe::egui::Modal::new(state).show(ui.ctx(), |ui| {
+                        ui.heading(title);
+                        eframe::egui::ScrollArea::vertical()
+                            .max_height(ui.ctx().screen_rect().height() * 0.7)
+                            .show(ui, |ui| render(ui, &mut items[i + 1..end], actions));
+                        if ui.button("Close").clicked() {
+                            ui.close();
+                        }
+                    });
+                    visible = !result.should_close();
+                }
+                ui.data_mut(|m| m.insert_temp(state, visible));
                 i = end;
             }
             (0x93, [_, Int(n), ..]) | (0x82, [Int(n), ..]) if *n > 1 || code == 0x93 => {
@@ -182,4 +197,43 @@ fn render(ui: &mut Ui, items: &mut [Widget], actions: &mut Vec<Action>) {
         }
         i += 1;
     }
+}
+
+#[test]
+fn remote_popup_consumes_open_then_dismisses_and_reopens() {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    let mut widgets = [0x90, 0x91, 0x92].map(|code| Widget {
+        code,
+        disabled: false,
+        args: vec![Text("Radio##popup".into())],
+    });
+    let frame = |widgets: &mut [Widget], escape: bool| {
+        let mut input = egui::RawInput::default();
+        if escape {
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+        }
+        let mut visible = false;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(show(ui, widgets).is_empty());
+                let state = ui
+                    .make_persistent_id(("open", "Radio##popup"))
+                    .with("visible");
+                visible = ui.data(|m| m.get_temp::<bool>(state).unwrap_or(false));
+            });
+        });
+        visible
+    };
+    assert!(frame(&mut widgets, false));
+    assert_eq!(widgets[0].code, 0xff);
+    assert!(!frame(&mut widgets, true));
+    widgets[0].code = 0x90;
+    assert!(frame(&mut widgets, false));
 }

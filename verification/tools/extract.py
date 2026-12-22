@@ -568,6 +568,7 @@ checks += [
 for profile in ["desktop", "android"]:
     for name, fn, gate, op in [
         ("ImportRate", r"gui::profile::load\(", r"validate_rate\(", r"Settings::validate\("),
+        ("BookmarkMaximum", r"tune_bookmark\(", r"Mode::max_bandwidth\(", r"Vfo::set_mode\("),
         ("BookmarkWidth", r"tune_bookmark\(", r"Mode::min_bandwidth\(", r"Vfo::set_mode\("),
         ("ScanBounds", r"scan::.*::validate\(_1: ScanRange,", r"Vfo::dial_limits\(", r" = inside\("),
         ("RecorderCommit", r"sink::.*::configure\(_1: &mut Recorders,", r"RangeInclusive::<f32>::contains", r"Recorders::commit\("),
@@ -599,7 +600,9 @@ for profile in ["desktop", "android"]:
         ("BridgeLevel", r"(?:native::)?bridge::.*::parse\(_1: &mut Bridge\)", r" = Le\(.*const 16f32", r"VecDeque.*::push_back\("),
         ("FicGroup", r"fibs\(", r"::as_chunks::<2304>", r" = viterbi\("),
         ("FibCrc", r"fibs\(", r" = crc\(", r"Vec::<\[u8; 32\]>::push\("),
-        ("OverlayLabel", r"plugins::.*::exchange\(", r"Overlay::text\(", r"Vec::<Overlay>::push\("),
+        ("OverlayLabel", r"plugins::.*::exchange\(", r"Overlay::text\(", r"Vec::<Marker>::push\("),
+        ("PlotCount", r"plugins::.*::plots\(", r"TryFrom<i32>>::try_from\(", r"::to_vec\("),
+        ("PlotValues", r"plugins::.*::plots\(", r"Iterator>::all::<", r"::to_vec\("),
         ("MessageResult", r"plugins::.*::exchange\(", r" = Eq\(.*const 1_i32", r"Vec::<\(usize, Message\)>::push\("),
         ("LabelEncoding", r"plugins::.*::text\(_1: &Overlay\)", r"from_utf8\(", r"::chars\("),
         ("UdpRoute", r"stream::.*::open\(_1: &stream::Route,", r"Route::validate\(", r"UdpSink::open\("),

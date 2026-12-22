@@ -1214,14 +1214,14 @@ fn power_cycle_releases_and_reopens_live_input() -> Result<()> {
 
 #[test]
 fn display_refresh_rates_and_capture_lengths() -> Result<()> {
-    for fps in [0, 1, 60, 90, 120, 121] {
+    for fps in [0, 1, 60, 90, 120, 121, 144, 240, 241] {
         let s = Settings {
             audio: false,
             fft_fps: fps,
             ..Default::default()
         };
-        assert_eq!(s.validate().is_ok(), (1..=120).contains(&fps));
-        if matches!(fps, 60 | 120) {
+        assert_eq!(s.validate().is_ok(), (1..=240).contains(&fps));
+        if matches!(fps, 60 | 120 | 240) {
             let report = run(
                 s,
                 RunOptions {
@@ -1233,4 +1233,195 @@ fn display_refresh_rates_and_capture_lengths() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn spectrum_only_captures_iq_and_restores_the_last_radio() -> Result<()> {
+    let mut s = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    s.tuning.vfos[0].disabled = true;
+    assert!(sdr_rs::engine::select_frequency(
+        &mut s.tuning,
+        0,
+        99900000,
+        1024000,
+        true
+    ));
+    assert_eq!(s.tuning.center, 99900000);
+    assert_eq!(s.tuning.vfos[0].dial_limits(8000), Some((0, 0)));
+    assert!(!sdr_rs::engine::select_frequency(
+        &mut s.tuning,
+        0,
+        100000000,
+        8000,
+        false
+    ));
+    assert_eq!(s.tuning.center, 99900000);
+    let file = std::env::temp_dir().join(format!("spectrum-only-{}.wav", std::process::id()));
+    let report = run(
+        s.clone(),
+        RunOptions {
+            seconds: Some(0.125),
+            record: Paths {
+                audio: None,
+                iq: Some(file.clone()),
+            },
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(report.levels, [-150.]);
+    assert_eq!(
+        hound::WavReader::open(&file)?.duration(),
+        report.samples as u32
+    );
+    fs::remove_file(file)?;
+    s.tuning.vfos[0].disabled = false;
+    let report = run(
+        s,
+        RunOptions {
+            seconds: Some(0.125),
+            ..Default::default()
+        },
+    )?;
+    assert!(report.levels[0] > -150.);
+    Ok(())
+}
+
+// This opt-in check needs a graphical desktop, an SDR++ runtime and the
+// matching panel adapter. It uses the demo source with audio disabled.
+#[cfg(feature = "gui")]
+mod live_companion {
+    use sdr_rs::engine::{Control, Event, RunOptions, Session, Settings};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn companion_edit_keeps_original_view() -> anyhow::Result<()> {
+        if std::env::var_os("SDR_RS_TEST_COMPANION").is_none() {
+            return Ok(());
+        }
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let mut config = Settings {
+            audio: false,
+            ..Default::default()
+        };
+        config.extra.view_port = Some(listener.local_addr()?.port());
+        let first = "meteor_demodulator=East".to_string();
+        config.extra.sdrpp_plugins = vec![first.clone()];
+        let session = Session::start(
+            config,
+            RunOptions {
+                realtime: true,
+                seconds: Some(30.),
+                ..Default::default()
+            },
+        );
+        let check = || -> anyhow::Result<()> {
+            for event in session.events.try_iter() {
+                match event {
+                    Event::Ended(e) => anyhow::bail!("Early exit {:?}", e.err()),
+                    Event::Warning(msg) if !msg.contains("queue full") => {
+                        anyhow::bail!("Warning {msg}")
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        };
+        let start = Instant::now();
+        let mut conn = loop {
+            check()?;
+            if let Ok((s, _)) = listener.accept() {
+                break s;
+            }
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(15),
+                "Panel never connected"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        conn.set_nonblocking(false)?;
+        conn.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let mut last = 0;
+        for batch in 0..3 {
+            for _ in 0..8 {
+                let mut req = [0i32; 8];
+                req[0] = -1;
+                req[1] = -1;
+                conn.write_all(&req.map(i32::to_le_bytes).concat())?;
+                let mut header = [0; 8];
+                conn.read_exact(&mut header)?;
+                let w = u32::from_le_bytes(header[..4].try_into()?) as usize;
+                let h = u32::from_le_bytes(header[4..].try_into()?) as usize;
+                assert!((1..=2048).contains(&w) && (1..=1536).contains(&h));
+                conn.read_exact(&mut vec![0; w * h * 4])?;
+                std::thread::sleep(Duration::from_millis(80));
+                check()?;
+            }
+            let display = session.display.try_iter().last().unwrap();
+            let samples = display.samples;
+            let expected = if batch == 1 { 2 } else { 1 };
+            let mut count = display.companion_count;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while count != expected && Instant::now() < deadline {
+                check()?;
+                count = session
+                    .display
+                    .recv_timeout(Duration::from_secs(2))?
+                    .companion_count;
+            }
+            assert_eq!(count, expected);
+            assert!(samples > last);
+            eprintln!("phase {batch} samples {samples}");
+            last = samples;
+            if batch < 2 {
+                let mut modules = vec![first.clone()];
+                if batch == 0 {
+                    modules.push("meteor_demodulator=West".into());
+                }
+                session
+                    .commands
+                    .send(Control::Plugins {
+                        dsp: vec![],
+                        modules,
+                        view_port: None,
+                        return_mode: String::new(),
+                    })
+                    .unwrap();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn raw_lock_checks_the_selected_monitor_rate() {
+    for (width, accepted) in [("96000", true), ("48000", false)] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sdr-rs"))
+            .args([
+                "--seconds",
+                "0.01",
+                "--mode",
+                "raw",
+                "--raw-rate-lock",
+                "--portaudio",
+                "--portaudio-rate",
+                "96000",
+                "--bandwidth",
+                width,
+            ])
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), accepted, "{message}");
+        if !accepted {
+            assert!(message.contains("monitor rate"), "{message}");
+        }
+    }
 }

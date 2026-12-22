@@ -21,6 +21,7 @@ pub(super) struct View {
     link: Option<Link>,
     texture: Option<egui::TextureHandle>,
     pending: Input,
+    text: std::collections::VecDeque<char>,
     waiting: bool,
 }
 
@@ -93,6 +94,7 @@ impl View {
                 texture: None,
                 pending: [-1, -1, 0, 0, 0, 0, 0, 0],
                 waiting: false,
+                text: Default::default(),
             },
             port,
         ))
@@ -174,27 +176,34 @@ impl View {
                         }
                         if response.has_focus() {
                             use egui::Key::*;
-                            for (bit, k) in
-                                [Backspace, Enter, Escape, ArrowLeft, ArrowRight, Delete, Tab]
-                                    .into_iter()
-                                    .enumerate()
+                            for (bit, k) in [
+                                Backspace, Enter, Escape, ArrowLeft, ArrowRight, Delete, Tab,
+                                ArrowUp, ArrowDown, Home, End, PageUp, PageDown, Insert, Space, A,
+                                C, X, Z, Y,
+                            ]
+                            .into_iter()
+                            .enumerate()
                             {
                                 if i.key_down(k) || i.key_pressed(k) {
                                     p[5] |= 1 << bit
                                 }
                             }
-                            for event in &i.events {
-                                if let egui::Event::Text(s) = event
-                                    && let Some(c) = s.chars().next()
-                                {
-                                    p[4] = c as i32;
-                                }
-                            }
+                            p[6] = i32::from(i.modifiers.ctrl)
+                                | i32::from(i.modifiers.shift) << 1
+                                | i32::from(i.modifiers.alt) << 2
+                                | i32::from(i.modifiers.mac_cmd) << 3;
+                            queue_text(&mut self.text, &i.events);
+                        } else {
+                            p[5] = 0;
+                            p[6] = 16;
+                            self.text.clear();
                         }
                     });
                 });
         }
         if visible && !self.waiting {
+            p[4] = self.text.pop_front().map_or(0, |ch| ch as i32);
+            p[7] = self.text.pop_front().map_or(0, |ch| ch as i32);
             link.send
                 .try_send(*p)
                 .map_err(|_| io::ErrorKind::BrokenPipe)?;
@@ -222,4 +231,30 @@ fn frame_orientation_and_bounds() {
             io::ErrorKind::InvalidData
         );
     }
+}
+
+fn queue_text(queue: &mut std::collections::VecDeque<char>, events: &[egui::Event]) {
+    for event in events {
+        if let egui::Event::Text(s)
+        | egui::Event::Paste(s)
+        | egui::Event::Ime(egui::ImeEvent::Commit(s)) = event
+        {
+            queue.extend(s.chars().take(16384usize.saturating_sub(queue.len())));
+        }
+    }
+}
+#[test]
+fn pasted_and_composed_text_keeps_order_with_bounded_backlog() {
+    let mut q = std::collections::VecDeque::new();
+    queue_text(
+        &mut q,
+        &[
+            egui::Event::Text("FM".into()),
+            egui::Event::Paste(" café ".into()),
+            egui::Event::Ime(egui::ImeEvent::Commit("東京".into())),
+        ],
+    );
+    assert_eq!(q.iter().collect::<String>(), "FM café 東京");
+    queue_text(&mut q, &[egui::Event::Paste("x".repeat(20000))]);
+    assert_eq!(q.len(), 16384);
 }

@@ -1,5 +1,5 @@
 //! Recover broadcast FM RDS program service names and RadioText.
-//! The FM discriminator runs at 240 kHz. Mix down the 57 kHz subcarrier,
+//! The FM discriminator runs at 240 or 288 kHz. Mix down the 57 kHz subcarrier,
 //! integrate to 19 kHz, and try each of the 16 biphase symbol timings.
 use rustfft::num_complex::Complex32 as C;
 use std::f32::consts::TAU;
@@ -314,7 +314,10 @@ impl Details {
 }
 pub struct Decoder {
     details: Details,
-    carrier: [C; 80],
+    carrier: Vec<C>,
+    rate_khz: u32,
+    plot: std::collections::VecDeque<f32>,
+    plot_prev: C,
     position: usize,
     clock: u32,
     integral: C,
@@ -338,9 +341,12 @@ pub struct Decoder {
 impl Default for Decoder {
     fn default() -> Self {
         Self {
-            carrier: std::array::from_fn(|i| {
-                C::from_polar(1., -TAU * ((19 * i) % 80) as f32 / 80.)
-            }),
+            carrier: (0..80)
+                .map(|i| C::from_polar(1., -TAU * ((19 * i) % 80) as f32 / 80.))
+                .collect(),
+            rate_khz: 240,
+            plot: Default::default(),
+            plot_prev: C::ZERO,
             position: 0,
             clock: 0,
             integral: C::ZERO,
@@ -365,19 +371,40 @@ impl Default for Decoder {
     }
 }
 impl Decoder {
+    pub(crate) fn at_rate(rate: u32) -> Self {
+        let mut decoder = Self::default();
+        if rate == 288000 {
+            decoder.rate_khz = 288;
+            decoder.carrier = (0..96)
+                .map(|i| C::from_polar(1., -TAU * ((19 * i) % 96) as f32 / 96.))
+                .collect();
+        }
+        decoder
+    }
+    pub(crate) fn symbols(&self) -> Vec<f32> {
+        self.plot.iter().copied().collect()
+    }
     pub fn push(&mut self, mpx: f32) {
         self.integral += self.carrier[self.position] * mpx;
-        self.position = (self.position + 1) % 80;
+        self.position = (self.position + 1) % self.carrier.len();
         self.clock += 19;
-        if self.clock < 240 {
+        if self.clock < self.rate_khz {
             return;
         }
-        self.clock -= 240;
+        self.clock -= self.rate_khz;
         self.history[self.phase] = std::mem::take(&mut self.integral);
         self.phase = (self.phase + 1) % 16;
         let mut symbol = C::ZERO;
         for i in 0..8 {
             symbol += self.history[(self.phase + i) % 16] - self.history[(self.phase + i + 8) % 16];
+        }
+        if self.phase == 0 {
+            let delta = symbol * self.plot_prev.conj();
+            self.plot_prev = symbol;
+            if self.plot.len() == 256 {
+                self.plot.pop_front();
+            }
+            self.plot.push_back(delta.re / delta.norm().max(1e-10));
         }
         // Several phases can recover one group. Groups are 104 bits
         // (1664 ticks) apart. Allow for clock and phase drift.
@@ -609,31 +636,34 @@ mod tests {
             }
         }
         signs.extend([1.; 3]);
-        let mut phase = 0.;
-        let mut input = vec![];
-        let rate = 240000;
-        for i in 0..signs.len() * rate * 2 / 2375 {
-            let t = i as f64 / rate as f64;
-            let symbol = t * 1187.5;
-            let biphase = if symbol.fract() < 0.5 { 1. } else { -1. };
-            let mpx = 0.14 * (std::f64::consts::TAU * 1000. * t).sin()
-                + 0.05
-                    * biphase
-                    * signs[symbol as usize]
-                    * (std::f64::consts::TAU * 57000. * t + 0.3).sin();
-            phase += std::f64::consts::TAU * 75000. * mpx / rate as f64;
-            input.push(C::from_polar(0.6, phase as f32));
+        for (rate, bandwidth) in [(240000, 180000), (288000, 250000)] {
+            let mut phase = 0.;
+            let mut input = vec![];
+
+            for i in 0..signs.len() * rate * 2 / 2375 {
+                let t = i as f64 / rate as f64;
+                let symbol = t * 1187.5;
+                let biphase = if symbol.fract() < 0.5 { 1. } else { -1. };
+                let mpx = 0.14 * (std::f64::consts::TAU * 1000. * t).sin()
+                    + 0.05
+                        * biphase
+                        * signs[symbol as usize]
+                        * (std::f64::consts::TAU * 57000. * t + 0.3).sin();
+                phase += std::f64::consts::TAU * 75000. * mpx / rate as f64;
+                input.push(C::from_polar(0.6, phase as f32));
+            }
+            let mut rx = Channel::new(
+                &Vfo {
+                    mode: Mode::WFM,
+                    bandwidth,
+                    ..Default::default()
+                },
+                rate as u32,
+            );
+            rx.process(&input, &mut vec![]);
+            assert_eq!(rx.details().unwrap().groups, 5);
+            assert_eq!(rx.station().as_deref(), Some("1234  RUST FM  TEST"));
+            assert_eq!(rx.symbols().len(), 256);
         }
-        let mut rx = Channel::new(
-            &Vfo {
-                mode: Mode::WFM,
-                bandwidth: 180000,
-                ..Default::default()
-            },
-            rate as u32,
-        );
-        rx.process(&input, &mut vec![]);
-        assert_eq!(rx.details().unwrap().groups, 5);
-        assert_eq!(rx.station().as_deref(), Some("1234  RUST FM  TEST"));
     }
 }

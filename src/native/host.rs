@@ -169,6 +169,35 @@ fn launch(bin: &std::path::Path, config: &mut serde_json::Value) -> Result<Comma
             res.is_dir() && lib.is_dir(),
             "Missing runtime Resources or Frameworks"
         );
+        let manifest = dir.join("runtime.json");
+        if manifest.is_file() {
+            let info: serde_json::Value = serde_json::from_slice(&fs::read(manifest)?)?;
+            if let Some(arch) = info["architecture"].as_str() {
+                let host = match std::env::consts::ARCH {
+                    "aarch64" => "arm64",
+                    other => other,
+                };
+                ensure!(
+                    arch == host,
+                    "Installed SDR++ runtime was checked for {arch}. Run tools/adapters.py with the matching {host} runtime"
+                );
+            }
+            let version = info["version"]
+                .as_str()
+                .context("Missing installed runtime version")?;
+            let core = lib.join(format!(
+                "{}sdrpp_core.{}",
+                std::env::consts::DLL_PREFIX,
+                std::env::consts::DLL_EXTENSION
+            ));
+            let binary = fs::read(&core)
+                .with_context(|| format!("Missing SDR++ core {}", core.display()))?;
+            let tag = format!("SDR++ v{version}");
+            ensure!(
+                !version.is_empty() && binary.windows(tag.len()).any(|v| v == tag.as_bytes()),
+                "SDR++ core changed. Recheck the runtime and module versions"
+            );
+        }
         config["resourcesDirectory"] = serde_json::json!(res);
         child.arg("--sdr-rs-core-host");
         let var = if cfg!(target_os = "macos") {
@@ -300,7 +329,72 @@ pub(crate) fn installed() -> Result<Vec<String>> {
 }
 /// C++ decoder/sink modules use the original host ABI. The child gets a
 /// disposable profile and a loopback CF32 stream, never the user's SDR++ root.
+fn module_plan(
+    root: &std::path::Path,
+    old: &[String],
+    new: &[String],
+) -> Result<serde_json::Value> {
+    ensure!(new.len() <= 16, "Up to 16 companion modules");
+    let mut names = std::collections::BTreeSet::new();
+    let mut add = vec![];
+    for item in new {
+        let (id, name) = item.split_once('=').context("Use module=instance")?;
+        ensure!(
+            !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !name.trim().is_empty()
+                && name.len() <= 256
+                && !name.chars().any(char::is_control)
+                && names.insert(name)
+                && name != "Network Source"
+                && name != "sdr-rs view"
+                && !name.starts_with("sdr-rs bridge"),
+            "Invalid, duplicate or reserved module name"
+        );
+        if old.contains(item) {
+            continue;
+        }
+        ensure!(
+            !old.iter()
+                .any(|s| s.split_once('=').is_some_and(|(_, n)| n == name)),
+            "Changing a module under the same name requires restarting"
+        );
+        let path = root.join(format!("{id}.{}", std::env::consts::DLL_EXTENSION));
+        ensure!(
+            path.is_absolute() && path.is_file(),
+            "Missing companion module {}",
+            path.display()
+        );
+        add.push(serde_json::json!({"id":id,"name":name,"path":path}));
+    }
+    let remove: Vec<_> = old
+        .iter()
+        .filter(|s| !new.contains(s))
+        .filter_map(|s| s.split_once('=').map(|(_, name)| name))
+        .collect();
+    Ok(serde_json::json!({"add":add,"remove":remove}))
+}
+#[test]
+fn running_companion_keeps_existing_module_names() {
+    let old = vec![
+        "meteor_demodulator=East".to_string(),
+        "meteor_demodulator=West".to_string(),
+    ];
+    let root = std::env::temp_dir();
+    let plan = module_plan(&root, &old, &old[..1]).unwrap();
+    assert_eq!(plan["remove"], serde_json::json!(["West"]));
+    assert_eq!(plan["add"], serde_json::json!([]));
+    for item in [
+        "other=East",
+        "bad/path=Two",
+        "radio=sdr-rs view",
+        "radio=Network Source",
+    ] {
+        assert!(module_plan(&root, &old, &[item.into()]).is_err());
+    }
+}
 pub(crate) struct Companion {
+    pending: Option<(std::time::Instant, Vec<String>)>,
     pub(crate) bridges: Vec<(usize, super::bridge::Bridge)>,
     host: Host,
     sink: crate::stream::Sink,
@@ -417,6 +511,7 @@ impl Companion {
             }
         }
         if let Some(port) = view_port {
+            child.env("SDR_RS_INSTANCE_DIR", &host.dir);
             main["windowSize"] = serde_json::json!({"w":960,"h":600});
             main["maximized"] = false.into();
             child.env("SDR_RS_VIEW_PORT", port.to_string());
@@ -435,10 +530,53 @@ impl Companion {
                 .spawn()?,
         );
         Ok(Some(Self {
+            pending: None,
             host,
             sink,
             bridges,
         }))
+    }
+    pub fn change(&mut self, old: &[String], new: &[String]) -> Result<()> {
+        ensure!(
+            self.pending.is_none(),
+            "Waiting for the previous module update"
+        );
+        let dir = &self.host.dir;
+        ensure!(
+            dir.join("ready").exists(),
+            "Live changes require an updated embedded panel. Restart to apply changes without one"
+        );
+        let plan = module_plan(&paths()?.1, old, new)?;
+        if plan["add"] == serde_json::json!([]) && plan["remove"] == serde_json::json!([]) {
+            return Ok(());
+        }
+        fs::write(dir.join("change.tmp"), serde_json::to_vec(&plan)?)?;
+        fs::rename(dir.join("change.tmp"), dir.join("change.json"))?;
+        self.pending = Some((std::time::Instant::now(), old.to_vec()));
+        Ok(())
+    }
+    pub fn confirmed_count(&self, requested: usize) -> usize {
+        self.pending
+            .as_ref()
+            .map_or(requested, |(_, prev)| prev.len())
+    }
+    pub fn update_result(&mut self) -> Option<(Vec<String>, String)> {
+        let (when, old) = self.pending.as_ref()?;
+        let file = self.host.dir.join("result");
+        if when.elapsed() < Duration::from_millis(50) {
+            return None;
+        }
+        let msg = match fs::read_to_string(&file) {
+            Ok(s) => {
+                let _ = fs::remove_file(file);
+                s
+            }
+            Err(_) if when.elapsed() < Duration::from_secs(10) => return None,
+            Err(_) => "No response to module change. Restart the companion".to_string(),
+        };
+        let previous = old.clone();
+        self.pending = None;
+        (!msg.is_empty()).then_some((previous, msg))
     }
     pub fn push(&mut self, iq: &[C]) -> Result<bool> {
         ensure!(

@@ -99,15 +99,15 @@ impl ClockMatch {
         }
     }
 
-    fn step(&mut self, rate: u32, queued: usize, incoming: usize) -> u32 {
-        let weight = incoming as f64 / (2. * f64::from(AUDIO_RATE) + incoming as f64);
+    fn step(&mut self, rate: u32, input_rate: u32, queued: usize, incoming: usize) -> u32 {
+        let weight = incoming as f64 / (2. * f64::from(input_rate) + incoming as f64);
         self.average += weight * (queued as f64 - self.average);
         // Correct a sustained 50 ms deficit over five seconds. Keep any pitch
         // adjustment within one percent and the phase accumulator in range.
         let correction = ((self.target as f64 - self.average) / 5.).round() as i32;
         let limit = (rate / 100) as i32;
         rate.saturating_add_signed(correction.clamp(-limit, limit))
-            .min(u32::MAX - (AUDIO_RATE - 1))
+            .min(u32::MAX - (input_rate - 1))
     }
 }
 
@@ -247,18 +247,27 @@ impl Speaker {
             last_log: Instant::now(),
         })
     }
-    pub fn write(&mut self, frames: &[Frame]) -> Result<()> {
+    pub(crate) fn monitor_rate(&self) -> u32 {
+        self.rate
+    }
+    pub fn write(&mut self, frames: &[Frame], input_rate: u32) -> Result<()> {
+        self.phase %= input_rate;
         ensure!(
             !self.state.failed.load(Ordering::Relaxed),
             "Audio device disconnected"
         );
         let step = self.clock.as_mut().map_or(self.rate, |clock| {
-            clock.step(self.rate, self.queue.occupied_len(), frames.len())
+            clock.step(
+                self.rate,
+                input_rate,
+                self.queue.occupied_len(),
+                frames.len(),
+            )
         });
         for &next in frames {
             self.phase += step;
-            while self.phase >= AUDIO_RATE {
-                self.phase -= AUDIO_RATE;
+            while self.phase >= input_rate {
+                self.phase -= input_rate;
                 let k = self.phase as f32 / step as f32;
                 let f = std::array::from_fn(|i| next[i] * (1. - k) + self.prev[i] * k);
                 if self.queue.try_push(f).is_err() {
@@ -449,7 +458,7 @@ mod tests {
                     _ => 1,
                 };
                 for _ in 0..bursts {
-                    let step = clock.step(48000, tx.occupied_len(), 3072);
+                    let step = clock.step(48000, AUDIO_RATE, tx.occupied_len(), 3072);
                     assert!((47520..=48480).contains(&step));
                     phase += step * 3072;
                     let produced = (phase / AUDIO_RATE) as usize;

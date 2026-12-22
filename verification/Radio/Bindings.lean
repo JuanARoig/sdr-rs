@@ -10,6 +10,16 @@ def ipadModes : List Mode := [.NFM, .WFM, .AM, .USB, .LSB, .DSB, .CW, .RAW]
 def ipadWidths : List Nat := [12500, 180000, 10000, 2700, 2700, 5400, 500, 40000]
 def minBandwidth (m : Mode) : Nat := if m = .CW then 50 else 100
 
+def maxBandwidth : Mode → Nat
+  | .WFM => 250000
+  | .NFM => 50000
+  | .RAW => 192000
+  | _ => 46000
+
+theorem maximumFits (m : Mode) :
+    bandwidth m ≤ maxBandwidth m ∧ maxBandwidth m ≤ 350000 := by
+  cases m <;> decide +kernel
+
 theorem modeOrder : ipadModes = receiverModes := by decide +kernel
 theorem noDuplicateModes : receiverModes.Nodup := by decide +kernel
 theorem allModes (m : Mode) : m ∈ receiverModes := by cases m <;> decide +kernel

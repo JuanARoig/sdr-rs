@@ -61,6 +61,7 @@ pub(crate) struct Bridge {
     audio: bool,
     enabled: bool,
     primed: bool,
+    last_frame: Option<std::time::Instant>,
 }
 impl Bridge {
     pub fn listen(slot: usize, mode: &str, child: &mut std::process::Command) -> Result<Self> {
@@ -96,6 +97,7 @@ impl Bridge {
             audio,
             enabled: !mode.is_empty(),
             primed: false,
+            last_frame: None,
         })
     }
     pub fn tick(&mut self, hz: u64, offset: i32) -> Result<()> {
@@ -118,6 +120,7 @@ impl Bridge {
             self.command[12..].copy_from_slice(&self.generation.to_le_bytes());
             self.sent = 0;
             self.samples.clear();
+            self.last_frame = None;
             self.primed = false;
         }
         let s = self.peer.as_mut().unwrap();
@@ -158,6 +161,7 @@ impl Bridge {
                     ensure!(a.abs() <= 16. && b.abs() <= 16., "Invalid bridge samples");
                     self.samples.push_back([a, b]);
                 }
+                self.last_frame = Some(std::time::Instant::now());
                 let limit = if self.audio { 12000 } else { CAP };
                 self.samples
                     .drain(..self.samples.len().saturating_sub(limit));
@@ -171,6 +175,14 @@ impl Bridge {
         if !self.enabled || self.audio != audio || n == 0 {
             return false;
         }
+        if self
+            .last_frame
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+        {
+            self.primed = false;
+            self.samples.clear();
+            self.last_frame = None;
+        }
         if !self.primed {
             self.primed = self.samples.len() >= n.max(if audio { AUDIO_PRIME } else { IQ_PRIME });
         }
@@ -180,7 +192,11 @@ impl Bridge {
         self.primed
     }
     pub fn buffering(&self) -> bool {
-        self.enabled && !self.primed
+        self.enabled
+            && (!self.primed
+                || self
+                    .last_frame
+                    .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1)))
     }
     pub fn iq(&mut self, iq: &mut [C]) {
         if self.available(iq.len(), false) {
@@ -291,5 +307,18 @@ fn simultaneous_returns_are_independent() -> Result<()> {
     links[1].0.tick(99900000, 0)?;
     assert!(links[1].0.samples.is_empty());
     assert!(!links[2].0.samples.is_empty());
+    Ok(())
+}
+
+#[test]
+fn stale_return_is_not_recordable() -> Result<()> {
+    let mut bridge = Bridge::listen(0, "audio=Radio", &mut std::process::Command::new("unused"))?;
+    bridge.samples.resize(4800, [0.8; 2]);
+    bridge.primed = true;
+    bridge.last_frame = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+    assert!(bridge.buffering());
+    let mut out = [[0.1; 2]; 32];
+    bridge.audio(&mut out);
+    assert!(bridge.samples.is_empty() && out == [[0.1; 2]; 32]);
     Ok(())
 }

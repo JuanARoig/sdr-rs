@@ -92,6 +92,7 @@ pub(crate) struct Scanner {
     linger: u64,
     elapsed: u64,
     until: u64,
+    receiving: bool,
 }
 impl Scanner {
     pub fn new(
@@ -118,11 +119,28 @@ impl Scanner {
             linger: samples(range.linger_ms),
             elapsed: 0,
             until: dwell,
+            receiving: false,
         })
     }
     pub fn tune(&mut self, t: &mut Tuning, rate: u32) -> bool {
         self.pending = false;
         crate::engine::select_frequency(t, self.index, self.hz, rate, self.tunable)
+    }
+    pub fn threshold(&mut self, level: f32) {
+        if (ScanRange::MIN_THRESHOLD..=0.).contains(&level) {
+            self.range.threshold = level;
+        }
+    }
+    pub fn status(&self) -> &'static str {
+        if self.pending || self.elapsed < self.dwell / 4 {
+            "Tuning"
+        } else if self.receiving {
+            "Receiving"
+        } else if self.until > self.dwell {
+            "Lingering"
+        } else {
+            "Scanning"
+        }
     }
     pub fn direction(&mut self, reverse: bool) {
         self.range.reverse = reverse;
@@ -168,13 +186,16 @@ impl Scanner {
     pub fn skip(&mut self) {
         self.hz = self.range.next(self.hz);
         self.elapsed = 0;
+        self.receiving = false;
         self.until = self.dwell;
         self.pending = true;
     }
     pub fn observe(&mut self, n: usize, level: f32, tone_open: bool) {
         self.elapsed = self.elapsed.saturating_add(n as u64);
         // Ignore the first quarter of a dwell while the channel filter settles.
-        if self.elapsed >= self.dwell / 4 && level >= self.range.threshold && tone_open {
+        self.receiving =
+            self.elapsed >= self.dwell / 4 && level >= self.range.threshold && tone_open;
+        if self.receiving {
             self.until = self.dwell.max(self.elapsed.saturating_add(self.linger));
         } else if self.elapsed >= self.until {
             self.skip();
@@ -299,4 +320,31 @@ fn sideband_limits_are_shared_by_scan_search_and_tuning() {
         assert_eq!(t.center, center);
         assert!(t.vfos[0].in_capture(48000));
     }
+}
+
+#[test]
+fn changing_threshold_does_not_retune() {
+    let mut t = Tuning::default();
+    let range = ScanRange {
+        start: t.center,
+        stop: t.center + 10000,
+        step: 10000,
+        dwell_ms: 100,
+        linger_ms: 200,
+        threshold: -40.,
+        ..Default::default()
+    };
+    let mut scan = Scanner::new(range, 0, 48000, &t, false).unwrap();
+    scan.tune(&mut t, 48000);
+    scan.observe(1500, -50., true);
+    assert_eq!(scan.status(), "Scanning");
+    scan.threshold(-55.);
+    scan.observe(120, -50., true);
+    assert_eq!(scan.status(), "Receiving");
+    scan.threshold(-20.);
+    scan.observe(120, -50., true);
+    assert_eq!(scan.status(), "Lingering");
+    assert_eq!(scan.hz, range.start);
+    scan.direction(true);
+    assert_eq!(scan.status(), "Tuning");
 }

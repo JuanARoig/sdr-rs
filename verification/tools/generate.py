@@ -40,6 +40,20 @@ def bindings(root):
         r"^\s*pub fn min_bandwidth\(self\) -> u32 \{\s*"
         r"if self == Self::([A-Z][A-Z0-9]*) \{\s*(\d+)\s*\} else \{\s*(\d+)\s*\}\s*\}",
     )
+    # Match every arm, including the fallback. A new guarded arm or a
+    # computed expression needs an explicit translation.
+    maximum = one(dsp, r"^\s*pub fn max_bandwidth\(self\) -> u32 \{\s*match self \{([^}]+)\}\s*\}")
+    arms = [line.strip() for line in maximum.strip().removesuffix(",").split(",")]
+    cases = []
+    seen = set()
+    for i, arm in enumerate(arms):
+        m = re.fullmatch(r"(?:Self::([A-Z][A-Z0-9]*)|_)\s*=>\s*([0-9][0-9_]*)", arm)
+        if not m or (m[1] is None) != (i == len(arms)-1) or m[1] in seen:
+            raise ValueError("Unsupported maximum bandwidth match")
+        seen.add(m[1])
+        pattern = "." + m[1] if m[1] else "_"
+        cases.append(f"  | {pattern} => {int(m[2])}")
+    limits = "\n".join(cases)
     swift = root / "ipad/App/Radio.swift"
     names = mode_list(json.loads(one(swift, r"^\s*static let modes = (\[[^]]+\])\s*$")))
     widths = json.loads(one(swift, r"^\s*static let widths = (\[[^]]+\])\s*$"))
@@ -64,6 +78,13 @@ def receiverModes : List Mode := {rust}
 def ipadModes : List Mode := {names}
 def ipadWidths : List Nat := {widths}
 def minBandwidth (m : Mode) : Nat := if m = .{mode} then {int(yes)} else {int(no)}
+
+def maxBandwidth : Mode → Nat
+{limits}
+
+theorem maximumFits (m : Mode) :
+    bandwidth m ≤ maxBandwidth m ∧ maxBandwidth m ≤ 350000 := by
+  cases m <;> decide +kernel
 
 theorem modeOrder : ipadModes = receiverModes := by decide +kernel
 theorem noDuplicateModes : receiverModes.Nodup := by decide +kernel

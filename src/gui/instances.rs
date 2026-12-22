@@ -57,6 +57,11 @@ impl Manager {
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, note: &mut String) {
+        let companion = self.items.iter().filter(|i| i.companion).count();
+        ui.small(format!(
+            "Native plugins   {}/16    SDR++   {companion}/16",
+            self.items.len() - companion
+        ));
         if crate::native::host::panel_path().is_none() {
             ui.small("SDR++ modules run together in a separate window.");
         }

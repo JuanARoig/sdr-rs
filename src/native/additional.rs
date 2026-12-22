@@ -192,8 +192,53 @@ impl Source for Receiver {
     }
     fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
         if self.harogic {
-            self.level = c.gain.unwrap_or(-20.).clamp(-100., 20.) as i32;
-            return self.tune(self.hz);
+            let level = c.gain.unwrap_or(-20.).clamp(-100., 20.) as i32;
+            let h = &c.hardware;
+            // SAFETY: the adapter owns this HTRA handle for the lifetime of the stream.
+            unsafe {
+                if let Ok(update) = self.lib.get::<unsafe extern "C" fn(
+                    Handle,
+                    u64,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                ) -> i32>(b"sdr_htra_update_v1")
+                {
+                    status(
+                        update(
+                            self.dev,
+                            self.hz,
+                            level,
+                            h.high_linearity.into(),
+                            h.htra_port.map_or(-1, i32::from),
+                            h.htra_lo.map_or(-1, i32::from),
+                            h.htra_preamp.map_or(-1, i32::from),
+                            h.htra_if_agc.map_or(-1, i32::from),
+                        ),
+                        "HTRA settings",
+                    )?;
+                } else {
+                    ensure!(
+                        !h.high_linearity
+                            && h.htra_port.is_none()
+                            && h.htra_lo.is_none()
+                            && h.htra_preamp.is_none()
+                            && h.htra_if_agc.is_none(),
+                        "Rebuild the HTRA adapter for live RF controls"
+                    );
+                    status(
+                        api!(self.lib,"sdr_htra_set",(Handle,u64,i32)->i32)(
+                            self.dev, self.hz, level,
+                        ),
+                        "HTRA level",
+                    )?;
+                }
+            }
+            self.level = level;
+            return Ok(());
         }
         let h = &c.hardware;
         unsafe {

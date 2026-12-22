@@ -302,8 +302,12 @@ pub(crate) mod playback {
                 Ok(p)
             }
         }
-        pub fn write(&mut self, frames: &[crate::dsp::Frame]) -> Result<()> {
-            let frames = self.rate.convert(frames);
+        pub fn write(&mut self, frames: &[crate::dsp::Frame], native: bool) -> Result<()> {
+            let frames = if native {
+                frames
+            } else {
+                self.rate.convert(frames)
+            };
             if frames.is_empty() {
                 return Ok(());
             }
@@ -391,7 +395,7 @@ pub(crate) fn usb(cfg: &SourceConfig, fd: std::os::fd::OwnedFd) -> Result<Box<dy
 }
 pub(crate) mod host;
 mod sdrplay;
-mod synchronous;
+pub(crate) mod synchronous;
 pub fn hosted(name: &str) -> bool {
     matches!(
         name,

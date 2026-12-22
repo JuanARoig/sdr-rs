@@ -24,7 +24,7 @@
   [
     "desktopCaptureBeforeMix",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:549:1: 549:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:574:1: 574:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -57,7 +57,7 @@
   [
     "androidCaptureBeforeMix",
     "android",
-    "fn dsp::<impl at src/dsp.rs:549:1: 549:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:574:1: 574:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -135,7 +135,7 @@
   [
     "modeSaveBeforeRecall",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:226:1: 226:9>::set_mode(_1: &mut dsp::Vfo, _2: dsp::Mode) -> () {",
+    "fn dsp::<impl at src/dsp.rs:236:1: 236:9>::set_mode(_1: &mut dsp::Vfo, _2: dsp::Mode) -> () {",
     [
       6
     ],
@@ -178,23 +178,23 @@
   [
     "remoteSourceIndex",
     "desktop",
-    "fn remote::<impl at src/remote.rs:216:1: 216:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
+    "fn remote::<impl at src/remote.rs:329:1: 329:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
     [
-      68
+      86
     ],
     [
-      72
+      90
     ]
   ],
   [
     "companionBeforeSpawn",
     "desktop",
-    "fn host::<impl at src/native/host.rs:308:1: 308:15>::open(_1: &[std::string::String], _2: u32, _3: u64, _4: std::option::Option<u16>, _5: &str, _6: usize) -> std::result::Result<std::option::Option<Companion>, anyhow::Error> {",
+    "fn host::<impl at src/native/host.rs:402:1: 402:15>::open(_1: &[std::string::String], _2: u32, _3: u64, _4: std::option::Option<u16>, _5: &str, _6: usize) -> std::result::Result<std::option::Option<Companion>, anyhow::Error> {",
     [
       180
     ],
     [
-      337
+      338
     ]
   ],
   [
@@ -250,7 +250,7 @@
       0
     ],
     [
-      166
+      171
     ]
   ],
   [
@@ -300,7 +300,7 @@
   [
     "pluginPath",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::load(_1: &[std::string::String], _2: u32, _3: bool) -> std::result::Result<plugins::Chain, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::load(_1: &[std::string::String], _2: u32, _3: bool) -> std::result::Result<plugins::Chain, anyhow::Error> {",
     [
       13
     ],
@@ -313,12 +313,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1135
+      1197
     ],
     [
-      1172,
-      1173,
-      1208
+      1234,
+      1235,
+      1282
     ]
   ],
   [
@@ -396,10 +396,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      995
+      1049
     ],
     [
-      1003
+      1057
     ]
   ],
   [
@@ -421,11 +421,11 @@
       0
     ],
     [
-      68,
-      74,
-      171,
-      178,
-      925
+      73,
+      79,
+      176,
+      183,
+      959
     ]
   ],
   [
@@ -433,12 +433,13 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1260,
-      1382,
-      1391
+      1335,
+      1492,
+      1507
     ],
     [
-      1490
+      1612,
+      1620
     ]
   ],
   [
@@ -446,16 +447,16 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1367
+      1475
     ],
     [
-      1371
+      1479
     ]
   ],
   [
     "passbandBeforeSkipping",
     "desktop",
-    "fn scan::<impl at src/scan.rs:96:1: 96:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
+    "fn scan::<impl at src/scan.rs:97:1: 97:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
     [
       1
     ],
@@ -545,7 +546,7 @@
   [
     "scanValidation",
     "desktop",
-    "fn scan::<impl at src/scan.rs:96:1: 96:13>::new(_1: ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
+    "fn scan::<impl at src/scan.rs:97:1: 97:13>::new(_1: ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
     [
       0
     ],
@@ -558,10 +559,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1363
+      1471
     ],
     [
-      1364
+      1472
     ]
   ],
   [
@@ -618,12 +619,12 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1260,
-      1382,
-      1391
+      1335,
+      1492,
+      1507
     ],
     [
-      1510
+      1645
     ]
   ],
   [
@@ -719,7 +720,7 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:374:1: 374:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:412:1: 412:11>::start(_1: &mut gui::Radio) -> () {",
     [
       33
     ],
@@ -746,15 +747,15 @@
       0
     ],
     [
-      211,
-      278,
-      282,
-      420,
-      630,
-      1101,
-      1260,
-      1382,
-      1391
+      216,
+      284,
+      288,
+      428,
+      651,
+      1161,
+      1335,
+      1492,
+      1507
     ]
   ],
   [
@@ -782,7 +783,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:334:1: 334:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:364:1: 364:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -804,7 +805,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:374:1: 374:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:515:23: 515:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:412:1: 412:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:567:23: 567:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -820,8 +821,8 @@
       13
     ],
     [
-      200,
-      216
+      212,
+      228
     ]
   ],
   [
@@ -859,13 +860,13 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1111
+      1173
     ],
     [
-      1260,
-      1382,
-      1391,
-      1510
+      1335,
+      1492,
+      1507,
+      1645
     ]
   ],
   [
@@ -873,12 +874,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      278,
-      282,
-      630
+      284,
+      288,
+      651
     ],
     [
-      1111
+      1173
     ]
   ],
   [
@@ -898,10 +899,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1267
+      1342
     ],
     [
-      1279
+      1354
     ]
   ],
   [
@@ -987,10 +988,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1267
+      1342
     ],
     [
-      1279
+      1354
     ]
   ],
   [
@@ -1095,12 +1096,12 @@
   [
     "serverPanel",
     "desktop",
-    "fn remote::<impl at src/remote.rs:216:1: 216:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
+    "fn remote::<impl at src/remote.rs:329:1: 329:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
     [
-      111
+      200
     ],
     [
-      144
+      232
     ]
   ],
   [
@@ -1128,7 +1129,7 @@
   [
     "channelPlugin",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::audio(_1: &mut plugins::Chain, _2: &mut [[f32; 2]], _3: usize, _4: u64) -> std::result::Result<(), anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::audio(_1: &mut plugins::Chain, _2: &mut [[f32; 2]], _3: usize, _4: u64) -> std::result::Result<(), anyhow::Error> {",
     [
       11,
       25
@@ -1499,7 +1500,7 @@
   [
     "bladeRateBeforeEnable",
     "desktop",
-    "fn synchronous::<impl at src/native/synchronous.rs:174:1: 174:12>::blade(_1: &mut synchronous::Device, _2: u64, _3: &Hardware) -> std::result::Result<(), anyhow::Error> {",
+    "fn synchronous::<impl at src/native/synchronous.rs:238:1: 238:12>::blade(_1: &mut synchronous::Device, _2: u64, _3: &Hardware) -> std::result::Result<(), anyhow::Error> {",
     [
       96
     ],
@@ -1510,7 +1511,7 @@
   [
     "limeRateBeforeStream",
     "desktop",
-    "fn synchronous::<impl at src/native/synchronous.rs:174:1: 174:12>::lime(_1: &mut synchronous::Device, _2: u64, _3: &Hardware) -> std::result::Result<(), anyhow::Error> {",
+    "fn synchronous::<impl at src/native/synchronous.rs:238:1: 238:12>::lime(_1: &mut synchronous::Device, _2: u64, _3: &Hardware) -> std::result::Result<(), anyhow::Error> {",
     [
       76
     ],
@@ -1521,7 +1522,7 @@
   [
     "uhdRateBeforeStream",
     "desktop",
-    "fn synchronous::<impl at src/native/synchronous.rs:174:1: 174:12>::usrp(_1: &mut synchronous::Device, _2: u64, _3: &Hardware) -> std::result::Result<(), anyhow::Error> {",
+    "fn synchronous::<impl at src/native/synchronous.rs:238:1: 238:12>::usrp(_1: &mut synchronous::Device, _2: u64, _3: &Hardware) -> std::result::Result<(), anyhow::Error> {",
     [
       166
     ],
@@ -1545,7 +1546,7 @@
   [
     "sourceCount",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:505:1: 505:37>::read(_1: &mut plugins::Input, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:580:1: 580:37>::read(_1: &mut plugins::Input, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       16
     ],
@@ -1556,7 +1557,7 @@
   [
     "sourceNonnegative",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:505:1: 505:37>::read(_1: &mut plugins::Input, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:580:1: 580:37>::read(_1: &mut plugins::Input, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       10
     ],
@@ -1567,7 +1568,7 @@
   [
     "panelIndex",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::set(_1: &mut plugins::Chain, _2: usize, _3: usize, _4: f32) -> std::result::Result<(), anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::set(_1: &mut plugins::Chain, _2: usize, _3: usize, _4: f32) -> std::result::Result<(), anyhow::Error> {",
     [
       9
     ],
@@ -1657,7 +1658,7 @@
   [
     "panelRange",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::set(_1: &mut plugins::Chain, _2: usize, _3: usize, _4: f32) -> std::result::Result<(), anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::set(_1: &mut plugins::Chain, _2: usize, _3: usize, _4: f32) -> std::result::Result<(), anyhow::Error> {",
     [
       19
     ],
@@ -1668,12 +1669,12 @@
   [
     "panelDescriptor",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::load(_1: &[std::string::String], _2: u32, _3: bool) -> std::result::Result<plugins::Chain, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::load(_1: &[std::string::String], _2: u32, _3: bool) -> std::result::Result<plugins::Chain, anyhow::Error> {",
     [
-      130
+      136
     ],
     [
-      144
+      150
     ]
   ],
   [
@@ -1745,6 +1746,17 @@
     ]
   ],
   [
+    "desktopBookmarkMaximum",
+    "desktop",
+    "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
+    [
+      3
+    ],
+    [
+      11
+    ]
+  ],
+  [
     "desktopBookmarkWidth",
     "desktop",
     "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
@@ -1752,7 +1764,7 @@
       2
     ],
     [
-      10
+      11
     ]
   ],
   [
@@ -1818,10 +1830,10 @@
     "desktop",
     "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
     [
-      12
+      13
     ],
     [
-      17
+      18
     ]
   ],
   [
@@ -2049,7 +2061,7 @@
   [
     "desktopBridgeCount",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:65:1: 65:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       18
     ],
@@ -2060,7 +2072,7 @@
   [
     "desktopBridgeGeneration",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:65:1: 65:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       27
     ],
@@ -2071,7 +2083,7 @@
   [
     "desktopBridgeLevel",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:65:1: 65:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       49,
       52
@@ -2105,18 +2117,40 @@
   [
     "desktopOverlayLabel",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::exchange(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<Overlay>, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::exchange(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<Marker>, anyhow::Error> {",
     [
       62
     ],
     [
-      65
+      67
+    ]
+  ],
+  [
+    "desktopPlotCount",
+    "desktop",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::plots(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<(usize, std::vec::Vec<f32>)>, anyhow::Error> {",
+    [
+      15
+    ],
+    [
+      33
+    ]
+  ],
+  [
+    "desktopPlotValues",
+    "desktop",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::plots(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<(usize, std::vec::Vec<f32>)>, anyhow::Error> {",
+    [
+      25
+    ],
+    [
+      33
     ]
   ],
   [
     "desktopMessageResult",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::exchange(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<Overlay>, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::exchange(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<Marker>, anyhow::Error> {",
     [
       20,
       57
@@ -2205,6 +2239,17 @@
     ]
   ],
   [
+    "androidBookmarkMaximum",
+    "android",
+    "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
+    [
+      3
+    ],
+    [
+      11
+    ]
+  ],
+  [
     "androidBookmarkWidth",
     "android",
     "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
@@ -2212,7 +2257,7 @@
       2
     ],
     [
-      10
+      11
     ]
   ],
   [
@@ -2278,10 +2323,10 @@
     "android",
     "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
     [
-      12
+      13
     ],
     [
-      17
+      18
     ]
   ],
   [
@@ -2509,7 +2554,7 @@
   [
     "androidBridgeCount",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:65:1: 65:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       18
     ],
@@ -2520,7 +2565,7 @@
   [
     "androidBridgeGeneration",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:65:1: 65:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       27
     ],
@@ -2531,7 +2576,7 @@
   [
     "androidBridgeLevel",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:65:1: 65:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       49,
       52
@@ -2565,18 +2610,40 @@
   [
     "androidOverlayLabel",
     "android",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::exchange(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<Overlay>, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::exchange(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<Marker>, anyhow::Error> {",
     [
       62
     ],
     [
-      65
+      67
+    ]
+  ],
+  [
+    "androidPlotCount",
+    "android",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::plots(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<(usize, std::vec::Vec<f32>)>, anyhow::Error> {",
+    [
+      15
+    ],
+    [
+      33
+    ]
+  ],
+  [
+    "androidPlotValues",
+    "android",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::plots(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<(usize, std::vec::Vec<f32>)>, anyhow::Error> {",
+    [
+      25
+    ],
+    [
+      33
     ]
   ],
   [
     "androidMessageResult",
     "android",
-    "fn plugins::<impl at src/plugins.rs:149:1: 149:11>::exchange(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<Overlay>, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:166:1: 166:11>::exchange(_1: &mut plugins::Chain, _2: std::option::Option<&mut plugins::Chain>) -> std::result::Result<std::vec::Vec<Marker>, anyhow::Error> {",
     [
       20,
       57
@@ -2812,7 +2879,7 @@
   [
     "ipadCaptureBeforeMix",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:549:1: 549:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:574:1: 574:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
     [
       5
     ],

@@ -61,6 +61,67 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
             })
         };
     }
+    if matches!(c.address.as_str(), "bladerf" | "fobossdr") {
+        use crate::source::ClockSource::{External, Onboard};
+        k.push(Knob {
+            name: "External clock",
+            value: i32::from(h.clock_source == Some(External)),
+            min: 0,
+            max: 1,
+            step: 1,
+            toggle: true,
+            apply: |c, n| c.hardware.clock_source = Some(if n == 1 { External } else { Onboard }),
+        });
+    }
+    if matches!(
+        c.address.as_str(),
+        "bladerf" | "limesdr" | "pluto-ip" | "plutosdr" | "usrp" | "hackrf"
+    ) {
+        let (min, max) = match c.address.as_str() {
+            "hackrf" => (1_750_000, 28_000_000),
+            "pluto-ip" | "plutosdr" => (200_000, 56_000_000),
+            "limesdr" => (1_400_000, 130_000_000),
+            _ => (1000, 200_000_000),
+        };
+        k.push(Knob {
+            name: "Live bandwidth (Hz)",
+            value: h.rf_filter.unwrap_or(c.rate).clamp(min, max) as i32,
+            min: min as i32,
+            max: max as i32,
+            step: 1,
+            toggle: false,
+            apply: |c, n| {
+                c.hardware.rf_filter = Some(n as u32);
+                c.hardware.filter_preset = None;
+            },
+        });
+    }
+    if c.address == "limesdr" {
+        field!(antenna, "Live RX path (0 to 3)", 1, 0, 3, 1);
+    }
+    if c.address == "harogic" {
+        field!(htra_port, "RX port (0 to 5)", 0, 0, 5, 1);
+        field!(htra_lo, "LO optimization (0 to 3)", 0, 0, 3, 1);
+        switch!(high_linearity, "High linearity");
+        k.push(Knob {
+            name: "Automatic preamp",
+            value: i32::from(h.htra_preamp.unwrap_or(true)),
+            min: 0,
+            max: 1,
+            step: 1,
+            toggle: true,
+            apply: |c, n| c.hardware.htra_preamp = Some(n == 1),
+        });
+        k.push(Knob {
+            name: "IF AGC",
+            value: i32::from(h.htra_if_agc.unwrap_or(true)),
+            min: 0,
+            max: 1,
+            step: 1,
+            toggle: true,
+            apply: |c, n| c.hardware.htra_if_agc = Some(n == 1),
+        });
+    }
     match c.address.as_str() {
         "hackrf" => {
             field!(lna, "LNA", 16, 0, 40, 8);
@@ -307,4 +368,28 @@ fn changing_air_modes_clears_manual_and_agc_settings() {
     assert_eq!(c.hardware.sensitivity, Some(21));
     assert!(set(&mut c, "Gain mode", 1));
     assert_eq!((c.hardware.sensitivity, c.gain), (None, Some(10.)));
+}
+
+#[test]
+fn live_hardware_menu_checks_bounds_and_separates_channels() {
+    for id in [
+        "hackrf", "limesdr", "bladerf", "pluto-ip", "plutosdr", "usrp", "harogic", "fobossdr",
+    ] {
+        let mut c = SourceConfig {
+            kind: crate::source::Input::Native,
+            address: id.into(),
+            ..Default::default()
+        };
+        c.hardware.channel = 1;
+        let controls = controls(&c, None);
+        assert!(!controls.is_empty(), "{id}");
+        for knob in controls {
+            let before = c.clone();
+            assert!(!knob.set(&mut c, knob.max + 1));
+            assert_eq!(before.hardware, c.hardware);
+            assert!(knob.set(&mut c, knob.min));
+            assert_eq!(c.hardware.channel, 1);
+            assert_eq!(c.bias_tee, before.bias_tee);
+        }
+    }
 }

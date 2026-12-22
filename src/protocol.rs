@@ -14,7 +14,7 @@ const MAX_PACKET: usize = 16_777_216;
 const COMPRESSED: u32 = 3;
 const UI_ACTION: u32 = 1;
 use crate::source::{Format, Source, SourceConfig, validate_rate};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rustfft::num_complex::Complex32 as C;
 use std::{
     io::{Read, Write},
@@ -308,6 +308,7 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
     let result = (|| -> Result<()> {
         let mut cfg = cfg.clone();
         let mut menu = remote::Server {
+            device: remote::DeviceMenu::read(&cfg)?,
             rsp_model: src.as_ref().and_then(|s| s.rsp_model()),
             choices: choices.to_vec(),
             ..Default::default()
@@ -338,16 +339,25 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
                             continue;
                         };
                         let switching = change.0 == remote::SOURCE_LABEL;
+                        let before = cfg.clone();
                         match menu.apply(&mut cfg, change) {
                             Ok(true) => {
-                                if let Some(source) = src.as_mut() {
-                                    source.configure_hardware(&cfg)?;
+                                if let Some(source) = src.as_mut()
+                                    && source.configure_hardware(&cfg).is_err()
+                                {
+                                    cfg = before;
+                                    source
+                                        .configure_hardware(&cfg)
+                                        .context("Receiver did not restore previous settings")?;
+                                    packet(&mut socket, 6, &[3])?;
+                                    continue;
                                 }
                             }
                             Ok(false) => {
                                 dc = C::ZERO;
                                 if switching {
                                     src = None;
+                                    menu.device = remote::DeviceMenu::read(&cfg)?;
                                     deferred = remote::selectable_rate(&cfg);
                                     if !deferred {
                                         src = Some(cfg.open()?);

@@ -109,6 +109,9 @@ impl Source for Pluto {
         Ok(())
     }
     fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+        if let Some(width) = c.hardware.rf_filter {
+            self.write("INPUT voltage0 rf_bandwidth", &width.to_string())?;
+        }
         let mode = c.hardware.mode(c.gain);
         self.write("INPUT voltage0 gain_control_mode", mode.pluto())?;
         if mode == crate::source::GainMode::Manual {

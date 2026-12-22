@@ -3,6 +3,7 @@
 use super::*;
 type Cleanup = Box<dyn FnOnce()>;
 struct Device {
+    applied: crate::source::Hardware,
     bias_guard: bool,
     bias: bool,
     channel: usize,
@@ -134,6 +135,68 @@ pub(super) fn library(name: &str) -> Result<Library> {
         _ => load(&["libuhd.so", "libuhd.dylib", "uhd.dll"])?,
     })
 }
+pub(crate) fn blade_menu(c: &SourceConfig) -> Result<crate::remote::DeviceMenu> {
+    let lib = library("bladerf")?;
+    let h = &c.hardware;
+    let id = std::ffi::CString::new(format!("*:serial={}", h.serial))?;
+    // SAFETY: query libbladeRF 2.x while the device owns the returned range.
+    unsafe {
+        let close = api!(lib,"bladerf_close",(Handle)->());
+        let mut dev = null_mut();
+        status(
+            api!(lib,"bladerf_open",(*mut Handle,Str)->i32)(
+                &mut dev,
+                if h.serial.is_empty() {
+                    std::ptr::null()
+                } else {
+                    id.as_ptr()
+                },
+            ),
+            "bladeRF open",
+        )?;
+        let out = (|| -> Result<crate::remote::DeviceMenu> {
+            let mut m = crate::remote::DeviceMenu::default();
+            let board = api!(lib,"bladerf_get_board_name",(Handle)->Str)(dev);
+            ensure!(!board.is_null(), "Missing bladeRF board name");
+            let name = std::ffi::CStr::from_ptr(board).to_bytes();
+            ensure!(
+                name == b"bladerf1" || name == b"bladerf2",
+                "Unknown bladeRF reference clock"
+            );
+            let ch = i32::from(h.channel) * 2;
+            for rate in [true, false] {
+                let mut ptr = std::ptr::null();
+                let rc = if rate {
+                    api!(lib,"bladerf_get_sample_rate_range",(Handle,i32,*mut *const BladeRange)->i32)(
+                        dev, ch, &mut ptr,
+                    )
+                } else {
+                    api!(lib,"bladerf_get_bandwidth_range",(Handle,i32,*mut *const BladeRange)->i32)(
+                        dev, ch, &mut ptr,
+                    )
+                };
+                status(rc, "bladeRF RX channel range")?;
+                let r = ptr.as_ref().context("Missing bladeRF range")?;
+                crate::remote::DeviceMenu::values(
+                    if rate { &mut m.rates } else { &mut m.widths },
+                    r.min as f64,
+                    r.max as f64,
+                    r.step as f64,
+                    if rate {
+                        c.rate
+                    } else {
+                        h.rf_filter.unwrap_or(c.rate)
+                    },
+                );
+            }
+            m.rates
+                .retain(|hz| crate::source::validate_rate(*hz).is_ok());
+            Ok(m)
+        })();
+        close(dev);
+        out
+    }
+}
 pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
     let lib = library(&c.address)?;
     let mut d = Device {
@@ -144,6 +207,7 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         dev: null_mut(),
         rate: c.rate,
         cleanup: vec![],
+        applied: c.hardware.clone(),
         rx: Rx::Starting,
     };
     ensure!(
@@ -673,6 +737,125 @@ impl Source for Device {
         let lib = &self.lib;
         // SAFETY: Only use the active channel selected at open, with the matching vendor API.
         unsafe {
+            let h = &c.hardware;
+            let old = &self.applied;
+            let dev = self.dev;
+            let ch = self.channel;
+            let filter = h.rf_filter.filter(|_| h.rf_filter != old.rf_filter);
+            ensure!(filter != Some(0), "Invalid RF bandwidth");
+            // Use the same board and channel as the running stream. Gain-only
+            // updates must not change a clock or interrupt phase continuity.
+            match self.rx {
+                Rx::Blade(_) => {
+                    if h.clock_source != old.clock_source
+                        && let Some(clock) = h.clock_source
+                    {
+                        let name = api!(lib,"bladerf_get_board_name",(Handle)->Str)(dev);
+                        ensure!(!name.is_null(), "Missing bladeRF board name");
+                        let external = i32::from(clock == crate::source::ClockSource::External);
+                        let code = match std::ffi::CStr::from_ptr(name).to_bytes() {
+                            b"bladerf1" => api!(lib,"bladerf_set_smb_mode",(Handle,i32)->i32)(
+                                dev,
+                                external * 2,
+                            ),
+                            b"bladerf2" => api!(lib,"bladerf_set_clock_select",(Handle,i32)->i32)(
+                                dev, external,
+                            ),
+                            _ => anyhow::bail!("Unknown bladeRF clock hardware"),
+                        };
+                        status(code, "bladeRF clock")?;
+                    }
+                    if let Some(bw) = filter {
+                        let mut actual = 0;
+                        status(
+                            api!(lib,"bladerf_set_bandwidth",(Handle,i32,u32,*mut u32)->i32)(
+                                dev,
+                                (ch * 2) as i32,
+                                bw,
+                                &mut actual,
+                            ),
+                            "bladeRF bandwidth",
+                        )?;
+                        ensure!(actual != 0, "bladeRF returned a zero bandwidth");
+                    }
+                }
+                Rx::Lime(_) => {
+                    if h.antenna != old.antenna
+                        && let Some(a) = h.antenna
+                    {
+                        status(
+                            api!(lib,"LMS_SetAntenna",(Handle,bool,usize,usize)->i32)(
+                                dev,
+                                false,
+                                ch,
+                                usize::from(a),
+                            ),
+                            "Lime antenna",
+                        )?;
+                    }
+                    if let Some(bw) = filter {
+                        status(
+                            api!(lib,"LMS_SetLPFBW",(Handle,bool,usize,f64)->i32)(
+                                dev,
+                                false,
+                                ch,
+                                bw.into(),
+                            ),
+                            "Lime LPF",
+                        )?;
+                    }
+                }
+                Rx::Usrp { .. } => {
+                    let antenna = h.rx_antenna.as_str();
+                    if h.uhd_clock != old.uhd_clock && !h.uhd_clock.is_empty() {
+                        let clock = std::ffi::CString::new(h.uhd_clock.as_str())?;
+                        status(
+                            api!(lib,"uhd_usrp_set_clock_source",(Handle,Str,usize)->i32)(
+                                dev,
+                                clock.as_ptr(),
+                                0,
+                            ),
+                            "USRP clock",
+                        )?;
+                    }
+                    if h.rx_antenna != old.rx_antenna && !antenna.is_empty() {
+                        let name = std::ffi::CString::new(antenna)?;
+                        status(
+                            api!(lib,"uhd_usrp_set_rx_antenna",(Handle,Str,usize)->i32)(
+                                dev,
+                                name.as_ptr(),
+                                self.channel,
+                            ),
+                            "USRP antenna",
+                        )?;
+                    }
+
+                    if let Some(bw) = filter {
+                        status(
+                            api!(lib,"uhd_usrp_set_rx_bandwidth",(Handle,f64,usize)->i32)(
+                                dev,
+                                bw.into(),
+                                ch,
+                            ),
+                            "USRP bandwidth",
+                        )?;
+                    }
+                }
+                Rx::Pluto { adc, .. } => {
+                    if let Some(bw) = filter {
+                        status(
+                            api!(lib,"iio_channel_attr_write_longlong",(Handle,Str,i64)->i32)(
+                                adc,
+                                c"rf_bandwidth".as_ptr(),
+                                bw.into(),
+                            ),
+                            "Pluto bandwidth",
+                        )?;
+                    }
+                }
+                Rx::Starting => bail!("Receiver still starting"),
+            }
+            self.applied = h.clone();
             status(
                 match self.rx {
                     Rx::Blade(_) => {

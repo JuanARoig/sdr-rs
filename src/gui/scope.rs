@@ -32,10 +32,12 @@ pub struct Scope {
     view: Option<(usize, f32, f32)>,
     dirty: usize,
     history: Vec<u8>,
+    columns: usize,
+    moving_marker: Option<(usize, u32)>,
     pub(super) scale: Option<(usize, f32, f32)>,
     wheel: f32,
     gesture: Option<(usize, bool, f32)>,
-    pan: Option<f32>,
+    pub(super) pan: Option<f32>,
     pan_drag: bool,
     follow: Option<(usize, u64, i32)>,
     drag_center: Option<u64>,
@@ -61,10 +63,17 @@ impl Scope {
         if bins.is_empty() {
             return;
         }
-        if self.bins.len() != bins.len() {
+        let group = if p.long_history {
+            bins.len().div_ceil(HISTORY_BYTES / H).next_power_of_two()
+        } else {
+            1
+        };
+        let columns = bins.len().div_ceil(group);
+        if self.bins.len() != bins.len() || self.columns != columns {
+            self.columns = columns;
             self.bins = bins.to_vec();
             self.peak = bins.to_vec();
-            self.history = vec![0; history_height(bins.len()) * bins.len()];
+            self.history = vec![0; history_height(columns) * columns];
             self.row = 0;
             self.skip = 0;
             self.view = None;
@@ -105,11 +114,14 @@ impl Scope {
             return;
         }
         self.skip = p.waterfall_stride.clamp(1, 10) - 1;
-        let height = history_height(bins.len());
+        let height = history_height(columns);
         self.row = (self.row + height - 1) % height;
-        let start = self.row * bins.len();
-        for (dst, &v) in self.history[start..start + bins.len()].iter_mut().zip(bins) {
-            *dst = pack_db(v);
+        let start = self.row * columns;
+        for (dst, chunk) in self.history[start..start + columns]
+            .iter_mut()
+            .zip(bins.chunks(group))
+        {
+            *dst = pack_db(chunk.iter().copied().fold(f32::NEG_INFINITY, f32::max));
         }
         self.dirty = (self.dirty + 1).min(height);
     }
@@ -126,7 +138,7 @@ impl Scope {
         }
         let (w, left, right) = view;
         let (_, floor, range) = scale;
-        let n = self.bins.len();
+        let n = self.columns;
         let height = history_height(n);
         let rebuild = self.texture.is_none()
             || self.scale.is_none()
@@ -211,6 +223,9 @@ fn channel_at(
     vfos.iter()
         .enumerate()
         .filter_map(|(i, v)| {
+            if v.disabled {
+                return None;
+            }
             let (l, r) = v.limits();
             let (l, r) = (x(l), x(r));
             let dial = (pointer - x(v.offset as f32)).abs();
@@ -279,6 +294,9 @@ fn divider_respects_both_panes() {
     assert_eq!(move_split(0.5, 2000., 400.), 0.9);
     assert_eq!(move_split(0.5, -100., 0.), 0.1);
 }
+pub(super) fn max_zoom(rate: u32) -> f32 {
+    (rate as f32 / 1000.).max(1.)
+}
 impl Radio {
     pub fn scope(&mut self, ui: &mut egui::Ui) {
         let s = ui.available_size().max(vec2(100., 120.));
@@ -288,7 +306,7 @@ impl Radio {
         let scale = (p.palette, p.floor, p.range);
         let rate = self.rate.max(1) as f32;
         let tuning = &mut p.settings.tuning;
-        if !ui.ctx().wants_keyboard_input() {
+        if !ui.ctx().wants_keyboard_input() && ui.ctx().memory(|m| m.top_modal_layer().is_none()) {
             for (key, up) in [(egui::Key::PageUp, true), (egui::Key::PageDown, false)] {
                 if ui.input(|i| i.key_pressed(key)) {
                     self.active = adjacent(&tuning.vfos, self.active, up);
@@ -309,11 +327,25 @@ impl Radio {
                     0.
                 }
             });
-            p.zoom = (p.zoom * (scroll * 0.004).exp()).clamp(1., 128.);
+            let next = (p.zoom * (scroll * 0.004).exp()).clamp(1., max_zoom(self.rate));
+            if scroll != 0.
+                && let Some(pt) = response.hover_pos()
+            {
+                let old_span = rate / p.zoom.max(1.);
+                let range = (rate - old_span).max(0.) * 0.5;
+                let old_mid = self.scope.pan.unwrap_or(selected).clamp(-range, range);
+                self.scope.pan = Some(
+                    old_mid
+                        + ((pt.x - rect.left()) / rect.width() - 0.5) * (old_span - rate / next),
+                );
+            }
+            p.zoom = next;
         }
         if response.double_clicked() {
+            self.scope.pan = None;
             p.zoom = 1.;
         }
+        p.zoom = p.zoom.clamp(1., max_zoom(self.rate));
         let span = rate / p.zoom;
         let range = ((rate - span) * 0.5).max(0.);
         let mid = self
@@ -373,7 +405,7 @@ impl Radio {
         if p.waterfall
             && let Some(tex) = &self.scope.texture
         {
-            let cut = self.scope.row as f32 / history_height(self.scope.bins.len()) as f32;
+            let cut = self.scope.row as f32 / history_height(self.scope.columns.max(1)) as f32;
             let seam = wf.bottom() - wf.height() * cut;
             for (y0, y1, v0, v1) in [(wf.top(), seam, cut, 1.), (seam, wf.bottom(), 0., cut)] {
                 if y1 > y0 {
@@ -491,6 +523,9 @@ impl Radio {
             );
         }
         for (i, v) in tuning.vfos.iter().enumerate() {
+            if v.disabled {
+                continue;
+            }
             let (l, r) = v.limits();
             let [r0, g0, b0] = p.colors[i];
             let c = Color32::from_rgb(r0, g0, b0);
@@ -611,7 +646,7 @@ impl Radio {
                             can,
                             p.center_mode,
                         ) {
-                            self.note = "Bookmark outside input passband".into();
+                            self.note = b.tune_error();
                         }
                         return;
                     }
@@ -663,6 +698,32 @@ impl Radio {
                 Stroke::new(1.3_f32, ink(ui, Color32::from_rgb(112, 207, 248))),
             ));
         }
+        if p.station_overlay
+            && tuning.vfos[self.active].mode == Mode::WFM
+            && tuning.vfos[self.active].decode_rds
+            && let Some(Some(station)) = self.stations.get(self.active)
+        {
+            let at = chart.left_top() + vec2(36., 7.);
+            let text = paint.layout(
+                station.clone(),
+                FontId::proportional(14.),
+                ink(ui, MINT),
+                (chart.width() - 58.).max(60.),
+            );
+            let overlay = paint.with_clip_rect(chart);
+            overlay.rect_filled(
+                Rect::from_min_size(at, text.size()).expand(3.),
+                2.,
+                ui.visuals().panel_fill.gamma_multiply(0.9),
+            );
+            overlay.galley(at, text, ink(ui, MINT));
+        }
+        if !ui.is_enabled() {
+            self.scope.gesture = None;
+            self.scope.drag_center = None;
+            self.scope.pan_drag = false;
+            return;
+        }
         if let Some(handle) = divider {
             let active = handle.hovered() || handle.is_pointer_button_down_on() || handle.dragged();
             let color = if active {
@@ -696,7 +757,7 @@ impl Radio {
         let can = tunable(p.settings.source.kind)
             || p.settings.extra.rig_if != 0
             || self.session.is_none();
-        let center = p.center_mode && can;
+        let center = (p.center_mode || (tuning.vfos.len() == 1 && tuning.vfos[0].disabled)) && can;
         let on_axis = |pt: Pos2| pt.y >= axis && pt.y <= axis + 24.;
         let over_axis = response.hover_pos().is_some_and(on_axis);
         if !response.dragged() {
@@ -717,6 +778,41 @@ impl Radio {
             self.scope.drag_center = None;
             self.scope.pan_drag = false;
             return;
+        }
+        // A plugin marker owns the drag from the original press, even if
+        // the marker moves under the pointer or the next frame arrives late.
+        let marker_at = |pt: Pos2| {
+            self.overlays
+                .iter()
+                .rev()
+                .find(|m| {
+                    m.movable && chart.contains(pt) && (x(m.offset as f32) - pt.x).abs() <= 5.
+                })
+                .map(|m| (m.owner, m.index))
+        };
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.scope.moving_marker = ui.input(|i| i.pointer.press_origin()).and_then(marker_at);
+        }
+        if let Some((owner, index)) = self.scope.moving_marker {
+            if !response.dragged() {
+                self.scope.moving_marker = None;
+            }
+            if (response.drag_started() || response.drag_delta().x != 0.)
+                && let Some(pt) = response.interact_pointer_pos()
+                && let Some(session) = &self.session
+            {
+                let offset = (lo + span * ((pt.x - rect.left()) / rect.width()).clamp(0., 1.))
+                    .round() as i32;
+                let _ = session.commands.send(Control::Marker(owner, index, offset));
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            return;
+        }
+        if !response.dragged() && response.hover_pos().and_then(marker_at).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            if response.clicked() {
+                return;
+            }
         }
         let hit = |pt: Pos2, active| {
             if chart.contains(pt) || wf.contains(pt) {
@@ -864,17 +960,14 @@ impl Radio {
                     Mode::LSB => -dist - 150.,
                     _ => 2. * dist.abs(),
                 };
-                v.bandwidth = (bw.round() as u32).clamp(
-                    v.mode.min_bandwidth(),
-                    match v.mode {
-                        Mode::WFM => 225000,
-                        Mode::RAW => 48000,
-                        _ => 46000,
-                    },
-                );
+                v.bandwidth =
+                    (bw.round() as u32).clamp(v.mode.min_bandwidth(), v.mode.max_bandwidth());
                 v.sync_raw_width();
             } else if response.clicked() || response.dragged() {
                 if center {
+                    if response.dragged() && !response.drag_started() {
+                        return;
+                    }
                     tuning.center = hz;
                     tuning.vfos[self.active].offset = 0;
                 } else {
@@ -1148,11 +1241,40 @@ fn monitor_matches_output_without_inventing_wideband_samples() {
         raw_rate_lock: true,
         ..Default::default()
     };
-    for (hz, width) in [(44100, 44100), (96000, 48000), (32000, 32000)] {
+    for (hz, width) in [
+        (44100, 44100),
+        (96000, 96000),
+        (192000, 192000),
+        (384000, 192000),
+        (32000, 32000),
+    ] {
         v.match_monitor(hz);
         assert_eq!(v.bandwidth, width);
     }
     v.raw_rate_lock = false;
     v.match_monitor(8000);
     assert_eq!(v.bandwidth, 32000);
+}
+
+#[test]
+fn long_waterfall_preserves_narrow_peaks_and_memory_budget() {
+    let mut s = Scope::default();
+    let mut data = vec![-140.; 524288];
+    data[432101] = -12.;
+    s.push(
+        &data,
+        &Preferences {
+            long_history: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(s.bins.len(), data.len());
+    assert_eq!(s.history.len(), s.columns * H);
+    assert!(s.history.len() <= HISTORY_BYTES);
+    assert_eq!(
+        s.history[s.row * s.columns + 432101 * s.columns / data.len()],
+        pack_db(-12.)
+    );
+    s.push(&data, &Preferences::default());
+    assert_eq!(s.columns, data.len());
 }

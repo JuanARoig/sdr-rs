@@ -506,3 +506,132 @@ fn rfnm_checks_paths_and_bounded_text() {
     row[3..64].fill(1);
     assert!(rfnm_row(&row).is_err());
 }
+
+/// Query only the selected RX channel. UHD owns all temporary handles.
+pub(crate) fn usrp_menu(c: &SourceConfig) -> Result<crate::remote::DeviceMenu> {
+    use crate::remote::DeviceMenu;
+    let h = &c.hardware;
+    ensure!(
+        h.uhd_slot.is_empty(),
+        "Select a numeric RX channel to inspect its controls"
+    );
+    let ch = h.channel as usize;
+    let args = std::ffi::CString::new(if h.serial.is_empty() || h.serial.contains('=') {
+        h.serial.clone()
+    } else {
+        format!("serial={}", h.serial)
+    })?;
+    let lib = load(&["libuhd.so", "libuhd.dylib", "uhd.dll"])?;
+    // SAFETY: UHD C API. Lookup the destructor before allocating each handle.
+    unsafe {
+        let mut dev = null_mut();
+        let close = api!(lib,"uhd_usrp_free",(*mut Handle)->i32);
+        status(
+            api!(lib,"uhd_usrp_make",(*mut Handle,Str)->i32)(&mut dev, args.as_ptr()),
+            "USRP open",
+        )?;
+        let result = (|| -> Result<DeviceMenu> {
+            let mut count = 0;
+            status(
+                api!(lib,"uhd_usrp_get_rx_num_channels",(Handle,*mut usize)->i32)(dev, &mut count),
+                "USRP channels",
+            )?;
+            ensure!(ch < count, "RX channel unavailable");
+            let list = |clock: bool| -> Result<Vec<String>> {
+                let free = api!(lib,"uhd_string_vector_free",(*mut Handle)->i32);
+                let mut vec = null_mut();
+                status(
+                    api!(lib,"uhd_string_vector_make",(*mut Handle)->i32)(&mut vec),
+                    "UHD list",
+                )?;
+                let values = (|| -> Result<Vec<String>> {
+                    let rc = if clock {
+                        api!(lib,"uhd_usrp_get_clock_sources",(Handle,usize,*mut Handle)->i32)(
+                            dev, 0, &mut vec,
+                        )
+                    } else {
+                        api!(lib,"uhd_usrp_get_rx_antennas",(Handle,usize,*mut Handle)->i32)(
+                            dev, ch, &mut vec,
+                        )
+                    };
+                    status(rc, "USRP options")?;
+                    let mut size = 0;
+                    status(
+                        api!(lib,"uhd_string_vector_size",(Handle,*mut usize)->i32)(vec, &mut size),
+                        "USRP option count",
+                    )?;
+                    let get = api!(lib,"uhd_string_vector_at",(Handle,usize,*mut u8,usize)->i32);
+                    (0..size.min(128))
+                        .map(|i| {
+                            let mut buf = [0; 256];
+                            status(get(vec, i, buf.as_mut_ptr(), buf.len()), "USRP option")?;
+                            Ok(std::ffi::CStr::from_bytes_until_nul(&buf)?
+                                .to_str()?
+                                .to_owned())
+                        })
+                        .collect()
+                })();
+                free(&mut vec);
+                values
+            };
+            let mut menu = DeviceMenu {
+                antennas: list(false)?,
+                clocks: list(true)?,
+                ..Default::default()
+            };
+            let free = api!(lib,"uhd_meta_range_free",(*mut Handle)->i32);
+            let mut ranges = null_mut();
+            status(
+                api!(lib,"uhd_meta_range_make",(*mut Handle)->i32)(&mut ranges),
+                "UHD ranges",
+            )?;
+            let ranges_result = (|| -> Result<()> {
+                for rates in [false, true] {
+                    let rc = if rates {
+                        api!(lib,"uhd_usrp_get_rx_rates",(Handle,usize,Handle)->i32)(
+                            dev, ch, ranges,
+                        )
+                    } else {
+                        api!(lib,"uhd_usrp_get_rx_bandwidth_range",(Handle,usize,Handle)->i32)(
+                            dev, ch, ranges,
+                        )
+                    };
+                    status(rc, "USRP limits")?;
+                    let mut n = 0;
+                    status(
+                        api!(lib,"uhd_meta_range_size",(Handle,*mut usize)->i32)(ranges, &mut n),
+                        "UHD ranges",
+                    )?;
+                    let get = api!(lib,"uhd_meta_range_at",(Handle,usize,*mut [f64;3])->i32);
+                    for i in 0..n.min(512) {
+                        let mut r = [0.; 3];
+                        status(get(ranges, i, &mut r), "UHD range")?;
+                        DeviceMenu::values(
+                            if rates {
+                                &mut menu.rates
+                            } else {
+                                &mut menu.widths
+                            },
+                            r[0],
+                            r[1],
+                            r[2],
+                            if rates {
+                                c.rate
+                            } else {
+                                h.rf_filter.unwrap_or(c.rate)
+                            },
+                        );
+                    }
+                }
+                Ok(())
+            })();
+            free(&mut ranges);
+            ranges_result?;
+            menu.rates
+                .retain(|hz| crate::source::validate_rate(*hz).is_ok());
+            Ok(menu)
+        })();
+        close(&mut dev);
+        result
+    }
+}

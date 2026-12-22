@@ -3,6 +3,9 @@
 use std::ffi::c_void;
 
 struct Receiver {
+    rate: u32,
+    marker: i32,
+    samples: Vec<f32>,
     received: Option<f32>,
     phase: f64,
     step: f64,
@@ -25,6 +28,9 @@ pub extern "C" fn sdr_rs_create_v1(rate: u32) -> *mut c_void {
         return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(Receiver {
+        rate,
+        marker: 1000,
+        samples: vec![0.],
         received: None,
         phase: 0.,
         step: std::f64::consts::TAU * 1000. / f64::from(rate),
@@ -104,7 +110,7 @@ pub unsafe extern "C" fn sdr_rs_source_v1(
 /// The buffer must contain count readable pairs for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sdr_rs_sink_v1(
-    _state: *mut c_void,
+    state: *mut c_void,
     data: *const f32,
     count: usize,
     _hz: u64,
@@ -112,11 +118,14 @@ pub unsafe extern "C" fn sdr_rs_sink_v1(
     if count > isize::MAX as usize / 8 {
         return 1;
     }
-    i32::from(
-        unsafe { std::slice::from_raw_parts(data, count * 2) }
-            .iter()
-            .any(|x| !x.is_finite()),
-    )
+    let rx = unsafe { &mut *state.cast::<Receiver>() };
+    let iq = unsafe { std::slice::from_raw_parts(data, count * 2) };
+    if !iq.is_empty() {
+        rx.samples.clear();
+        rx.samples
+            .extend(iq.as_chunks::<2>().0.iter().take(512).map(|pair| pair[0]));
+    }
+    i32::from(iq.iter().any(|x| !x.is_finite()))
 }
 
 /// # Safety
@@ -211,7 +220,7 @@ pub unsafe extern "C" fn sdr_rs_overlay_v1(
     }
     let rx = unsafe { &*state.cast::<Receiver>() };
     let mut mark = Overlay {
-        offset: 1000,
+        offset: rx.marker,
         width: 200,
         rgb: [0, 210, 240],
         label: [0; 32],
@@ -226,4 +235,32 @@ pub unsafe extern "C" fn sdr_rs_overlay_v1(
         out.write(mark);
     }
     1
+}
+
+/// # Safety
+/// State belongs to this instance and out holds capacity floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sdr_rs_plot_v1(state: *mut c_void, out: *mut f32, capacity: u32) -> i32 {
+    let rx = unsafe { &*state.cast::<Receiver>() };
+    let n = rx.samples.len().min(capacity as usize);
+    unsafe {
+        std::ptr::copy_nonoverlapping(rx.samples.as_ptr(), out, n);
+    }
+    n as i32
+}
+/// # Safety
+/// State belongs to this instance for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sdr_rs_marker_event_v1(
+    state: *mut c_void,
+    index: u32,
+    offset: i32,
+) -> i32 {
+    let rx = unsafe { &mut *state.cast::<Receiver>() };
+    if index != 0 || offset.unsigned_abs() > rx.rate / 2 {
+        return 1;
+    }
+    rx.marker = offset;
+    rx.step = std::f64::consts::TAU * f64::from(offset) / f64::from(rx.rate);
+    0
 }

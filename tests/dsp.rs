@@ -102,38 +102,40 @@ fn calibrated_fft_orders_negative_frequencies_first() {
 
 #[test]
 fn wfm_recovers_a_left_only_signal() {
-    let vfo = Vfo {
-        mode: Mode::WFM,
-        bandwidth: 200000,
-        agc: false,
-        deemphasis: 0,
-        volume: 1.,
-        ..Default::default()
-    };
-    let mut phase = 0.0;
-    let rate = 480000;
-    let input: Vec<_> = (0..rate / 2)
-        .map(|i| {
-            let t = std::f64::consts::TAU * i as f64 / rate as f64;
-            let pilot = (19000. * t).sin();
-            let sum = 0.12 * (1000. * t).sin();
-            let mpx = sum + 0.09 * pilot + sum * (38000. * t).sin();
-            phase = (phase + mpx * std::f64::consts::TAU * 75000. / rate as f64)
-                % std::f64::consts::TAU;
-            C::from_polar(0.8, phase as f32)
-        })
-        .collect();
-    let mut out = vec![];
-    Channel::new(&vfo, rate).process(&input, &mut out);
-    let left = tone(&out, 1000.);
-    for f in &mut out {
-        f.swap(0, 1);
+    for bandwidth in [200000, 250000] {
+        let vfo = Vfo {
+            mode: Mode::WFM,
+            bandwidth,
+            agc: false,
+            deemphasis: 0,
+            volume: 1.,
+            ..Default::default()
+        };
+        let mut phase = 0.0;
+        let rate = 480000;
+        let input: Vec<_> = (0..rate / 2)
+            .map(|i| {
+                let t = std::f64::consts::TAU * i as f64 / rate as f64;
+                let pilot = (19000. * t).sin();
+                let sum = 0.12 * (1000. * t).sin();
+                let mpx = sum + 0.09 * pilot + sum * (38000. * t).sin();
+                phase = (phase + mpx * std::f64::consts::TAU * 75000. / rate as f64)
+                    % std::f64::consts::TAU;
+                C::from_polar(0.8, phase as f32)
+            })
+            .collect();
+        let mut out = vec![];
+        Channel::new(&vfo, rate).process(&input, &mut out);
+        let left = tone(&out, 1000.);
+        for f in &mut out {
+            f.swap(0, 1);
+        }
+        let right = tone(&out, 1000.);
+        assert!(
+            left > 0.18 && right < left * 0.05,
+            "left {left} right {right}"
+        );
     }
-    let right = tone(&out, 1000.);
-    assert!(
-        left > 0.18 && right < left * 0.05,
-        "left {left} right {right}"
-    );
 }
 
 #[test]
@@ -279,4 +281,35 @@ fn tuning_keeps_both_edges_in_capture() {
     let old = t.clone();
     assert!(!select_frequency(&mut t, 0, 99900000, 48000, true));
     assert_eq!(t, old);
+}
+
+#[test]
+fn widest_fm_filters_recover_audio_and_reject_adjacent_carriers() {
+    let rate = 768000;
+    for (mode, bw) in [(Mode::WFM, 250000), (Mode::NFM, 50000)] {
+        let v = Vfo {
+            mode,
+            bandwidth: bw,
+            volume: 1.,
+            agc: false,
+            deemphasis: 0,
+            stereo: false,
+            ..Default::default()
+        };
+        let mut out = vec![];
+        let mut ch = Channel::new(&v, rate);
+        ch.process(&generate(rate, 0., mode), &mut out);
+        assert_eq!(out.len(), 12000);
+        assert!(tone(&out, 1000.) > 0.03);
+        let mut outside = Channel::new(&v, rate);
+        let signal: Vec<_> = (0..rate / 5)
+            .map(|i| C::from_polar(0.6, TAU * (bw as f32 * 0.85 / rate as f32) * i as f32))
+            .collect();
+        outside.process(&signal, &mut out);
+        assert!(
+            outside.level() < ch.level() - 25.,
+            "{mode:?} {}",
+            outside.level()
+        );
+    }
 }

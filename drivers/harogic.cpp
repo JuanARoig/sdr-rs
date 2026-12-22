@@ -78,6 +78,28 @@ EXPORT_API HtraReceiver* sdr_htra_open_v2(int index, uint32_t rate, uint64_t hz,
 EXPORT_API HtraReceiver* sdr_htra_open(int index, uint32_t rate, uint64_t hz, int level) noexcept {
     return sdr_htra_open_v2(index, rate, hz, level, 0);
 }
+EXPORT_API int sdr_htra_update_v1(HtraReceiver* r, uint64_t hz, int level,
+        int linear, int port, int lo, int preamp, int agc) noexcept {
+    if (!r || port < -1 || port > 5 || lo < -1 || lo > 3 || preamp < -1 || preamp > 1
+        || agc < -1 || agc > 1) return -1;
+    try {
+        auto& p = r->profile;
+        const auto saved = p;
+        p.GainStrategy = linear ? HighLinearityPreferred : LowNoisePreferred;
+        static constexpr RxPort_TypeDef ports[] = {ExternalPort, InternalPort, ANT_Port, TR_Port, SWR_Port, INT_Port};
+        static constexpr LOOptimization_TypeDef modes[] = {LOOpt_Auto, LOOpt_Speed, LOOpt_Spur, LOOpt_PhaseNoise};
+        if (port >= 0) p.RxPort = ports[port];
+        if (lo >= 0) p.LOOptimization = modes[lo];
+        if (preamp >= 0) p.Preamplifier = preamp ? AutoOn : ForcedOff;
+        if (agc >= 0) p.EnableIFAGC = agc;
+        const int rc = r->configure(hz, level);
+        if (rc != 0) {
+            p = saved;
+            r->configure(static_cast<uint64_t>(saved.CenterFreq_Hz), saved.RefLevel_dBm);
+        }
+        return rc;
+    } catch (...) { return -1; }
+}
 EXPORT_API int sdr_htra_set(HtraReceiver* r, uint64_t hz, int level) noexcept {
     try { return r->configure(hz,level); } catch (...) { return -1; }
 }

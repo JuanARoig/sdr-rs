@@ -367,12 +367,22 @@ fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool, index: usize
                 let old = t.vfos[index].clone();
                 let hz = t.center.saturating_add_signed(old.offset.into());
                 t.vfos[index].set_mode(found);
-                if let Some(bw) = args.next().and_then(|s| s.parse::<u32>().ok())
-                    && (found.min_bandwidth()..=350000).contains(&bw)
+                if let Some(value) = args.next()
+                    && !matches!(value, "0" | "-1")
                 {
+                    let Ok(bw) = value.parse::<u32>() else {
+                        t.vfos[index] = old;
+                        return "RPRT -1\n".into();
+                    };
                     t.vfos[index].bandwidth = bw;
-                    t.vfos[index].sync_raw_width();
                 }
+                if !(found.min_bandwidth()..=found.max_bandwidth())
+                    .contains(&t.vfos[index].bandwidth)
+                {
+                    t.vfos[index] = old;
+                    return "RPRT -1\n".into();
+                }
+                t.vfos[index].sync_raw_width();
                 if select_frequency(t, index, hz, rate, can_tune) {
                     return "RPRT 0\n".into();
                 }
@@ -568,4 +578,16 @@ fn remote_selection_and_recording() -> Result<()> {
     std::fs::remove_file(paths[0].path())?;
     std::fs::remove_dir(dir)?;
     Ok(())
+}
+
+#[test]
+fn reject_unsupported_filters_before_retuning() {
+    let mut t = Tuning::default();
+    let before = t.clone();
+    for cmd in ["M FM 50001", "M WFM 250001", "M CW 49", "M AM invalid"] {
+        assert_eq!(answer(cmd, &mut t, 1024000, true, 0), "RPRT -1\n");
+        assert_eq!(t, before);
+    }
+    assert_eq!(answer("M WFM 250000", &mut t, 1024000, true, 0), "RPRT 0\n");
+    assert_eq!(t.vfos[0].bandwidth, 250000);
 }

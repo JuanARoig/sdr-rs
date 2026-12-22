@@ -97,7 +97,24 @@ impl Overlay {
 type Publish = unsafe extern "C" fn(*mut c_void, u32, *mut Message) -> i32;
 type Receive = unsafe extern "C" fn(*mut c_void, u32, *const Message) -> i32;
 type Draw = unsafe extern "C" fn(*mut c_void, u32, *mut Overlay) -> i32;
+type Plot = unsafe extern "C" fn(*mut c_void, *mut f32, u32) -> i32;
+type Move = unsafe extern "C" fn(*mut c_void, u32, i32) -> i32;
+#[derive(Clone, Debug, Default)]
+pub struct Marker {
+    item: Overlay,
+    pub owner: usize,
+    pub index: u32,
+    pub movable: bool,
+}
+impl std::ops::Deref for Marker {
+    type Target = Overlay;
+    fn deref(&self) -> &Overlay {
+        &self.item
+    }
+}
 struct Instance {
+    plot: Option<Plot>,
+    move_marker: Option<Move>,
     set_text: Option<SetText>,
     path: String,
     publish: Option<Publish>,
@@ -149,7 +166,7 @@ pub struct Chain(Vec<Instance>);
 impl Chain {
     /// Run once per display interval. Collect before delivery to avoid feedback
     /// loops and make the broadcast independent of plugin ordering.
-    pub fn exchange(&mut self, source: Option<&mut Chain>) -> Result<Vec<Overlay>> {
+    pub fn exchange(&mut self, source: Option<&mut Chain>) -> Result<Vec<Marker>> {
         let mut source = source;
         let mut messages = Vec::new();
         for (sender, instance) in source
@@ -200,13 +217,69 @@ impl Chain {
                     }
                     ensure!(rc == 1, "Invalid plugin overlay result");
                     item.text()?;
-                    overlays.push(item);
+                    overlays.push(Marker {
+                        item,
+                        owner: id,
+                        index: i,
+                        movable: instance.move_marker.is_some(),
+                    });
                 }
             }
         }
         Ok(overlays)
     }
 
+    pub fn move_marker(
+        &mut self,
+        source: Option<&mut Chain>,
+        owner: usize,
+        index: u32,
+        offset: i32,
+    ) -> Result<()> {
+        ensure!(index < 16, "Invalid marker");
+        let instance = source
+            .into_iter()
+            .flat_map(|s| s.0.iter_mut())
+            .chain(&mut self.0)
+            .nth(owner)
+            .context("Plugin removed")?;
+        let set = instance.move_marker.context("Read only marker")?;
+        // SAFETY: callback uses only its own live instance and integer values.
+        ensure!(
+            unsafe { set(instance.state.as_ptr(), index, offset) } == 0,
+            "Plugin refused marker"
+        );
+        Ok(())
+    }
+    pub fn plots(&mut self, source: Option<&mut Chain>) -> Result<Vec<(usize, Vec<f32>)>> {
+        let mut plots = vec![];
+        for (id, instance) in source
+            .into_iter()
+            .flat_map(|s| s.0.iter_mut())
+            .chain(&mut self.0)
+            .enumerate()
+        {
+            if let Some(plot) = instance.plot {
+                let mut points = [0.; 512];
+                // SAFETY: instance and buffer remain valid throughout the call.
+                let count = unsafe {
+                    plot(
+                        instance.state.as_ptr(),
+                        points.as_mut_ptr(),
+                        points.len() as u32,
+                    )
+                };
+                let values = points
+                    .get(..usize::try_from(count)?)
+                    .context("Plugin exceeded plot capacity")?;
+                ensure!(values.iter().all(|v| v.is_finite()), "Invalid plot");
+                if !values.is_empty() {
+                    plots.push((id, values.to_vec()));
+                }
+            }
+        }
+        Ok(plots)
+    }
     pub fn open(paths: &[String], rate: u32) -> Result<Self> {
         Self::load(paths, rate, false)
     }
@@ -276,6 +349,8 @@ impl Chain {
                     destroy,
                     publish,
                     receive,
+                    plot: lib.get::<Plot>(b"sdr_rs_plot_v1").ok().map(|p| *p),
+                    move_marker: lib.get::<Move>(b"sdr_rs_marker_event_v1").ok().map(|p| *p),
                     draw,
                     _library: lib,
                 };
@@ -602,6 +677,12 @@ fn plugin_controls_validate_and_dispatch() {
     assert_eq!(marks[0].text().unwrap(), "Peer 0.50");
     assert_eq!(marks[1].text().unwrap(), "Peer 0.25");
     assert_eq!(marks[1].offset, 1000);
+    assert!(marks[1].movable);
+    out.move_marker(src.plugin_chain(), 1, 0, -4000).unwrap();
+    let marks = out.exchange(src.plugin_chain()).unwrap();
+    assert_eq!((marks[0].offset, marks[1].offset), (1000, -4000));
+    assert!(out.move_marker(src.plugin_chain(), 1, 16, 1).is_err());
+    assert_eq!(out.plots(src.plugin_chain()).unwrap().len(), 2);
 
     out.process(&mut samples, 99900000).unwrap();
     out.audio(&mut [[0., 0.]], 1, 99900000).unwrap();

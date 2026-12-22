@@ -96,6 +96,14 @@ impl Source for Radio {
         // SAFETY: dispatch only on the library that opened this live handle.
         unsafe {
             if name == "hackrf" {
+                if let Some(width) = h.rf_filter {
+                    status(
+                        api!(lib,"hackrf_set_baseband_filter_bandwidth",(Handle,u32)->i32)(
+                            dev, width,
+                        ),
+                        "HackRF baseband bandwidth",
+                    )?;
+                }
                 status(
                     api!(lib,"hackrf_set_lna_gain",(Handle,u32)->i32)(
                         dev,

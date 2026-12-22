@@ -77,11 +77,18 @@ theorem sidebandOverlay (w : Int) :
   omega
 
 def widthValid (m : Mode) (bw : Nat) : Prop :=
-  Radio.Bindings.minBandwidth m ≤ bw ∧ bw ≤ 350000
+  Radio.Bindings.minBandwidth m ≤ bw ∧ bw ≤ Radio.Bindings.maxBandwidth m
 
 theorem cwRange (bw : Nat) (ok : 50 ≤ bw ∧ bw ≤ 500) : widthValid .CW bw := by
-  simp [widthValid, Radio.Bindings.minBandwidth]
+  simp [widthValid, Radio.Bindings.minBandwidth, Radio.Bindings.maxBandwidth]
   omega
+
+theorem noOversizeFilter (m : Mode) (bw : Nat) (large : Radio.Bindings.maxBandwidth m < bw) :
+    ¬widthValid m bw := by
+  exact fun h => Nat.not_le.mpr large h.2
+
+theorem largestFilter (m : Mode) : widthValid m (Radio.Bindings.maxBandwidth m) := by
+  cases m <;> unfold widthValid <;> decide +kernel
 
 theorem narrowOnlyCW (m : Mode) (bw : Nat) (valid : widthValid m bw) (narrow : bw < 100) :
     m = .CW := by

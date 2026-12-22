@@ -708,7 +708,7 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
         s.source.rate = rate;
     }
     s.fft = num(&c["fftSize"], 4096.) as usize;
-    s.fft_fps = num(&c["fftRate"], 33.).clamp(1., 120.) as u32;
+    s.fft_fps = num(&c["fftRate"], 33.).clamp(1., crate::engine::MAX_FPS as f64) as u32;
     use crate::dsp::Window;
     s.window = match c["fftWindow"].as_u64() {
         Some(0) => Window::Rectangular,
@@ -736,11 +736,13 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     p.full_waterfall_update = flag(&c["fullWaterfallUpdate"], true);
     p.waterfall = flag(&c["showWaterfall"], true);
     p.scale = num(&c["uiScale"], 1.).clamp(0.75, 4.) as f32;
-    p.menu_width = num(&c["menuWidth"], 294.).clamp(240., 440.) as f32;
+    p.menu_width = num(&c["menuWidth"], 294.).clamp(240., 16384.) as f32;
+    p.show_menu = flag(&c["showMenu"], p.show_menu);
+    p.lock_menu = flag(&c["lockMenuOrder"], p.lock_menu);
     p.split = (num(&c["fftHeight"], 300.) / num(&c["windowSize"]["h"], 720.).max(1.))
         .clamp(0.1, 0.9) as f32;
-    p.floor = num(&c["min"], -100.).clamp(-150., -20.) as f32;
-    p.range = (num(&c["max"], 0.) as f32 - p.floor).clamp(20., 150.);
+    p.floor = num(&c["min"], -100.).clamp(-160., -10.) as f32;
+    p.range = (num(&c["max"], 0.) as f32 - p.floor).clamp(10., -p.floor);
     let (plans, palettes) = assets::load();
     p.plan = plans
         .iter()
@@ -794,7 +796,9 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     }
     ensure!(
         decoders.len() <= 17 && recorders.len() <= 17,
-        "Too many modules"
+        "Profile has {} recorders and {} decoders. Each supports one main and 16 extra instances.",
+        recorders.len(),
+        decoders.len()
     );
     if let Some((first, rest)) = decoders.split_first() {
         s.extra.decoder = *first;
@@ -812,6 +816,24 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     if let Some(menu) = c["menuElements"].as_array() {
         for entry in menu {
             let name = entry["name"].as_str().unwrap_or("");
+            let key = names
+                .iter()
+                .position(|&n| n == name)
+                .map(|i| format!("radio{i}"))
+                .or_else(|| {
+                    recorders
+                        .iter()
+                        .position(|&n| n == name)
+                        .map(|i| format!("recorder{i}"))
+                });
+            if let Some(key) = key
+                && !p.instance_open.contains_key(&key)
+            {
+                p.instance_open
+                    .insert(key.clone(), flag(&entry["open"], true));
+                p.instance_order.push(key);
+                p.separate_panels = true;
+            }
             let id = match name {
                 "Source" => 0,
                 "Recorder" => 2,
@@ -821,6 +843,7 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 "Sinks" | "Rigctl Server" => 6,
                 "Radio" => 1,
                 _ if names.contains(&name) => 1,
+                _ if recorders.contains(&name) => 2,
                 _ => continue,
             };
             if !p.order.contains(&id) {
@@ -853,6 +876,18 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 &r[format!("{mode:?}")]
             }
         };
+        for mode in Mode::ALL {
+            if let Some(bw) = mode_config(mode)["bandwidth"].as_f64() {
+                ensure!(
+                    bw == 0.
+                        || (mode.min_bandwidth() as f64..=mode.max_bandwidth() as f64)
+                            .contains(&bw),
+                    "{name} has a {bw} Hz {mode:?} filter. Choose {} to {} Hz before importing",
+                    mode.min_bandwidth(),
+                    mode.max_bandwidth()
+                );
+            }
+        }
         let parse_mode = |mode: Mode| {
             let m = mode_config(mode);
             let mut v = Vfo {
@@ -866,8 +901,12 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 .map(|a| a.clamp(0., 1.).powi(2) as f32)
                 .unwrap_or(v.volume);
             v.muted = flag(&stream["muted"], false);
-            v.bandwidth = num(&m["bandwidth"], mode.bandwidth() as f64)
-                .clamp(mode.min_bandwidth() as f64, 350000.) as u32;
+            let width = num(&m["bandwidth"], 0.);
+            v.bandwidth = if width == 0. {
+                mode.bandwidth()
+            } else {
+                width.round() as u32
+            };
             v.fm_follow_bandwidth = true;
             v.raw_rate_lock = true;
             v.sync_raw_width();
@@ -1420,6 +1459,19 @@ pub(super) fn summary(current: &Preferences, next: &Preferences) -> String {
         cfg.tuning.center,
         cfg.extra.streams.len()
     );
+    message.push_str(&format!(
+        "\nExtra recorders {}/16, extra decoders {}/16. Menu {:.0} px, {} and {}.",
+        cfg.extra.recorders.len(),
+        cfg.extra.decoders.len(),
+        next.menu_width,
+        if next.show_menu { "visible" } else { "hidden" },
+        if next.lock_menu { "locked" } else { "unlocked" }
+    ));
+    if next.separate_panels {
+        message.push_str(
+            "\nRadio and recorder panel states imported. Other modules use grouped panels.",
+        );
+    }
     if cfg.source.kind != Input::Demo {
         let h = &cfg.source.hardware;
         message.push_str(&format!(
@@ -1432,10 +1484,16 @@ pub(super) fn summary(current: &Preferences, next: &Preferences) -> String {
     }
     for (i, v) in cfg.tuning.vfos.iter().enumerate().take(16) {
         message.push_str(&format!(
-            "\n{}  {:?}  {} Hz",
+            "\n{}  {:?}  {} Hz, {} Hz bandwidth{}",
             v.label(i),
             v.mode,
-            cfg.tuning.center.saturating_add_signed(i64::from(v.offset))
+            cfg.tuning.center.saturating_add_signed(i64::from(v.offset)),
+            v.bandwidth,
+            if v.mode == Mode::RAW && v.raw_rate_lock {
+                " (follows monitor rate)"
+            } else {
+                ""
+            }
         ));
     }
     if d > 16 {
@@ -1460,4 +1518,39 @@ fn migration_preview_and_restart() {
         assert_eq!(loaded.settings.fft_fps, 120);
         assert!(!loaded.full_waterfall_update);
     }
+}
+
+#[test]
+fn independent_menu_states_and_import_capacity() {
+    use serde_json::json;
+    let mut config = json!({"frequency":99900000,"menuWidth":590,"showMenu":false,"lockMenuOrder":true,
+        "moduleInstances":{"A":{"module":"radio"},"B":{"module":"radio"}},
+        "menuElements":[{"name":"B","open":true},{"name":"A","open":false}]});
+    for i in 0..17 {
+        config["moduleInstances"][format!("Tape{i}")] = json!({"module":"recorder"});
+    }
+    let get = |value: &Value| convert(value, &Value::Null, &Value::Null, &Value::Null);
+    let imported = get(&config).unwrap();
+    assert_eq!(imported.settings.extra.recorders.len(), 16);
+    assert!(imported.separate_panels && !imported.show_menu && imported.lock_menu);
+    assert_eq!(imported.instance_order, ["radio1", "radio0"]);
+    assert!(imported.instance_open["radio1"] && !imported.instance_open["radio0"]);
+    assert_eq!(imported.menu_width, 590.);
+    config["moduleInstances"]["Tape17"] = json!({"module":"recorder"});
+    assert!(get(&config).is_err());
+}
+
+#[test]
+fn importing_out_of_range_filters_reports_the_radio_and_width() {
+    use serde_json::json;
+    let config = json!({"moduleInstances":{"Voice":{"module":"radio"}}});
+    let radio = json!({"Voice":{"selectedDemodId":1,"WFM":{"bandwidth":250001}}});
+    let e = convert(&config, &radio, &Value::Null, &Value::Null)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains("Voice") && e.contains("250001") && e.contains("250000"),
+        "{e}"
+    );
 }

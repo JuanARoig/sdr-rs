@@ -50,6 +50,8 @@ The [receiver example](../examples/receiver.rs) shows the C layouts and callback
 | `sdr_rs_publish_v1` | `uint32_t index, Message *out` | 1 for a message, 0 to finish |
 | `sdr_rs_receive_v1` | `uint32_t sender, const Message *message` | 0 on success |
 | `sdr_rs_overlay_v1` | `uint32_t index, Overlay *out` | 1 for a marker, 0 to finish |
+| `sdr_rs_marker_event_v1` | `uint32_t index, int32_t offset` | 0 accepts the new position in Hz relative to center |
+| `sdr_rs_plot_v1` | `float *out, uint32_t capacity` | Number of points written, up to 512 |
 
 ```c
 typedef struct { uint32_t topic; uint8_t body[32]; } Message;
@@ -65,7 +67,7 @@ Indices start at zero. Each instance may publish eight messages per poll. The ho
 
 After delivery each plugin may supply up to 16 markers. Offset is relative to the receiver center in hertz. A positive width shades a band around the marker. Use UTF-8 labels with zero padding and no control characters. Retain no pointers and return promptly. Invalid results stop reception.
 
-To try the example, load the receiver as both source and sink. The sink displays the amplitude sent by the source.
+To try the example, load the receiver as both source and sink. The sink plots the in-phase samples under **Setup and plugins**. Drag the source marker on the spectrum to change its test tone. Plots use finite values with a visible range of -1 to 1. Markers without an event callback are read-only.
 
 ## SDR++ C++ modules
 
@@ -111,7 +113,7 @@ In **Setup and plugins**, leave **SDR++ returns** blank for tuning only. Enter `
 
 Separate entries with commas. Unnumbered audio entries start at VFO 1 and advance in order. Use a number such as `audio2` to select a specific VFO. Each stream name and destination must be unique. Names are case sensitive. The bridge supports up to 17 simultaneous returns.
 
-The return path adds buffering. While waiting for enough samples, sdr-rs uses its local signal. After tuning, it discards frames tagged with the previous tuning.
+The return path adds buffering. While waiting for enough samples, sdr-rs uses its local signal. After tuning, it discards frames tagged with the previous tuning. The status bar shows when a requested return is active. Affected recordings pause during buffering or if a return stops for a second. They resume when fresh data is available.
 
 ### Optional embedded view
 
@@ -126,11 +128,11 @@ export SDR_RS_PANEL_MODULE="$PWD/target/sdr_rs_view.dylib"
 cargo run --release --locked
 ```
 
-Add an SDR++ processing module in the GUI and start reception. The adapter sends frames over loopback TCP and receives pointer events, scrolling and basic keyboard input from the panel. It requires a compatible core that exports the ImGui hooks. Set `SDR_RS_PANEL_MODULE` to an empty string to force a separate window. Unset it to resume automatic discovery. The adapter was tested on Apple silicon.
+Add an SDR++ processing module in the GUI and start reception. The adapter sends frames over loopback TCP and receives pointer events, scrolling, navigation keys, modifiers, pasted text and composed characters from the panel. Rebuild the adapter for live module changes. Adding or removing an instance keeps the other modules running. Changing return routes or replacing a module under the same name requires a restart. It requires a compatible core that exports the ImGui hooks. Set `SDR_RS_PANEL_MODULE` to an empty string to force a separate window. Unset it to resume automatic discovery. The adapter was tested on Apple silicon.
 
 ### Check a local SDR++ runtime
 
-Run `python3 tools/adapters.py --check --runtime /path/to/runtime --sdrpp /path/to/checkout`. The check compares the core version with the headers. A version match alone cannot establish C++ ABI compatibility. Use the same build, dependencies and architecture.
+Run `python3 tools/adapters.py --check --runtime /path/to/runtime --sdrpp /path/to/checkout`. The check compares the core version with the headers and checks the CPU architecture of the core and modules. A version match alone cannot establish C++ ABI compatibility. Use the same build, dependencies and architecture.
 
 To install a trusted local copy, pass `--install-runtime` instead of `--check`. The runtime needs `Frameworks`, `Resources` and `Plugins`. The installer leaves an existing runtime alone.
 

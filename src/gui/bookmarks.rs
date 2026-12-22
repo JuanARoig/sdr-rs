@@ -18,7 +18,7 @@ pub(super) const MODES: [Mode; 8] = [
     Mode::LSB,
     Mode::RAW,
 ];
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct List {
     pub name: String,
     pub visible: bool,
@@ -92,7 +92,7 @@ pub(super) enum Labels {
     Top = 1,
     Bottom = 2,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Library {
     #[serde(default)]
     pub labels: Labels,
@@ -112,6 +112,37 @@ impl Default for Library {
     }
 }
 impl Library {
+    pub(super) fn batch(&mut self, paths: &[PathBuf]) -> Result<String> {
+        ensure!(
+            (1..=64).contains(&paths.len()),
+            "Choose between 1 and 64 lists"
+        );
+        let mut staged = self.clone();
+        let before = staged.lists.len();
+        let mut size = 0_u64;
+        for path in paths {
+            size = size.saturating_add(fs::metadata(path)?.len());
+            ensure!(
+                size <= 32 * 1024 * 1024,
+                "Combined list files exceed 32 MiB"
+            );
+            staged
+                .file(path.clone(), None)
+                .with_context(|| format!("Import failed for {}", path.display()))?;
+        }
+        let added = &staged.lists[before..];
+        let message = format!(
+            "Imported {} stations into {}",
+            added.iter().map(|l| l.items.len()).sum::<usize>(),
+            added
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        *self = staged;
+        Ok(message)
+    }
     pub fn migrate(&mut self, old: &mut Vec<Bookmark>) {
         if self.lists.is_empty() {
             *self = Self::default();
@@ -368,15 +399,27 @@ impl Radio {
                             lib.selected.remove(&i);
                         }
                     }
-                    if ui
-                        .link(format!(
-                            "{} · {:.6} {:?}",
-                            b.name,
-                            b.hz as f64 / 1e6,
-                            b.mode
-                        ))
-                        .clicked()
-                    {
+                    let label = ui.selectable_label(
+                        checked,
+                        format!("{}  {:.6} {:?}", b.name, b.hz as f64 / 1e6, b.mode),
+                    );
+                    if label.double_clicked() {
+                        recall = Some(i);
+                    } else if label.clicked() {
+                        let modifiers = ui.input(|i| i.modifiers);
+                        if modifiers.shift {
+                            let start = lib.selected.first().copied().unwrap_or(i);
+                            lib.selected.extend(start.min(i)..=start.max(i));
+                        } else if modifiers.command || modifiers.ctrl {
+                            if !lib.selected.remove(&i) {
+                                lib.selected.insert(i);
+                            }
+                        } else {
+                            lib.selected.clear();
+                            lib.selected.insert(i);
+                        }
+                    }
+                    if ui.small_button("Tune").clicked() {
                         recall = Some(i);
                     }
                     ui.menu_button("Edit", |ui| {
@@ -400,7 +443,8 @@ impl Radio {
                             });
                         ui.add(
                             egui::DragValue::new(&mut b.bw)
-                                .range(1..=50_000_000)
+                                .clamp_existing_to_range(false)
+                                .range(b.mode.min_bandwidth()..=b.mode.max_bandwidth())
                                 .suffix(" Hz BW"),
                         );
                         if ui.button("Remove station").clicked() {
@@ -440,6 +484,22 @@ impl Radio {
             ui.small("Absolute path or filename in the recorder directory");
             ui.text_edit_singleline(&mut self.list_path);
             picker::browse(ui, &mut self.list_path, false);
+            #[cfg(not(target_os = "android"))]
+            if ui.button("Import files…").clicked() {
+                match picker::lists() {
+                    Ok(paths) if !paths.is_empty() => match lib.batch(&paths) {
+                        Ok(msg) => {
+                            self.scan = None;
+                            self.deleting = false;
+                            recall = None;
+                            self.note = msg;
+                        }
+                        Err(e) => self.note = format!("{e:#}"),
+                    },
+                    Ok(_) => {}
+                    Err(e) => self.note = e.to_string(),
+                }
+            }
             ui.horizontal_wrapped(|ui| {
                 for (label, op) in [
                     ("Import", None),
@@ -523,4 +583,25 @@ mod tests {
         assert!(lib.import(&bad, "bad").is_err());
         assert_eq!(lib.export(Export::All).unwrap(), all);
     }
+}
+
+#[test]
+fn batch_conflicts_and_failed_files_do_not_lose_lists() {
+    let path = std::env::temp_dir().join(format!("bookmarks-batch-{}.json", std::process::id()));
+    fs::write(
+        &path,
+        r#"{"bookmarks":{"ABC":{"frequency":99900000,"mode":1,"bandwidth":150000}}}"#,
+    )
+    .unwrap();
+    let mut lib = Library::default();
+    assert!(
+        lib.batch(&[path.clone(), path.with_extension("missing")])
+            .is_err()
+    );
+    assert_eq!(lib.lists.len(), 1);
+    let result = lib.batch(&[path.clone(), path.clone()]).unwrap();
+    assert_eq!(lib.lists.len(), 3);
+    assert!(result.contains("(2)"));
+    assert!(lib.batch(&vec![path.clone(); 65]).is_err());
+    fs::remove_file(path).unwrap();
 }

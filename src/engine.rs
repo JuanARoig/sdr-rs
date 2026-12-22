@@ -15,7 +15,7 @@ use std::{
 };
 
 pub const MAX_FFT: usize = 524288;
-pub const MAX_FPS: u32 = 120;
+pub const MAX_FPS: u32 = 240;
 pub const MIN_VFOS: usize = 1;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -26,6 +26,21 @@ pub struct Tuning {
     pub dc_block: bool,
 }
 impl Tuning {
+    fn validate_widths(&self) -> Result<()> {
+        for (i, v) in self.vfos.iter().enumerate() {
+            let mode = v.mode;
+            ensure!(
+                (mode.min_bandwidth()..=mode.max_bandwidth()).contains(&v.bandwidth),
+                "Channel {} has a {} Hz filter. Choose {} to {} Hz for {mode:?}",
+                i + 1,
+                v.bandwidth,
+                mode.min_bandwidth(),
+                mode.max_bandwidth()
+            );
+        }
+        Ok(())
+    }
+
     /// Append a dedicated channel. Bindings outside the DSP use one-based indices.
     pub fn auxiliary(&mut self, offset: i32) -> usize {
         self.vfos.push(Vfo {
@@ -88,11 +103,17 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
+        self.validate_saved()?;
+        self.tuning.validate_widths()
+    }
+    // A legacy width must not discard the entire saved workspace. Let
+    // the user edit it, but check the mode limits before reception.
+    pub(crate) fn validate_saved(&self) -> Result<()> {
         ensure!(
             self.fft.is_power_of_two()
                 && (256..=MAX_FFT).contains(&self.fft)
                 && (1..=MAX_FPS).contains(&self.fft_fps),
-            "Choose a power-of-two FFT from 256 to 524288 and 1 to 120 FPS"
+            "Choose a power-of-two FFT from 256 to 524288 and 1 to 240 FPS"
         );
         ensure!(
             self.tuning.vfos.len() >= MIN_VFOS,
@@ -213,6 +234,7 @@ pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tu
     true
 }
 pub enum Control {
+    Marker(usize, u32, i32),
     Plugins {
         dsp: Vec<String>,
         modules: Vec<String>,
@@ -247,6 +269,7 @@ pub enum Control {
     Scan(Option<(usize, ScanRange)>),
     Skip,
     Direction(bool),
+    ScanThreshold(f32),
     #[cfg(feature = "audio")]
     Playback(bool),
 }
@@ -262,6 +285,7 @@ pub enum Event {
     RspModel(u8),
     Started(u32),
     Menu(Vec<crate::remote::Widget>),
+    HardwareRestored(Box<SourceConfig>),
     ScanStopped,
     Remote(Tuning),
     Recording(Paths),
@@ -269,9 +293,15 @@ pub enum Event {
     Ended(Result<Report>),
 }
 pub struct Display {
+    pub rds_symbols: Vec<Vec<f32>>,
+    pub scan_state: Option<(u64, &'static str)>,
     pub stream_status: std::collections::BTreeMap<usize, &'static str>,
-    pub overlays: Vec<crate::plugins::Overlay>,
+    pub overlays: Vec<crate::plugins::Marker>,
+    pub plots: Vec<(usize, Vec<f32>)>,
     pub buffering: Vec<usize>,
+    pub return_status: String,
+    pub skipped_displays: u64,
+    pub companion_count: usize,
     pub meters: Vec<crate::sink::Meter>,
     pub monitors: Vec<crate::decoder::Live>,
     pub throughput: f64,
@@ -421,7 +451,10 @@ fn run(
                     break;
                 }
                 Control::Stop => return Ok(Report::default()),
-                Control::Tune(t) if t.vfos.len() >= MIN_VFOS => tuning = t,
+                Control::Tune(t) if t.vfos.len() >= MIN_VFOS => {
+                    t.validate_widths()?;
+                    tuning = t;
+                }
                 _ => {}
             }
         }
@@ -578,6 +611,8 @@ fn run(
     #[cfg(feature = "audio")]
     let mut speaker_rates = x.speaker_rates.clone();
     #[cfg(feature = "audio")]
+    let mut wide = std::collections::HashMap::<String, crate::dsp::WideBus>::new();
+    #[cfg(feature = "audio")]
     let mut outputs = std::collections::HashMap::<String, OutputBus>::new();
     #[cfg(not(feature = "audio"))]
     ensure!(
@@ -601,7 +636,7 @@ fn run(
     if !settings.rigctl.is_empty() || !x.rig_client.is_empty() {
         events.send(Event::Rig(rig.is_some(), client.is_some()))?;
     }
-    let mut channels = Vec::<Channel>::new();
+    let mut channels = Vec::<Option<Channel>>::new();
     let mut scratch = Vec::new();
     let mut mix = Vec::<Frame>::new();
     let mut frame_phase = 0u64;
@@ -614,6 +649,7 @@ fn run(
     let mut dc = C::ZERO;
     let mut deadline = Instant::now();
     let mut screen = Instant::now();
+    let mut skipped_displays = 0u64;
     let mut changed = true;
     'rx: while report.samples < limit {
         let was_paused = paused;
@@ -657,7 +693,14 @@ fn run(
                         let next = (dsp != active_plugins.0)
                             .then(|| filters.prepare(&dsp, rate))
                             .transpose()?;
-                        if active_plugins.1 != modules
+                        if let Some(host) = companion.as_mut()
+                            && !modules.is_empty()
+                            && active_plugins.2 == return_mode
+                            && view_port.is_none()
+                            && active_plugins.1 != modules
+                        {
+                            host.change(&active_plugins.1, &modules)?;
+                        } else if active_plugins.1 != modules
                             || active_plugins.2 != return_mode
                             || view_port.is_some()
                         {
@@ -747,6 +790,18 @@ fn run(
                     if let Err(e) = result {
                         events.send(Event::Warning(e.to_string()))?;
                         events.send(Event::Panels(panels(&mut receiver, &filters)))?;
+                    }
+                }
+                Control::Marker(owner, index, offset) => {
+                    if offset.unsigned_abs() <= rate / 2
+                        && let Err(e) = filters.move_marker(
+                            receiver.as_mut().and_then(|s| s.plugin_chain()),
+                            owner,
+                            index,
+                            offset,
+                        )
+                    {
+                        events.send(Event::Warning(e.to_string()))?;
                     }
                 }
                 Control::Parameter(index, n, val) => {
@@ -931,6 +986,10 @@ fn run(
                 Control::Stop => break 'rx,
                 Control::Tune(t) => {
                     ensure!(t.vfos.len() >= MIN_VFOS, "Invalid VFO count");
+                    if let Err(e) = t.validate_widths() {
+                        events.send(Event::Warning(e.to_string()))?;
+                        continue;
+                    }
                     if let Some(scan) = &scanner
                         && (t.center != tuning.center
                             || t.vfos.len() != tuning.vfos.len()
@@ -980,6 +1039,11 @@ fn run(
                             }
                         }
                         None => None,
+                    }
+                }
+                Control::ScanThreshold(level) => {
+                    if let Some(s) = &mut scanner {
+                        s.threshold(level);
                     }
                 }
                 Control::Direction(reverse) => {
@@ -1068,7 +1132,7 @@ fn run(
         {
             client.tune(dial(&tuning, target));
         }
-        if let Some(cfg) = &rtl {
+        if paused && let Some(cfg) = &rtl {
             source_config = cfg.clone();
         }
         if was_paused != paused {
@@ -1124,8 +1188,17 @@ fn run(
             } else {
                 tuning.center
             };
-            src.configure_hardware(&cfg)
-                .context("Applying live receiver controls")?;
+            if let Err(error) = src.configure_hardware(&cfg) {
+                source_config.center = cfg.center;
+                src.configure_hardware(&source_config)
+                    .context("Restoring receiver settings after rejected change")?;
+                events.send(Event::HardwareRestored(Box::new(source_config.clone())))?;
+                events.send(Event::Warning(format!(
+                    "Receiver rejected setting ({error:#})"
+                )))?;
+            } else {
+                source_config = cfg;
+            }
         }
         if changed {
             ensure!(
@@ -1160,22 +1233,29 @@ fn run(
             #[cfg(feature = "audio")]
             {
                 use crate::dsp::Route;
+                wide.clear();
                 outputs.retain(|name, _| {
                     settings.audio
                         && tuning
                             .vfos
                             .iter()
-                            .any(|v| v.route != Route::Silent && v.output == *name)
+                            .any(|v| !v.disabled && v.route != Route::Silent && v.output == *name)
                 });
                 ports.retain(|id, _| {
                     settings.audio
                         && x.portaudio
                         && tuning.vfos.iter().any(|v| {
-                            v.route != Route::Silent && v.port_device.or(x.portaudio_device) == *id
+                            !v.disabled
+                                && v.route != Route::Silent
+                                && v.port_device.or(x.portaudio_device) == *id
                         })
                 });
                 if settings.audio && x.portaudio {
-                    for v in tuning.vfos.iter().filter(|v| v.route != Route::Silent) {
+                    for v in tuning
+                        .vfos
+                        .iter()
+                        .filter(|v| !v.disabled && v.route != Route::Silent)
+                    {
                         let id = v.port_device.or(x.portaudio_device);
                         if let std::collections::hash_map::Entry::Vacant(slot) = ports.entry(id) {
                             let hz = *speaker_rates
@@ -1187,7 +1267,8 @@ fn run(
                 }
                 if settings.audio && !x.portaudio {
                     for v in &tuning.vfos {
-                        if v.route == Route::Silent || outputs.contains_key(&v.output) {
+                        if v.disabled || v.route == Route::Silent || outputs.contains_key(&v.output)
+                        {
                             continue;
                         }
                         let speaker = match crate::audio::Speaker::open_for_source(
@@ -1220,21 +1301,28 @@ fn run(
                         .copied()
                         .unwrap_or(x.portaudio_rate)
                 } else {
-                    speaker_rates.get(&v.output).copied().unwrap_or(AUDIO_RATE)
+                    outputs
+                        .get(&v.output)
+                        .and_then(|b| b.speaker.as_ref())
+                        .map(|s| s.monitor_rate())
+                        .or_else(|| speaker_rates.get(&v.output).copied())
+                        .unwrap_or(AUDIO_RATE)
                 };
                 v.match_monitor(hz);
             }
-            channels.truncate(tuning.vfos.len());
-            for (i, cfg) in tuning.vfos.iter().enumerate() {
-                if let Some(ch) = channels.get_mut(i) {
+            channels.resize_with(tuning.vfos.len(), || None);
+            for (slot, cfg) in channels.iter_mut().zip(&tuning.vfos) {
+                if cfg.disabled {
+                    *slot = None;
+                } else if let Some(ch) = slot {
                     ch.update(cfg, rate);
                 } else {
-                    channels.push(Channel::with_phase(cfg, rate, frame_phase));
+                    *slot = Some(Channel::with_phase(cfg, rate, frame_phase));
                 }
             }
             changed = false;
         }
-        let chunk = (rate / settings.fft_fps.max(100)).max(64) as usize;
+        let chunk = rate.div_ceil(settings.fft_fps.max(100)).max(64) as usize;
         let size = (limit - report.samples).min(buf.len().min(chunk) as u64) as usize;
         let n = src.read(&mut buf[..size]).context("Reading I/Q")?;
         if let Some(info) = src.spy_info() {
@@ -1297,6 +1385,10 @@ fn run(
         mix.clear();
         mix.resize(due, [0.; 2]);
         #[cfg(feature = "audio")]
+        for bus in wide.values_mut() {
+            bus.begin();
+        }
+        #[cfg(feature = "audio")]
         for (_, frames) in ports.values_mut() {
             frames.clear();
             frames.resize(due, [0.; 2]);
@@ -1306,12 +1398,29 @@ fn run(
             bus.frames.clear();
             bus.frames.resize(due, [0.; 2]);
         }
+        let ready_for_recording = |companion: &Option<crate::native::host::Companion>,
+                                   channel: Option<usize>| {
+            active_plugins.2.trim().is_empty()
+                || companion.as_ref().is_some_and(|host| {
+                    !host.bridges.is_empty()
+                        && host.bridges.iter().all(|(id, b)| {
+                            (*id > 0 && channel.is_some_and(|i| i + 1 != *id)) || !b.buffering()
+                        })
+                })
+        };
         let record_vfo = recorder.selected();
         ensure!(
             record_vfo.is_none_or(|i| i < channels.len()),
             "Recording VFO unavailable"
         );
         for (i, ch) in channels.iter_mut().enumerate() {
+            let Some(ch) = ch else {
+                if record_vfo == Some(i) {
+                    selected.clear();
+                    selected.resize(due, [0.; 2]);
+                }
+                continue;
+            };
             ch.process(iq, &mut scratch);
             ensure!(
                 scratch.len() == due,
@@ -1338,7 +1447,7 @@ fn run(
                 }
             }
             for r in &mut recorders {
-                if r.selected() == Some(i) {
+                if r.selected() == Some(i) && ready_for_recording(&companion, Some(i)) {
                     r.write(iq, &scratch)?;
                 }
             }
@@ -1379,10 +1488,29 @@ fn run(
                 } else {
                     outputs.get_mut(&v.output).map(|bus| &mut bus.frames)
                 } {
-                    for (a, &b) in frames.iter_mut().zip(&scratch) {
-                        let frame = v.route.apply(b);
-                        a[0] += frame[0];
-                        a[1] += frame[1];
+                    if v.raw_rate_lock
+                        && v.mode == crate::dsp::Mode::RAW
+                        && v.bandwidth > AUDIO_RATE
+                        && v.in_capture(rate)
+                        && v.route != crate::dsp::Route::Silent
+                    {
+                        let key = if x.portaudio {
+                            format!("portaudio:{:?}", v.port_device.or(x.portaudio_device))
+                        } else {
+                            v.output.clone()
+                        };
+                        if let std::collections::hash_map::Entry::Vacant(slot) =
+                            wide.entry(key.clone())
+                        {
+                            slot.insert(crate::dsp::WideBus::new(v.bandwidth)?);
+                        }
+                        ch.monitor_level = Some(wide.get_mut(&key).unwrap().add(i, v, rate, iq)?);
+                    } else {
+                        for (a, &b) in frames.iter_mut().zip(&scratch) {
+                            let frame = v.route.apply(b);
+                            a[0] += frame[0];
+                            a[1] += frame[1];
+                        }
                     }
                 }
             }
@@ -1399,8 +1527,9 @@ fn run(
         }
         report.samples += n as u64;
         report.frames += mix.len() as u64;
-        if let Some(scan) = &mut scanner {
-            let ch = &channels[scan.index];
+        if let Some(scan) = &mut scanner
+            && let Some(ch) = &channels[scan.index]
+        {
             let v = &tuning.vfos[scan.index];
             let open =
                 v.mode != crate::dsp::Mode::NFM || crate::filters::tone_passes(v.ctcss, ch.tone());
@@ -1410,18 +1539,21 @@ fn run(
             }
         }
         for r in &mut recorders {
-            if r.selected().is_none() {
+            if r.selected().is_none() && ready_for_recording(&companion, None) {
                 r.write(iq, &mix)?;
             }
         }
-        if let Err(e) = recorder.write(
-            iq,
-            if record_vfo.is_some() {
-                &selected
-            } else {
-                &mix
-            },
-        ) {
+        // Preserve the record-before-playback order during bridge startup,
+        // without writing the local fallback into a requested return recording.
+        let ready = ready_for_recording(&companion, record_vfo);
+        let record_audio: &[Frame] = if !ready {
+            &[]
+        } else if record_vfo.is_some() {
+            &selected
+        } else {
+            &mix
+        };
+        if let Err(e) = recorder.write(if ready { iq } else { &[] }, record_audio) {
             if !live_record {
                 return Err(e);
             }
@@ -1482,49 +1614,103 @@ fn run(
             )?;
         }
         #[cfg(feature = "audio")]
-        for (p, port_frames) in ports.values_mut() {
+        for (id, (p, port_frames)) in &mut ports {
             for x in port_frames.iter_mut().flatten() {
                 *x = x.clamp(-1., 1.);
             }
-            p.write(port_frames)?;
+            if let Some(w) = wide.get_mut(&format!("portaudio:{id:?}")) {
+                p.write(w.finish(port_frames), true)?;
+            } else {
+                p.write(port_frames, false)?;
+            }
         }
         #[cfg(feature = "audio")]
-        for bus in outputs.values_mut() {
+        for (name, bus) in &mut outputs {
             for x in bus.frames.iter_mut().flatten() {
                 *x = x.clamp(-1., 1.);
             }
+            let (samples, hz) = if let Some(w) = wide.get_mut(name) {
+                let hz = w.rate;
+                (w.finish(&bus.frames), hz)
+            } else {
+                (bus.frames.as_slice(), AUDIO_RATE)
+            };
             if let Some(s) = &mut bus.speaker
-                && let Err(e) = s.write(&bus.frames)
+                && let Err(e) = s.write(samples, hz)
             {
                 events.send(Event::Warning(e.to_string()))?;
                 bus.speaker = None;
             }
         }
         if Instant::now() >= screen {
-            let _ = display.try_send(Display {
-                stream_status: streams.statuses(),
-                buffering: companion
-                    .iter()
-                    .flat_map(|host| host.bridges.iter())
-                    .filter_map(|(id, b)| b.buffering().then_some(*id))
-                    .collect(),
-                overlays: filters.exchange(src.plugin_chain())?,
-                monitors: decoders
-                    .iter()
-                    .filter_map(|(id, d)| d.status(*id))
-                    .collect(),
-                meters: std::iter::once(&mut recorder)
-                    .chain(recorders.iter_mut())
-                    .map(Recorders::meter)
-                    .collect(),
-                throughput: src.throughput(),
-                bins: fft.bins(),
-                details: channels.iter().map(Channel::details).collect(),
-                stations: channels.iter().map(Channel::station).collect(),
-                levels: channels.iter().map(Channel::level).collect(),
-                tones: channels.iter().map(Channel::tone).collect(),
-                samples: report.samples,
-            });
+            if let Some((old, msg)) = companion.as_mut().and_then(|host| host.update_result()) {
+                active_plugins.1 = old;
+                events.send(Event::Warning(msg))?;
+            }
+            if display
+                .try_send(Display {
+                    skipped_displays,
+                    companion_count: companion
+                        .as_ref()
+                        .map_or(0, |host| host.confirmed_count(active_plugins.1.len())),
+                    scan_state: scanner.as_ref().map(|s| (s.hz, s.status())),
+                    stream_status: streams.statuses(),
+                    return_status: if active_plugins.2.trim().is_empty() {
+                        if companion.is_some() {
+                            "SDR++ one-way feed".into()
+                        } else {
+                            String::new()
+                        }
+                    } else if companion.as_ref().is_some_and(|host| {
+                        !host.bridges.is_empty() && host.bridges.iter().all(|(_, b)| !b.buffering())
+                    }) {
+                        format!("SDR++ return active   {}", active_plugins.2)
+                    } else {
+                        "SDR++ return unavailable. Recording paused".into()
+                    },
+                    buffering: companion
+                        .iter()
+                        .flat_map(|host| host.bridges.iter())
+                        .filter_map(|(id, b)| b.buffering().then_some(*id))
+                        .collect(),
+                    plots: filters.plots(src.plugin_chain())?,
+                    overlays: filters.exchange(src.plugin_chain())?,
+                    monitors: decoders
+                        .iter()
+                        .filter_map(|(id, d)| d.status(*id))
+                        .collect(),
+                    meters: std::iter::once(&mut recorder)
+                        .chain(recorders.iter_mut())
+                        .map(Recorders::meter)
+                        .collect(),
+                    throughput: src.throughput(),
+                    bins: fft.bins(),
+                    details: channels
+                        .iter()
+                        .map(|ch| ch.as_ref().and_then(Channel::details))
+                        .collect(),
+                    rds_symbols: channels
+                        .iter()
+                        .map(|ch| ch.as_ref().map_or_else(Vec::new, Channel::symbols))
+                        .collect(),
+                    stations: channels
+                        .iter()
+                        .map(|ch| ch.as_ref().and_then(Channel::station))
+                        .collect(),
+                    levels: channels
+                        .iter()
+                        .map(|ch| ch.as_ref().map_or(-150., Channel::level))
+                        .collect(),
+                    tones: channels
+                        .iter()
+                        .map(|ch| ch.as_ref().and_then(Channel::tone))
+                        .collect(),
+                    samples: report.samples,
+                })
+                .is_err()
+            {
+                skipped_displays = skipped_displays.saturating_add(1);
+            }
             let period = Duration::from_secs_f64(1. / settings.fft_fps as f64);
             screen += period;
             if screen < Instant::now() {
@@ -1544,9 +1730,21 @@ fn run(
     for s in outputs.into_values().filter_map(|b| b.speaker) {
         s.drain();
     }
-    report.stations = channels.iter().map(Channel::station).collect();
-    report.levels = channels.iter().map(Channel::level).collect();
-    report.details = channels.iter().map(Channel::details).collect();
-    report.tones = channels.iter().map(Channel::tone).collect();
+    report.stations = channels
+        .iter()
+        .map(|ch| ch.as_ref().and_then(Channel::station))
+        .collect();
+    report.levels = channels
+        .iter()
+        .map(|ch| ch.as_ref().map_or(-150., Channel::level))
+        .collect();
+    report.details = channels
+        .iter()
+        .map(|ch| ch.as_ref().and_then(Channel::details))
+        .collect();
+    report.tones = channels
+        .iter()
+        .map(|ch| ch.as_ref().and_then(Channel::tone))
+        .collect();
     Ok(report)
 }

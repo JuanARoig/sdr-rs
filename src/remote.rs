@@ -142,8 +142,108 @@ pub fn parse(mut data: &[u8]) -> Result<Vec<Widget>> {
 }
 
 pub const SOURCE_LABEL: &str = "Receiver source";
+#[derive(Clone, Debug, Default)]
+pub struct DeviceMenu {
+    pub rates: Vec<u32>,
+    pub antennas: Vec<String>,
+    pub clocks: Vec<String>,
+    pub widths: Vec<u32>,
+    pub stages: Vec<(String, i32, i32, i32, i32)>,
+}
+impl DeviceMenu {
+    pub(crate) fn values(dst: &mut Vec<u32>, min: f64, max: f64, step: f64, current: u32) {
+        if !min.is_finite() || !max.is_finite() || min > max || max < 1. || !step.is_finite() {
+            return;
+        }
+        let valid = |v: f64| {
+            v >= min
+                && v <= max
+                && (step <= 0. || ((v - min) / step - ((v - min) / step).round()).abs() < 1e-6)
+        };
+        for v in [min.ceil(), max.floor(), current as f64].into_iter().chain(
+            RATES
+                .into_iter()
+                .chain(LIME_RATES)
+                .chain(LIME_BW)
+                .map(f64::from),
+        ) {
+            if valid(v) && v > 0. && v <= u32::MAX as f64 {
+                dst.push(v as u32);
+            }
+        }
+        if step >= 1. && (max - min) / step < 128. {
+            for i in 0..=((max - min) / step) as u32 {
+                let v = min + f64::from(i) * step;
+                if v >= 1. && v.fract() == 0. {
+                    dst.push(v as u32);
+                }
+            }
+        }
+        dst.sort_unstable();
+        dst.dedup();
+        dst.truncate(256);
+    }
+    pub fn read(c: &SourceConfig) -> Result<Self> {
+        if c.kind == Input::Native && c.address == "bladerf" {
+            return crate::native::synchronous::blade_menu(c);
+        }
+        if c.kind == Input::Native && c.address == "hackrf" {
+            return Ok(Self {
+                widths: vec![
+                    1750000, 2500000, 3500000, 5000000, 5500000, 6000000, 7000000, 8000000,
+                    9000000, 10000000, 12000000, 14000000, 15000000, 20000000, 24000000, 28000000,
+                ],
+                ..Default::default()
+            });
+        }
+        if c.kind == Input::Native && c.address == "usrp" && c.hardware.uhd_slot.is_empty() {
+            return crate::native::discover::usrp_menu(c);
+        }
+        #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
+        if c.kind == Input::Soapy {
+            let caps = crate::source::soapy::inspect(&c.address, c.hardware.channel as usize)?;
+            let mut m = Self {
+                antennas: caps.antennas.into_iter().take(128).collect(),
+                ..Default::default()
+            };
+            for r in caps.rates {
+                Self::values(&mut m.rates, r.minimum, r.maximum, r.step, c.rate);
+            }
+            m.rates.retain(|r| crate::source::validate_rate(*r).is_ok());
+            for r in caps.bandwidths {
+                Self::values(
+                    &mut m.widths,
+                    r.minimum,
+                    r.maximum,
+                    r.step,
+                    c.hardware.rf_filter.unwrap_or(c.rate),
+                );
+            }
+            for (name, r, v) in caps.gains.into_iter().take(32) {
+                if r.minimum.is_finite()
+                    && r.maximum.is_finite()
+                    && r.maximum >= r.minimum
+                    && (r.minimum * 10.).ceil() <= (r.maximum * 10.).floor()
+                    && r.minimum >= -1000.
+                    && r.maximum <= 1000.
+                {
+                    m.stages.push((
+                        name,
+                        (r.minimum * 10.).ceil() as i32,
+                        (r.maximum * 10.).floor() as i32,
+                        ((r.step * 10.).round() as i32).max(1),
+                        (v * 10.).round() as i32,
+                    ));
+                }
+            }
+            return Ok(m);
+        }
+        Ok(Self::default())
+    }
+}
 #[derive(Default)]
 pub struct Server {
+    pub device: DeviceMenu,
     pub rsp_model: Option<u8>,
     pub choices: Vec<SourceConfig>,
     pub selected: usize,
@@ -173,8 +273,16 @@ const LIME_BW: [u32; 8] = [
 fn lime(c: &SourceConfig) -> bool {
     c.kind == Input::Native && c.address == "limesdr"
 }
-fn rates(c: &SourceConfig) -> &'static [u32] {
-    if lime(c) { &LIME_RATES } else { &RATES }
+impl Server {
+    fn rates(&self, c: &SourceConfig) -> &[u32] {
+        if lime(c) {
+            &LIME_RATES
+        } else if matches!(c.kind, Input::Soapy | Input::Native) {
+            &self.device.rates
+        } else {
+            &RATES
+        }
+    }
 }
 #[test]
 fn lime_server_only_reconfigures_paths_before_start() -> Result<()> {
@@ -211,7 +319,12 @@ fn lime_server_only_reconfigures_paths_before_start() -> Result<()> {
     Ok(())
 }
 pub fn selectable_rate(c: &SourceConfig) -> bool {
-    lime(c) || matches!(c.kind, Input::Rtl | Input::RtlTcp | Input::Demo)
+    lime(c)
+        || (c.kind == Input::Native && matches!(c.address.as_str(), "usrp" | "bladerf"))
+        || matches!(
+            c.kind,
+            Input::Soapy | Input::Rtl | Input::RtlTcp | Input::Demo
+        )
 }
 impl Server {
     pub fn menu(&self, c: &SourceConfig, rate: u32) -> Result<Vec<u8>> {
@@ -243,15 +356,20 @@ impl Server {
                 ],
             )?;
         }
-        if !self.running && selectable_rate(c) {
-            let mut options = rates(c)
+        if !self.running && selectable_rate(c) && !self.rates(c).is_empty() {
+            let mut options = self
+                .rates(c)
                 .iter()
                 .map(|r| format!("{r} S/s\0"))
                 .collect::<String>();
-            let index = rates(c).iter().position(|&r| r == rate).unwrap_or_else(|| {
-                options.push_str(&format!("{rate} S/s\0"));
-                rates(c).len()
-            });
+            let index = self
+                .rates(c)
+                .iter()
+                .position(|&r| r == rate)
+                .unwrap_or_else(|| {
+                    options.push_str(&format!("{rate} S/s\0"));
+                    self.rates(c).len()
+                });
             step(
                 0x80,
                 &[
@@ -261,6 +379,76 @@ impl Server {
                     Int(-1),
                 ],
             )?;
+        }
+        let h = &c.hardware;
+        let widths: Vec<String> = self
+            .device
+            .widths
+            .iter()
+            .map(|v| format!("{v} Hz"))
+            .collect();
+        for (id, choices, index) in [
+            (
+                "RX antenna",
+                &self.device.antennas,
+                self.device.antennas.iter().position(|v| v == &h.rx_antenna),
+            ),
+            (
+                "Clock reference",
+                &self.device.clocks,
+                self.device.clocks.iter().position(|v| v == &h.uhd_clock),
+            ),
+            (
+                "RX bandwidth",
+                &widths,
+                self.device
+                    .widths
+                    .iter()
+                    .position(|v| Some(*v) == h.rf_filter),
+            ),
+        ] {
+            if !choices.is_empty() {
+                let mut names = choices.iter().map(|v| format!("{v}\0")).collect::<String>();
+                if index.is_none() {
+                    names.push_str("Current\0");
+                }
+                step(
+                    0x80,
+                    &[
+                        Text(id.into()),
+                        Int(index.unwrap_or(choices.len()) as i32),
+                        Text(names),
+                        Int(-1),
+                    ],
+                )?;
+            }
+        }
+        if c.kind == Input::Soapy {
+            step(
+                0x8b,
+                &[
+                    Text(AGC.into()),
+                    Bool(c.gain.is_none() && h.stages.is_empty()),
+                ],
+            )?;
+            for (name, lo, hi, _, init) in &self.device.stages {
+                let db = h
+                    .stages
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(*init, |(_, v)| (v * 10.).round() as i32);
+                step(
+                    0x88,
+                    &[
+                        Text(format!("{name} (0.1 dB)")),
+                        Int(db.clamp(*lo, *hi)),
+                        Int(*lo),
+                        Int(*hi),
+                        Int(1),
+                        Int(0),
+                    ],
+                )?;
+            }
         }
         if c.kind == Input::Native {
             step(0x8e, &[Text(c.address.clone())])?;
@@ -307,6 +495,9 @@ impl Server {
                 }
             }
             for k in crate::native::panel::controls(c, self.rsp_model) {
+                if !self.device.widths.is_empty() && k.name == "Live bandwidth (Hz)" {
+                    continue;
+                }
                 if k.toggle {
                     step(0x8b, &[Text(k.name.into()), Bool(k.value != 0)])?;
                 } else if k.step > 1 {
@@ -397,7 +588,8 @@ impl Server {
                 return Ok(false);
             }
             (RATE_LABEL, Int(i)) if !self.running && selectable_rate(c) => {
-                c.rate = *rates(c)
+                c.rate = *self
+                    .rates(c)
                     .get(usize::try_from(i)?)
                     .context("Invalid sample rate selection")?;
                 return Ok(false);
@@ -418,7 +610,52 @@ impl Server {
                 c.hardware.filter_preset = None;
                 return Ok(false);
             }
+            ("RX antenna", Int(n)) => {
+                c.hardware.rx_antenna = self
+                    .device
+                    .antennas
+                    .get(usize::try_from(n)?)
+                    .context("Invalid antenna")?
+                    .clone()
+            }
+            ("Clock reference", Int(n)) => {
+                c.hardware.uhd_clock = self
+                    .device
+                    .clocks
+                    .get(usize::try_from(n)?)
+                    .context("Invalid clock")?
+                    .clone()
+            }
+            ("RX bandwidth", Int(n)) => {
+                c.hardware.rf_filter = Some(
+                    *self
+                        .device
+                        .widths
+                        .get(usize::try_from(n)?)
+                        .context("Invalid bandwidth")?,
+                )
+            }
+            (AGC, Bool(enabled)) if c.kind == Input::Soapy => {
+                c.gain = (!enabled).then_some(0.);
+                c.hardware.stages.clear();
+            }
+            (label, Int(n)) if c.kind == Input::Soapy => {
+                let (key, lo, hi, step, _) = self
+                    .device
+                    .stages
+                    .iter()
+                    .find(|(name, ..)| label == format!("{name} (0.1 dB)"))
+                    .context("Unknown gain")?;
+                ensure!((*lo..=*hi).contains(&n), "Invalid gain");
+                let n = lo + ((n - lo) / step) * step;
+                c.hardware.stages.retain(|(k, _)| k != key);
+                c.hardware.stages.push((key.clone(), n as f64 / 10.));
+            }
             (label, v) if c.kind == Input::Native => {
+                ensure!(
+                    self.device.widths.is_empty() || label != "Live bandwidth (Hz)",
+                    "Use RX bandwidth"
+                );
                 let k = crate::native::panel::controls(c, self.rsp_model)
                     .into_iter()
                     .find(|k| k.name == label)
@@ -565,4 +802,38 @@ fn smgui_preserves_nested_controls_and_rejects_bad_layouts() {
     assert!(parse(&step(0x82, &[Int(i32::MAX), Text("".into()), Bool(false)])).is_err());
     assert!(parse(&popup.repeat(13)).is_err());
     assert!(parse(&step(0x94, &[])).is_err());
+}
+
+#[test]
+fn remote_capabilities_validate_indices_and_preserve_local_settings() -> Result<()> {
+    let mut c = SourceConfig {
+        kind: Input::Soapy,
+        bias_tee: true,
+        ..Default::default()
+    };
+    let mut s = Server::default();
+    s.device.antennas = vec!["RX A".into(), "RX B".into()];
+    DeviceMenu::values(&mut s.device.rates, 1e6, 2e6, 250000., 0);
+    assert_eq!(
+        s.device.rates,
+        [1000000, 1250000, 1500000, 1750000, 2000000]
+    );
+    s.device.stages.push(("LNA".into(), -10, 50, 5, 0));
+    s.device.widths = vec![500000];
+    assert!(!s.apply(&mut c, Action(RATE_LABEL.into(), Int(2)))?);
+    s.running = true;
+    assert!(s.apply(&mut c, Action(RATE_LABEL.into(), Int(0))).is_err());
+    assert!(s.apply(&mut c, Action("RX antenna".into(), Int(1)))?);
+    assert!(
+        s.apply(&mut c, Action("RX antenna".into(), Int(-1)))
+            .is_err()
+    );
+    assert_eq!(c.hardware.rx_antenna, "RX B");
+    assert!(s.apply(&mut c, Action("RX bandwidth".into(), Int(0)))?);
+    assert!(s.apply(&mut c, Action("LNA (0.1 dB)".into(), Int(24)))?);
+    assert_eq!(c.hardware.stages[0].1, 2.);
+    assert!(s.apply(&mut c, Action(AGC.into(), Bool(true)))?);
+    assert!(c.hardware.stages.is_empty() && c.bias_tee);
+    parse(&s.menu(&c, c.rate)?)?;
+    Ok(())
 }

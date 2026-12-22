@@ -180,6 +180,18 @@ impl Source for Radio {
                     }
                 }
                 "fobossdr" => {
+                    if let Some(clock) = h.clock_source
+                        && h.clock_source != self.config.hardware.clock_source
+                    {
+                        status(
+                            api!(l,"fobos_rx_set_clk_source",(Handle,i32)->i32)(
+                                d,
+                                i32::from(clock == crate::source::ClockSource::External),
+                            ),
+                            "Fobos clock",
+                        )?;
+                        self.config.hardware.clock_source = Some(clock);
+                    }
                     for (name, value) in [("lna", h.lna), ("vga", h.vga)] {
                         if let Some(v) = value {
                             status(

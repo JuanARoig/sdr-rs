@@ -2,6 +2,8 @@
 import argparse
 import json
 import re
+import platform
+import struct
 import ctypes.util
 import os
 from pathlib import Path
@@ -54,6 +56,40 @@ def build(name, args, output):
                     *args.link, "-o", output], check=True)
 
 
+def architectures(path):
+    """Read Mach-O, ELF and PE headers without executing the selected file."""
+    with path.open("rb") as stream:
+        data = stream.read(4096)
+        def cpu(value):
+            return {0x01000007:"x86_64", 0x0100000c:"arm64", 7:"x86", 12:"arm"}.get(value, "unknown")
+        if data[:4] in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+            stride = 20 if data[3] == 0xbe else 32
+            count = struct.unpack_from(">I", data, 4)[0]
+            if not 0 < count <= 64 or 8 + count*stride > len(data):
+                raise SystemExit(f"Invalid universal binary header in {path}")
+            return {cpu(struct.unpack_from(">I", data, 8+i*stride)[0]) for i in range(count)}
+        if data[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe") and len(data)>=8:
+            return {cpu(struct.unpack_from("<I", data, 4)[0])}
+        if data.startswith(b"\x7fELF") and len(data)>=20:
+            machine = int.from_bytes(data[18:20], "little" if data[5]==1 else "big")
+            return {{62:"x86_64", 183:"arm64", 3:"x86", 40:"arm"}.get(machine,"unknown")}
+        if data.startswith(b"MZ") and len(data)>=64:
+            stream.seek(int.from_bytes(data[60:64], "little"))
+            pe = stream.read(6)
+            if pe[:4] == b"PE\0\0" and len(pe)==6:
+                return {{0x8664:"x86_64",0xaa64:"arm64",0x14c:"x86"}.get(int.from_bytes(pe[4:],"little"),"unknown")}
+    raise SystemExit(f"Unrecognized library format in {path}")
+
+
+def check_arch(path):
+    host = platform.machine().lower()
+    host = {"amd64":"x86_64","aarch64":"arm64"}.get(host,host)
+    available = architectures(path)
+    if host not in available:
+        raise SystemExit(f"{path.name} supports {', '.join(sorted(available))}. Install a matching {host} runtime and modules.")
+    return host
+
+
 def runtime_info(runtime, checkout=None):
     """Inspect a local SDR++ installation without loading its shared libraries."""
     for folder in ("Frameworks", "Resources", "Plugins"):
@@ -62,6 +98,9 @@ def runtime_info(runtime, checkout=None):
     core = runtime / "Frameworks" / (("" if WINDOWS else "lib") + "sdrpp_core" + EXT)
     if not core.is_file():
         raise SystemExit(f"Missing {core}")
+    arch = check_arch(core)
+    for module in (runtime/"Plugins").glob("*"+EXT):
+        check_arch(module)
     versions = {v.decode() for v in re.findall(rb"SDR\+\+ v(\d+\.\d+\.\d+)", core.read_bytes())}
     if len(versions) != 1:
         raise SystemExit(f"Cannot identify a unique SDR++ version in {core}")
@@ -76,7 +115,7 @@ def runtime_info(runtime, checkout=None):
         if not match or match[1] != version:
             actual = match[1] if match else "unknown"
             raise SystemExit(f"Headers {actual} do not match runtime {version}. Use the corresponding SDR++ source tree.")
-    return {"version": version, "modules": modules}
+    return {"version": version, "modules": modules, "architecture": arch}
 
 
 def diagnostics(dest):
@@ -125,6 +164,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.dest) as temp:
         for name in args.targets:
             build(name, args, Path(temp)/filename(name))
+            check_arch(Path(temp)/filename(name))
         if args.firmware:
             if not args.firmware.is_file() or args.firmware.stat().st_size == 0:
                 parser.error("Missing SDDC firmware image")

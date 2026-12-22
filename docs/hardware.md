@@ -38,9 +38,17 @@ Select the original receiver in SDR++ before importing a profile. Use **Preview 
 
 Under **Controls->Spectrum and waterfall**, choose **Default**, **Dark**, **Light** or **High contrast**. On iPad, the **Theme** menu offers Default, Dark and Light.
 
+Drag the right edge of Controls to change its width. Drag a heading to reorder sections. **Lock menu order** prevents accidental moves. **Separate instance panels** gives each receiver and recorder its own heading. F1 or Shift+F10 toggles Controls. Home toggles the waterfall.
+
+Remove the last receiver with the minus button to view the spectrum and record baseband I/Q without demodulating audio. Press **+** to restore the receiver.
+
 Drag the divider below the frequency scale to resize the spectrum and waterfall. The lower pane shows channel markers while the pointer is over it. Use **Spectrum height** for a precise split on desktop and Android. Turn off **Full Waterfall Update** to leave old rows unchanged when panning or zooming.
 
-On desktop and Android, select **FM deviation follows bandwidth** to use half the filter width. **Match audio rate (up to 48 kHz)** locks the RAW passband to the monitor rate. Imported SDR++ radios use both settings. Use a full-band I/Q recording for the original sample rate.
+**Long waterfall history** combines neighboring bins at large FFT sizes to keep 768 rows. The spectrum retains every bin. The maximum FFT request is 240 updates per second. The display settings show the actual rate and skipped updates.
+
+On desktop and Android, select **FM deviation follows bandwidth** to use half the filter width. **Match audio rate (up to 192 kHz)** locks the RAW passband to the monitor rate. Above 48 kHz the monitor takes I and Q directly from the selected part of the captured spectrum. Use a stereo output with the selected rate. Demodulated audio recordings and audio plugins stay at 48 kHz. Imported SDR++ radios use both settings. Use a full-band I/Q recording for the original sample rate.
+
+For a bladeRF or a USRP with a numeric RX channel, select **Read device controls** before starting. The available sample rates and filters depend on the receiver. For a USRP the list also includes antennas and clock sources. Set the sample rate before starting reception. A remote SDR++ client can select the advertised receiver controls. Local paths and antenna power stay under local control.
 
 To change the primary TCP or UDP outputs during reception, edit the destination and press **Apply destinations**. Clear a destination to stop it. If a connection fails, the old outputs keep running.
 

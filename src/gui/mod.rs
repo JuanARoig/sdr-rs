@@ -129,6 +129,12 @@ struct Preferences {
     scale: f32,
     decay: f32,
     menu_width: f32,
+    show_menu: bool,
+    lock_menu: bool,
+    station_overlay: bool,
+    instance_order: Vec<String>,
+    instance_open: std::collections::BTreeMap<String, bool>,
+    separate_panels: bool,
     band_pos: u8,
     order: Vec<usize>,
     open: [bool; 9],
@@ -144,6 +150,7 @@ struct Preferences {
     hold: bool,
     snr_response: f32,
     waterfall: bool,
+    long_history: bool,
     full_waterfall_update: bool,
     waterfall_stride: usize,
     library: bookmarks::Library,
@@ -172,6 +179,12 @@ impl Default for Preferences {
             scale: 1.,
             decay: 8.,
             menu_width: 294.,
+            show_menu: !cfg!(target_os = "android"),
+            lock_menu: cfg!(target_os = "android"),
+            station_overlay: true,
+            instance_order: vec![],
+            instance_open: Default::default(),
+            separate_panels: false,
             band_pos: 0,
             order: (0..9).collect(),
             open: [true, true, true, false, false, false, false, false, false],
@@ -187,6 +200,7 @@ impl Default for Preferences {
             hold: false,
             snr_response: 0.2,
             waterfall: true,
+            long_history: false,
             full_waterfall_update: true,
             waterfall_stride: 1,
             library: Default::default(),
@@ -202,8 +216,11 @@ impl Default for Preferences {
 }
 struct Radio {
     stream_status: std::collections::BTreeMap<usize, &'static str>,
-    overlays: Vec<crate::plugins::Overlay>,
+    overlays: Vec<crate::plugins::Marker>,
+    plots: Vec<(usize, Vec<f32>)>,
     buffering: Vec<usize>,
+    return_status: String,
+    refresh: Option<(std::time::Instant, u32, f32, u64)>,
     companion_config: (Vec<String>, String),
     rigs: (bool, bool),
     spy: Option<(String, crate::spyserver::Capabilities)>,
@@ -246,6 +263,7 @@ struct Radio {
     device_refresh: Option<Instant>,
     discover: crate::native::discover::Picker,
     details: Vec<Option<crate::rds::Details>>,
+    rds_symbols: Vec<Vec<f32>>,
     monitors: Vec<crate::decoder::Live>,
     meters: Vec<crate::sink::Meter>,
     throughput: f64,
@@ -253,6 +271,7 @@ struct Radio {
     stations: Vec<Option<String>>,
     tones: Vec<Option<u16>>,
     scanning_range: bool,
+    device_menu: Option<(String, String, u8, crate::remote::DeviceMenu)>,
     rsp_model: Option<u8>,
     confirm_bias: bool,
     #[cfg(all(feature = "audio", not(target_os = "android")))]
@@ -271,6 +290,11 @@ struct Radio {
     deleting: bool,
     list_path: String,
     show_controls: bool,
+    resizing: bool,
+    #[cfg(test)]
+    headings: std::collections::BTreeMap<usize, egui::Rect>,
+    dragging_panel: Option<usize>,
+    scan_state: Option<(u64, &'static str)>,
     stopping: bool,
 }
 fn style(ctx: &egui::Context, theme: u8, themes: &[assets::Theme]) {
@@ -353,7 +377,7 @@ fn tune_bookmark(
     can: bool,
     center: bool,
 ) -> bool {
-    if index >= t.vfos.len() || !(b.mode.min_bandwidth()..=350000).contains(&b.bw) {
+    if index >= t.vfos.len() || !(b.mode.min_bandwidth()..=b.mode.max_bandwidth()).contains(&b.bw) {
         return false;
     }
     let old = t.vfos[index].clone();
@@ -370,6 +394,20 @@ fn tune_bookmark(
     t.vfos[index] = old;
     t.center = old_center;
     false
+}
+impl Bookmark {
+    fn tune_error(&self) -> String {
+        if (self.mode.min_bandwidth()..=self.mode.max_bandwidth()).contains(&self.bw) {
+            "Bookmark is outside this input's passband".into()
+        } else {
+            format!(
+                "Edit this bookmark. {:?} needs a bandwidth of {} to {} Hz",
+                self.mode,
+                self.mode.min_bandwidth(),
+                self.mode.max_bandwidth()
+            )
+        }
+    }
 }
 impl Radio {
     fn new(
@@ -389,14 +427,16 @@ impl Radio {
         let mut prefs: Preferences = fs::read(&prefs_file)
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
-            .filter(|p: &Preferences| p.settings.validate().is_ok())
+            .filter(|p: &Preferences| p.settings.validate_saved().is_ok())
             .unwrap_or_default();
         if cfg!(target_os = "android") && prefs.record_dir == "." {
             prefs.record_dir = dir.to_string_lossy().into_owned();
         }
         profile::normalize(&mut prefs.order);
+        prefs.floor = prefs.floor.clamp(-160., -10.);
+        prefs.range = prefs.range.clamp(10., -prefs.floor);
         prefs.scale = prefs.scale.clamp(0.75, 4.);
-        prefs.menu_width = prefs.menu_width.clamp(240., 440.);
+        prefs.menu_width = prefs.menu_width.clamp(240., 16384.);
         ctx.set_zoom_factor(prefs.scale);
         sync_colors(&mut prefs.colors, prefs.settings.tuning.vfos.len());
         prefs.library.migrate(&mut prefs.bookmarks);
@@ -413,11 +453,12 @@ impl Radio {
         }
         prefs.plan = prefs.plan.min(plans.len() - 1);
         prefs.palette = prefs.palette.min(palettes.len() - 1);
-        prefs.zoom = prefs.zoom.clamp(1., 128.);
+        prefs.zoom = prefs.zoom.clamp(1., 50000.);
         style(ctx, prefs.theme, &themes);
         prefs.step = prefs.step.clamp(1, 1000000);
         let dir_has_config = prefs_file.is_file();
         let demo = prefs.settings.source.kind == Input::Demo;
+        let show_controls = prefs.show_menu;
         let mut radio = Self {
             #[cfg(all(target_os = "android", feature = "rtl"))]
             usb: crate::android_usb::Access::new(activity),
@@ -449,7 +490,10 @@ impl Radio {
             devices: vec![],
             stream_status: Default::default(),
             overlays: vec![],
+            plots: vec![],
             buffering: vec![],
+            return_status: String::new(),
+            refresh: None,
             companion_config: Default::default(),
             live_streams: Default::default(),
             primary_draft: None,
@@ -467,6 +511,7 @@ impl Radio {
             stations: vec![],
             tones: vec![],
             scanning_range: false,
+            device_menu: None,
             rsp_model: None,
             confirm_bias: false,
             #[cfg(all(feature = "audio", not(target_os = "android")))]
@@ -478,6 +523,7 @@ impl Radio {
             samples: 0,
             note: String::new(),
             scope: Default::default(),
+            rds_symbols: vec![],
             themes,
             plans,
             palettes,
@@ -486,7 +532,12 @@ impl Radio {
             name: String::new(),
             deleting: false,
             list_path: "stations.json".into(),
-            show_controls: !cfg!(target_os = "android"),
+            #[cfg(test)]
+            headings: Default::default(),
+            show_controls,
+            resizing: false,
+            dragging_panel: None,
+            scan_state: None,
             stopping: false,
         };
         if demo {
@@ -508,6 +559,7 @@ impl Radio {
         radio
     }
     fn store(&mut self) {
+        self.prefs.show_menu = self.show_controls;
         self.prefs
             .receivers
             .remember(&self.prefs.settings.source, &self.devices);
@@ -736,6 +788,9 @@ impl Radio {
                         self.note.clear();
                     }
                 }
+                Event::HardwareRestored(cfg) => {
+                    self.prefs.settings.source = *cfg;
+                }
                 Event::ScanStopped => self.scanning_range = false,
                 Event::Recording(paths) => self.recording = paths,
                 Event::Warning(w) => self.note = w,
@@ -750,9 +805,13 @@ impl Radio {
                     self.live_streams.clear();
                     self.stream_status.clear();
                     self.overlays.clear();
+                    self.plots.clear();
                     self.buffering.clear();
+                    self.return_status.clear();
+                    self.refresh = None;
                     self.stream_drafts.clear();
                     self.rsp_model = None;
+                    self.scope.snr.clear();
                     self.note = match res {
                         Ok(report) => format!("Stopped · {} samples", report.samples),
                         Err(err) => format!("{err:#}"),
@@ -762,15 +821,30 @@ impl Radio {
             }
         }
         for frame in s.display.try_iter() {
+            let (start, count, delivered, skipped) =
+                self.refresh
+                    .get_or_insert((std::time::Instant::now(), 0, 0., 0));
+            *skipped = frame.skipped_displays;
+            *count += 1;
+            let elapsed = start.elapsed().as_secs_f32();
+            if elapsed >= 1. {
+                *delivered = *count as f32 / elapsed;
+                *start = std::time::Instant::now();
+                *count = 0;
+            }
             self.tones = frame.tones;
             self.details = frame.details;
             self.levels = frame.levels;
             self.stations = frame.stations;
+            self.rds_symbols = frame.rds_symbols;
+            self.scan_state = frame.scan_state;
             self.samples = frame.samples;
             self.scope.push(&frame.bins, &self.prefs);
             self.stream_status = frame.stream_status;
             self.overlays = frame.overlays;
+            self.plots = frame.plots;
             self.buffering = frame.buffering;
+            self.return_status = frame.return_status;
             self.monitors = frame.monitors;
             self.meters = frame.meters;
             self.throughput = frame.throughput;
@@ -813,7 +887,7 @@ impl Radio {
             can,
             p.center_mode,
         ) {
-            self.note = "Bookmark is outside this input's passband".into();
+            self.note = b.tune_error();
         }
     }
     fn scanner(&mut self) {
@@ -836,7 +910,7 @@ impl Radio {
 }
 impl eframe::App for Radio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !ctx.wants_keyboard_input() {
+        if !ctx.wants_keyboard_input() && ctx.memory(|m| m.top_modal_layer().is_none()) {
             if ctx.input(|i| i.key_pressed(egui::Key::End)) && !self.stopping {
                 if self.session.is_some() || self.waiting_usb() {
                     self.stop();
@@ -844,12 +918,22 @@ impl eframe::App for Radio {
                     self.start();
                 }
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+            if ctx.input(|i| i.key_pressed(egui::Key::Home)) {
+                self.prefs.waterfall = !self.prefs.waterfall;
+            }
+            if ctx.input(|i| {
+                i.key_pressed(egui::Key::F1) || (i.modifiers.shift && i.key_pressed(egui::Key::F10))
+            }) {
                 self.show_controls = !self.show_controls;
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.show_controls = false;
                 self.confirm_bias = false;
+                if self.resizing {
+                    self.show_controls = true;
+                    self.resizing = false;
+                }
+                self.dragging_panel = None;
             }
         }
         self.poll(ctx);
@@ -863,7 +947,9 @@ impl eframe::App for Radio {
         }
         let old = self.prefs.settings.tuning.clone();
         self.scanner();
-        let compact = ctx.screen_rect().width() < 760.;
+        let screen = ctx.screen_rect();
+        let compact = screen.width() < 540.;
+        let was_center = self.prefs.center_mode;
         egui::TopBottomPanel::top("transport").show(ctx, |ui| {
             if ui.available_width() < 430. || ctx.screen_rect().height() < 350. {
                 egui::ScrollArea::horizontal()
@@ -934,7 +1020,17 @@ impl eframe::App for Radio {
                     ui.colored_label(ink(ui, AMBER), "BIAS ON");
                 }
                 if self.scan.is_some() || self.scanning_range {
-                    ui.colored_label(ink(ui, AMBER), "SCAN");
+                    let text = if self.scanning_range
+                        && let Some((hz, state)) = self.scan_state
+                    {
+                        format!("{state}  {hz} Hz")
+                    } else {
+                        "Scanning".to_string()
+                    };
+                    ui.colored_label(ink(ui, AMBER), text);
+                }
+                if !self.return_status.is_empty() {
+                    ui.label(&self.return_status);
                 }
                 for &id in &self.buffering {
                     let channel = if id == 0 {
@@ -952,14 +1048,76 @@ impl eframe::App for Radio {
                 }
             });
         });
+        let mut sidebar_busy = false;
         if self.show_controls && !compact {
+            let max = (screen.width() - 250.).max(240.);
+            let width = self.prefs.menu_width.clamp(240., max);
+            let edge = ctx.available_rect().left() + width;
+            let area = ctx.available_rect();
+            let radius = if cfg!(target_os = "android") { 12. } else { 5. };
+            let (pointer, press, release, down, escape) = ctx.input(|i| {
+                (
+                    i.pointer.latest_pos(),
+                    i.pointer.primary_pressed(),
+                    i.pointer.primary_released(),
+                    i.pointer.primary_down(),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            let near =
+                pointer.is_some_and(|pos| area.contains(pos) && (pos.x - edge).abs() <= radius);
+            if press && near {
+                self.resizing = true;
+            }
+            sidebar_busy = self.resizing;
+            if near || self.resizing {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if self.resizing {
+                if let Some(pos) = pointer {
+                    let next = (pos.x - area.left()).clamp(240., max);
+                    let x = area.left() + next;
+                    ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::new("menu-guide"),
+                    ))
+                    .vline(x, area.y_range(), egui::Stroke::new(2_f32, MINT));
+                    if release && !escape {
+                        self.prefs.menu_width = next;
+                        self.store();
+                    }
+                }
+                if release || !down || escape {
+                    self.resizing = false;
+                }
+            }
             egui::SidePanel::left("controls")
                 .resizable(false)
-                .exact_width(self.prefs.menu_width)
+                .exact_width(width)
                 .show(ctx, |ui| {
                     egui::ScrollArea::both().show(ui, |ui| self.controls(ui));
                 });
+        } else {
+            self.resizing = false;
         }
+        if !was_center && self.prefs.center_mode {
+            let s = &mut self.prefs.settings;
+            if self.session.is_none() || s.extra.rig_if != 0 || tunable(s.source.kind) {
+                let t = &mut s.tuning;
+                let delta = i64::from(t.vfos[self.active].offset);
+                if let Some(hz) = t.center.checked_add_signed(delta) {
+                    t.center = hz;
+                    for v in &mut t.vfos {
+                        v.offset = v.offset.saturating_sub(delta as i32);
+                    }
+                    self.scope.pan = None;
+                }
+            } else {
+                self.prefs.center_mode = false;
+                self.note = "This input has a fixed center".into();
+            }
+        }
+        self.prefs.show_menu = self.show_controls;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(ctx.style().visuals.extreme_bg_color))
             .show(ctx, |ui| {
@@ -975,10 +1133,36 @@ impl eframe::App for Radio {
                             egui::ScrollArea::both().show(ui, |ui| self.controls(ui));
                         });
                 } else {
-                    self.scope(ui);
+                    ui.add_enabled_ui(!sidebar_busy && self.dragging_panel.is_none(), |ui| {
+                        self.scope(ui)
+                    });
                 }
             });
-        if let Some(file) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+        let drops = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect::<Vec<_>>()
+        });
+        if !drops.is_empty()
+            && drops.iter().all(|f| {
+                f.extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("json"))
+            })
+        {
+            match self.prefs.library.batch(&drops) {
+                Ok(msg) => {
+                    self.scan = None;
+                    self.deleting = false;
+                    self.note = msg;
+                    self.show_controls = true;
+                    self.prefs.open[4] = true;
+                    self.layout_epoch = self.layout_epoch.wrapping_add(1);
+                }
+                Err(e) => self.note = format!("{e:#}"),
+            }
+        } else if let Some(file) = drops.into_iter().next()
             && self.session.is_none()
             && !self.waiting_usb()
         {
@@ -1025,6 +1209,24 @@ impl eframe::App for Radio {
         if old.center != self.prefs.settings.tuning.center {
             self.prefs.settings.source.center = self.prefs.settings.tuning.center;
         }
+        if old.center != self.prefs.settings.tuning.center
+            || old
+                .vfos
+                .get(self.active)
+                .map(|v| (v.mode, v.offset, v.decode_rds))
+                != self
+                    .prefs
+                    .settings
+                    .tuning
+                    .vfos
+                    .get(self.active)
+                    .map(|v| (v.mode, v.offset, v.decode_rds))
+        {
+            self.stations.clear();
+            self.scope.snr.clear();
+            self.rds_symbols.clear();
+            self.details.clear();
+        }
         if old != self.prefs.settings.tuning {
             self.send(Control::Tune(self.prefs.settings.tuning.clone()));
         }
@@ -1039,6 +1241,29 @@ impl eframe::App for Radio {
 mod recall_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn saved_and_imported_bandwidths_have_the_same_tuning_limits() {
+        for mode in Mode::ALL {
+            let mut s = Settings::default();
+            let max = mode.max_bandwidth();
+            let mut b = Bookmark {
+                name: "Station".into(),
+                mode,
+                bw: max,
+                hz: 99_900_000,
+            };
+            assert!(tune_bookmark(&mut s.tuning, 0, &b, 1_024_000, true, false));
+            s.validate().unwrap();
+            let before = s.tuning.clone();
+            b.bw += 1;
+            assert!(!tune_bookmark(&mut s.tuning, 0, &b, 1_024_000, true, false));
+            assert_eq!(s.tuning, before);
+            assert!(b.tune_error().contains("bandwidth"));
+            s.tuning.vfos[0].bandwidth = b.bw;
+            s.validate_saved().unwrap();
+            assert!(s.validate().is_err());
+        }
+    }
     #[test]
     fn cw_bookmark_recall_keeps_settings_startable() {
         let mut library = bookmarks::Library::default();
@@ -1253,11 +1478,52 @@ mod interaction_tests {
         }
     }
     #[test]
+    fn draggable_plugin_marker_captures_the_plot_without_bookmarks() {
+        let mut s = Screen::new("marker");
+        let mut marker = crate::plugins::Marker::default();
+        marker.movable = true;
+        s.app.overlays.push(marker);
+        let before = s.app.prefs.settings.tuning.clone();
+        assert_eq!(s.drag(770., 880.), 99_900_000);
+        assert_eq!(s.app.prefs.settings.tuning, before);
+        s.app.overlays[0].movable = false;
+        assert_ne!(s.drag(770., 880.), 99_900_000);
+    }
+    #[test]
     fn sidebar_never_tunes() {
         let mut s = Screen::new("border");
         let before = s.app.prefs.settings.tuning.clone();
         assert_eq!(s.drag(300., 450.), 99_900_000);
         assert_eq!(s.app.prefs.settings.tuning, before);
+        assert!((s.app.prefs.menu_width - 450.).abs() < 2.);
+    }
+    #[test]
+    fn panel_drags_respect_lock_and_700_point_layout() {
+        let mut s = Screen::new("panel-drag");
+        s.width = 700.;
+        s.app.prefs.open.fill(false);
+        s.app.layout_epoch += 1;
+        s.frame(vec![]);
+        s.frame(vec![]);
+        let order = s.app.prefs.order.clone();
+        for locked in [true, false] {
+            s.app.prefs.lock_menu = locked;
+            let from = s.app.headings[&order[0]].center();
+            let to = s.app.headings[&order[2]].center() + vec2(0., 3.);
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            s.frame(vec![Event::PointerMoved(from)]);
+            s.frame(vec![button(from, true)]);
+            s.frame(vec![Event::PointerMoved(to)]);
+            s.frame(vec![button(to, false)]);
+            assert_eq!(s.app.prefs.order == order, locked);
+            assert_eq!(s.app.prefs.settings.tuning.center, 99900000);
+        }
+        assert_eq!(s.app.prefs.order[2], order[0]);
     }
     #[test]
     fn drag_has_a_fixed_origin_and_absolute_grid() {

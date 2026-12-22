@@ -5,6 +5,9 @@
 #include <winsock2.h>
 #endif
 #include <module.h>
+#include <core.h>
+#include <filesystem>
+#include <fstream>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_impl_opengl3.h>
@@ -57,7 +60,47 @@ class View final : public ModuleManager::Instance {
             glfwShowWindow(window);
         hidden = false;
     }
+    // Execute module operations only on the companion's UI thread,
+    // outside the menu traversal. No DLL is unloaded during capture.
+    std::filesystem::path inbox;
+    void updateInstances() {
+        namespace fs = std::filesystem;
+        if (inbox.empty()) return;
+        std::error_code ec;
+        auto request = inbox / "change.json";
+        if (!fs::exists(request, ec)) return;
+        auto &manager = core::moduleManager;
+        std::vector<std::string> created;
+        std::string error;
+        try {
+            std::ifstream input(request);
+            auto changes = json::parse(input);
+            input.close();
+            for (const auto &name : changes.at("remove"))
+                if (!manager.instances.count(name.get<std::string>()))
+                    throw std::runtime_error("Instance already removed. Restart the companion");
+            for (const auto &item : changes.at("add")) {
+                auto id = item.at("id").get<std::string>();
+                auto name = item.at("name").get<std::string>();
+                if (!manager.modules.count(id)) manager.loadModule(item.at("path").get<std::string>());
+                if (!manager.modules.count(id) || manager.createInstance(name, id) != 0)
+                    throw std::runtime_error("Cannot add " + name + ". Check dependencies and instance limits");
+                created.push_back(name);
+                manager.postInit(name);
+            }
+            for (const auto &name : changes.at("remove"))
+                if (manager.deleteInstance(name.get<std::string>()) != 0)
+                    throw std::runtime_error("Module requires a restart");
+        } catch (const std::exception &e) {
+            error = e.what();
+            for (auto it = created.rbegin(); it != created.rend(); ++it) manager.deleteInstance(*it);
+        }
+        fs::remove(request, ec);
+        std::ofstream(inbox / "result.tmp") << error;
+        fs::rename(inbox / "result.tmp", inbox / "result", ec);
+    }
     void input() {
+        updateInstances();
         if (conn == invalid || draw)
             return;
 #ifdef _WIN32
@@ -86,7 +129,11 @@ class View final : public ModuleManager::Instance {
             hidden = true;
         }
         auto &io = ImGui::GetIO();
-        io.AddFocusEvent(true);
+        io.AddFocusEvent(!(req[6] & 16));
+        io.AddKeyEvent(ImGuiKey_ModCtrl, req[6] & 1);
+        io.AddKeyEvent(ImGuiKey_ModShift, req[6] & 2);
+        io.AddKeyEvent(ImGuiKey_ModAlt, req[6] & 4);
+        io.AddKeyEvent(ImGuiKey_ModSuper, req[6] & 8);
         io.AddMousePosEvent(float(req[0]), float(req[1]));
         for (int i = 0; i < 3; i++)
             io.AddMouseButtonEvent(i, (req[2] & (1 << i)) != 0);
@@ -94,9 +141,13 @@ class View final : public ModuleManager::Instance {
             io.AddMouseWheelEvent(0, req[3] / 100.f);
         if (req[4] > 0 && req[4] <= 0x10ffff)
             io.AddInputCharacter(req[4]);
+        if (req[7] > 0 && req[7] <= 0x10ffff)
+            io.AddInputCharacter(req[7]);
         constexpr ImGuiKey keys[] = {ImGuiKey_Backspace, ImGuiKey_Enter,      ImGuiKey_Escape,
                                      ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_Delete,
-                                     ImGuiKey_Tab};
+                                     ImGuiKey_Tab, ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_Home, ImGuiKey_End,
+                                     ImGuiKey_PageUp, ImGuiKey_PageDown, ImGuiKey_Insert, ImGuiKey_Space,
+                                     ImGuiKey_A, ImGuiKey_C, ImGuiKey_X, ImGuiKey_Z, ImGuiKey_Y};
         for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
             io.AddKeyEvent(keys[i], (req[5] & (1 << i)) != 0);
         draw = true;
@@ -153,7 +204,15 @@ class View final : public ModuleManager::Instance {
 
 public:
     ~View() override { disable(); }
-    void postInit() override { enable(); }
+    void postInit() override {
+        enable();
+        if (pre) {
+            if (const char *dir = std::getenv("SDR_RS_INSTANCE_DIR")) {
+                inbox = dir;
+                std::ofstream(inbox / "ready") << "1";
+            }
+        }
+    }
     void enable() override {
         if (pre || !ImGui::GetCurrentContext() ||
             std::strcmp(ImGui::GetVersion(), IMGUI_VERSION) != 0)

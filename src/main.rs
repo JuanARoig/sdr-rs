@@ -86,7 +86,7 @@ struct Args {
     /// Set FM deviation to half the selected bandwidth.
     #[arg(long)]
     fm_follow_bandwidth: bool,
-    /// Match RAW bandwidth to the 48 kHz I/Q monitor.
+    /// Match RAW bandwidth to the I/Q monitor rate up to 192 kHz.
     #[arg(long)]
     raw_rate_lock: bool,
     #[arg(long,default_value_t=-120.,allow_negative_numbers=true)]
@@ -319,18 +319,25 @@ fn main() -> Result<()> {
         remote_setup: false,
     };
     let bandwidth = if a.raw_rate_lock && a.mode == Mode::RAW {
+        let monitor_hz = if a.extra.portaudio {
+            a.extra.portaudio_rate
+        } else {
+            sdr_rs::dsp::AUDIO_RATE
+        };
         ensure!(
-            a.bandwidth.is_none_or(|b| b == sdr_rs::dsp::AUDIO_RATE),
-            "Locked RAW bandwidth is 48000 Hz"
+            (8000..=Mode::RAW.max_bandwidth()).contains(&monitor_hz)
+                && a.bandwidth.is_none_or(|b| b == monitor_hz),
+            "Locked RAW bandwidth must match the monitor rate ({monitor_hz} Hz, up to 192 kHz)"
         );
-        sdr_rs::dsp::AUDIO_RATE
+        monitor_hz
     } else {
         a.bandwidth.unwrap_or_else(|| a.mode.bandwidth())
     };
     ensure!(
-        (a.mode.min_bandwidth()..=350000).contains(&bandwidth),
-        "Bandwidth must be {} to 350000 Hz",
-        a.mode.min_bandwidth()
+        (a.mode.min_bandwidth()..=a.mode.max_bandwidth()).contains(&bandwidth),
+        "Bandwidth must be {} to {} Hz",
+        a.mode.min_bandwidth(),
+        a.mode.max_bandwidth()
     );
     let mut vfos = vec![Vfo {
         high_pass: a.high_pass,
@@ -500,7 +507,7 @@ fn main() -> Result<()> {
             Event::Panels(_) => {}
             Event::SpeakerRate(_, _) => {}
             Event::Primary(_) | Event::Stream(_, _) => {}
-            Event::RspModel(_) => {}
+            Event::HardwareRestored(_) | Event::RspModel(_) => {}
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),
             Event::Warning(msg) => eprintln!("{msg}"),
             Event::Decoded(update) => eprintln!("{}", update.message),
