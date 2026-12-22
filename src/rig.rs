@@ -183,6 +183,7 @@ impl Rig {
                     report(true)
                 }
                 "\\chk_vfo" => "0\n".into(),
+                "\\get_lock_mode" => format!("{}\nRPRT 0\n", u8::from(self.locks.mode)),
                 "AOS" | "\\recorder_start" if !dir.is_empty() && !self.remote_file => {
                     let now = chrono::Utc::now().format("%Y%m%d-%H%M%S-%f").to_string();
                     let folder = std::path::Path::new(dir);
@@ -246,9 +247,90 @@ impl Rig {
         }
     }
 }
+// Hamlib NET rigctl opens with get_powerstat, chk_vfo and dump_state.
+// Revision 0 has two terminated range lists and twelve fixed capability lines.
+fn dump_state(t: &Tuning, rate: u32, can_tune: bool) -> String {
+    use std::fmt::Write;
+    let (lo, hi) = if can_tune {
+        (0, 10_000_000_000u64)
+    } else {
+        (
+            t.center.saturating_sub(u64::from(rate / 2)),
+            t.center.saturating_add(u64::from(rate / 2)),
+        )
+    };
+    let mask = if t.vfos.len() > 1 { 3 } else { 1 };
+    let modes = [
+        (1, Mode::AM),
+        (2, Mode::CW),
+        (4, Mode::USB),
+        (8, Mode::LSB),
+        (32, Mode::NFM),
+        (64, Mode::WFM),
+        (1 << 19, Mode::DSB),
+    ];
+    let bits = modes.iter().fold(0, |m, (bit, _)| m | bit);
+    let mut s = format!("0\n2\n1\n{lo} {hi} 0x{bits:x} -1 -1 0x{mask:x} 0x0\n");
+    s.push_str("0 0 0 0 0 0 0\n0 0 0 0 0 0 0\n");
+    writeln!(&mut s, "0x{bits:x} 1\n0 0").unwrap();
+    for (bit, mode) in modes {
+        writeln!(&mut s, "0x{bit:x} {}", mode.bandwidth()).unwrap();
+    }
+    s.push_str("0 0\n");
+    s.push_str(&"0\n".repeat(12));
+    s
+}
+#[test]
+fn hamlib_state_describes_rx_only() {
+    let mut t = Tuning::default();
+    let s = dump_state(&t, 48000, false);
+    let lines = s.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 28);
+    assert_eq!(lines[3], "99976000 100024000 0x8006f -1 -1 0x1 0x0");
+    assert_eq!(lines[5], "0 0 0 0 0 0 0");
+    t.vfos.push(Default::default());
+    assert!(
+        dump_state(&t, 48000, true)
+            .lines()
+            .nth(3)
+            .unwrap()
+            .ends_with("0x3 0x0")
+    );
+}
+
+// Hamlib formats frequency as decimal Hz. Round once, without converting the
+// integer part through floating point or accepting NaN, infinity or exponents.
+fn frequency(s: &str) -> Option<u64> {
+    let Some((integer, fraction)) = s.split_once('.') else {
+        return s.parse().ok();
+    };
+    if fraction.is_empty() || !fraction.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    integer
+        .parse::<u64>()
+        .ok()?
+        .checked_add(u64::from(fraction.as_bytes()[0] >= b'5'))
+}
+#[test]
+fn netrigctl_decimal_hz() {
+    for (s, hz) in [
+        ("99900000.000000", 99900000),
+        ("42.50", 43),
+        ("0.499", 0),
+        ("42", 42),
+    ] {
+        assert_eq!(frequency(s), Some(hz));
+    }
+    for s in ["-1", "NaN", "1e9", "1..1", "2.", "18446744073709551615.5"] {
+        assert_eq!(frequency(s), None);
+    }
+}
+
 fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool, index: usize) -> String {
     let mut args = request.split_whitespace();
     match args.next() {
+        Some("\\dump_state") => return dump_state(t, rate, can_tune),
         Some("f" | "\\get_freq") => {
             return format!(
                 "{}\n",
@@ -256,7 +338,7 @@ fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool, index: usize
             );
         }
         Some("F" | "\\set_freq") => {
-            if let Some(hz) = args.next().and_then(|s| s.parse().ok())
+            if let Some(hz) = args.next().and_then(frequency)
                 && select_frequency(t, index, hz, rate, can_tune)
             {
                 return "RPRT 0\n".into();
@@ -371,7 +453,8 @@ impl Follower {
                         anyhow::ensure!(line.trim() == "RPRT 0", "Rig rejected tuning");
                         prev = Some(w);
                     } else {
-                        let hz = line.trim().parse::<u64>()?;
+                        let hz = frequency(line.trim())
+                            .ok_or_else(|| anyhow::anyhow!("Invalid rig frequency"))?;
                         let mut d = shared.lock().unwrap();
                         if d.write.is_none() && prev != Some(hz) {
                             d.read = Some(hz);
@@ -429,8 +512,8 @@ fn remote_selection_and_recording() -> Result<()> {
     let mut paused = false;
     for (cmd, expected, enabled, recording, stopped) in [
         (
-            "V VFOB\nv\nF 100005000\nAOS\n",
-            "RPRT 0\nVFOB\nRPRT 0\nRPRT -1\n",
+            "\\get_lock_mode\nV VFOB\nv\nF 100005000.000000\nAOS\n",
+            "0\nRPRT 0\nRPRT 0\nVFOB\nRPRT 0\nRPRT -1\n",
             false,
             false,
             false,

@@ -531,36 +531,6 @@ impl Radio {
                     ));
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if response.clicked() {
-                        if let Some(handle) = divider {
-                            let active = handle.hovered()
-                                || handle.is_pointer_button_down_on()
-                                || handle.dragged();
-                            let color = if active {
-                                ui.visuals().selection.stroke.color
-                            } else {
-                                Color32::from_gray(150)
-                            };
-                            let center = pos2(rect.center().x, wf.top());
-                            paint.rect_filled(
-                                Rect::from_center_size(center, vec2(52., 4.)),
-                                2,
-                                color,
-                            );
-                            if handle.double_clicked() {
-                                p.split = 0.45;
-                            } else if handle.dragged() {
-                                p.split = move_split(
-                                    p.split,
-                                    handle.drag_delta().y,
-                                    rect.height() - above - below,
-                                );
-                                ui.ctx().request_repaint();
-                            }
-                            if active || handle.drag_stopped() || handle.clicked() {
-                                self.scope.pan_drag = false;
-                                return;
-                            }
-                        }
                         let can = tunable(p.settings.source.kind)
                             || p.settings.extra.rig_if != 0
                             || self.session.is_none();
@@ -624,6 +594,36 @@ impl Radio {
                 Stroke::new(1.3_f32, Color32::from_rgb(112, 207, 248)),
             ));
         }
+        if let Some(handle) = divider {
+            let active = handle.hovered() || handle.is_pointer_button_down_on() || handle.dragged();
+            let color = if active {
+                ui.visuals().selection.stroke.color
+            } else {
+                Color32::from_gray(150)
+            };
+            let center = pos2(rect.center().x, wf.top());
+            paint.rect_filled(Rect::from_center_size(center, vec2(52., 4.)), 2, color);
+            if handle.double_clicked() {
+                p.split = 0.45;
+            } else if handle.dragged() {
+                p.split = move_split(
+                    p.split,
+                    handle.drag_delta().y,
+                    rect.height() - above - below,
+                );
+                ui.ctx().request_repaint();
+            }
+            if handle.drag_stopped() || handle.double_clicked() {
+                self.scope.pan_drag = false;
+                self.store();
+                return;
+            }
+            if active || handle.clicked() {
+                self.scope.pan_drag = false;
+                return;
+            }
+        }
+
         let can = tunable(p.settings.source.kind)
             || p.settings.extra.rig_if != 0
             || self.session.is_none();
@@ -853,4 +853,59 @@ fn frequency_order_wraps_and_handles_equal_channels() {
     );
     colors.insert("marine".into(), [1, 2, 3, 255]);
     assert_eq!(band_color("marine", &colors), Color32::from_rgb(1, 2, 3));
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn dragging_waterfall_without_bookmarks_preserves_tuning() {
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    let ctx = egui::Context::default();
+    let dir = std::env::temp_dir()
+        .join(format!("sdr-rs-split-{}", std::process::id()))
+        .join("gui");
+    let mut radio = Radio::new(&ctx, dir.clone());
+    radio.prefs.waterfall = true;
+    radio.prefs.split = 0.5;
+    radio.prefs.band_pos = 0;
+    let tuning = radio.prefs.settings.tuning.clone();
+    let input = |p, down| Event::PointerButton {
+        pos: p,
+        button: PointerButton::Primary,
+        pressed: down,
+        modifiers: Modifiers::NONE,
+    };
+    let mut frame = |events| {
+        let mut grip = Pos2::ZERO;
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = ui.available_rect_before_wrap();
+                    grip = pos2(
+                        area.center().x,
+                        area.top() + 47. + (area.height() - 47.) * radio.prefs.split,
+                    );
+                    radio.scope(ui);
+                });
+            },
+        );
+        grip
+    };
+    frame(vec![]);
+    let start = frame(vec![]);
+    let end = start + vec2(5., 85.);
+    frame(vec![Event::PointerMoved(start), input(start, true)]);
+    frame(vec![Event::PointerMoved(end)]);
+    frame(vec![input(end, false)]);
+    assert!(radio.prefs.split > 0.6, "split {}", radio.prefs.split);
+    assert_eq!(radio.prefs.settings.tuning, tuning);
+    let restored = Radio::new(&ctx, dir.clone());
+    assert_eq!(restored.prefs.split, radio.prefs.split);
+    std::fs::remove_file(dir.join("receiver.json")).unwrap();
+    let _ = std::fs::remove_dir(&dir);
+    let _ = std::fs::remove_dir(dir.parent().unwrap());
 }
