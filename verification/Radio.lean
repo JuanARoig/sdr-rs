@@ -7,6 +7,7 @@ import Radio.Controls
 import Radio.Dsp
 import Radio.Expansion
 import Radio.Flow
+import Radio.Gestures
 import Radio.Graphs
 import Radio.Guards
 import Radio.Index

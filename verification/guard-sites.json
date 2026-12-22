@@ -455,7 +455,7 @@
   [
     "passbandBeforeSkipping",
     "desktop",
-    "fn scan::<impl at src/scan.rs:95:1: 95:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
+    "fn scan::<impl at src/scan.rs:96:1: 96:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
     [
       1
     ],
@@ -545,7 +545,7 @@
   [
     "scanValidation",
     "desktop",
-    "fn scan::<impl at src/scan.rs:95:1: 95:13>::new(_1: ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
+    "fn scan::<impl at src/scan.rs:96:1: 96:13>::new(_1: ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
     [
       0
     ],

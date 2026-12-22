@@ -36,6 +36,7 @@ fn inside(hz: u64, center: u64, limits: (i64, i64)) -> bool {
     (i128::from(limits.0)..=i128::from(limits.1)).contains(&(i128::from(hz) - i128::from(center)))
 }
 impl ScanRange {
+    pub const MIN_THRESHOLD: f32 = -150.;
     fn last(self) -> u64 {
         self.stop - (self.stop - self.start) % self.step
     }
@@ -60,7 +61,7 @@ impl ScanRange {
         ensure!(
             (100..=60000).contains(&self.dwell_ms)
                 && self.linger_ms <= 60000
-                && (-150.0..=0.).contains(&self.threshold),
+                && (Self::MIN_THRESHOLD..=0.).contains(&self.threshold),
             "Invalid scan timing or threshold"
         );
         let v = t.vfos.get(index).context("Missing scan VFO")?;

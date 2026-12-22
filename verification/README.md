@@ -1,5 +1,7 @@
 # Lean verification of sdr-rs
 
+[Gestures](Radio/Gestures.lean) models input ownership, absolute tuning steps, a fixed drag origin, unchanged settings and the scanner threshold range. Rust tests drive the application with pointer and keyboard events. The models do not verify the window system.
+
 [Contributor guide](../CONTRIBUTING.md)
 
 The checked snapshot covers all 63 first-party Rust files in `src/`, `tests/` and `examples/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.

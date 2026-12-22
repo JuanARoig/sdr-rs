@@ -1331,6 +1331,7 @@ impl Radio {
             ui.add_enabled(
                 !(v.mode == Mode::RAW && v.raw_rate_lock),
                 DragValue::new(&mut v.bandwidth)
+                    .clamp_existing_to_range(false)
                     .speed(100)
                     .range(
                         v.mode.min_bandwidth()..=match v.mode {
@@ -1906,7 +1907,13 @@ impl Radio {
             if plan.fft_search {
                 ui.add(Slider::new(&mut plan.passband_pct, 1..=100).text("Passband %"));
             }
-            ui.add(Slider::new(&mut plan.threshold, -110.0..=0.).text("Hold dBFS"));
+            ui.add(
+                Slider::new(
+                    &mut plan.threshold,
+                    crate::scan::ScanRange::MIN_THRESHOLD..=0.,
+                )
+                .text("Hold dBFS"),
+            );
         });
         let plan = *plan;
         if self.scanning_range {

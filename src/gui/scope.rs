@@ -704,6 +704,20 @@ impl Radio {
             self.scope.drag_center = None;
             self.scope.pan_drag = false;
         }
+        // A border press belongs to the sidebar for the entire gesture.
+        if self.show_controls
+            && rect.left() > ui.ctx().screen_rect().left() + 100.
+            && ui.input(|i| {
+                i.pointer
+                    .press_origin()
+                    .is_some_and(|pt| pt.x <= rect.left() + 5.)
+            })
+        {
+            self.scope.gesture = None;
+            self.scope.drag_center = None;
+            self.scope.pan_drag = false;
+            return;
+        }
         let hit = |pt: Pos2, active| {
             if chart.contains(pt) || wf.contains(pt) {
                 channel_at(&tuning.vfos, x, pt.x, active)
@@ -779,7 +793,7 @@ impl Radio {
             0 => p.step,
             n => n.min(1000000) as i32,
         };
-        if !ui.ctx().wants_keyboard_input() {
+        if response.hovered() && !ui.ctx().wants_keyboard_input() {
             let (ticks, shift, alt) = ui.input(|i| {
                 let mut ticks = i64::from(i.key_pressed(egui::Key::ArrowRight))
                     - i64::from(i.key_pressed(egui::Key::ArrowLeft));
@@ -827,17 +841,21 @@ impl Radio {
             .or_else(|| response.interact_pointer_pos())
         {
             let (_, edge, origin) = self.scope.gesture.unwrap_or((self.active, false, lo));
-            let offset = origin + (cursor.x - rect.left()) * span / rect.width();
+            let offset = origin
+                + (cursor.x.clamp(rect.left(), rect.right()) - rect.left()) * span / rect.width();
             if edge || (self.scope.gesture.is_none() && hover_edge) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
-            let snap = ((offset / interval as f32).round() as i32).saturating_mul(interval);
-            let hz = self
-                .scope
-                .drag_center
-                .filter(|_| center)
-                .unwrap_or(tuning.center)
-                .saturating_add_signed(snap as i64);
+            // Hold the original center through automatic recentering. Round the
+            // absolute dial in integer Hz so a panned center cannot shift the grid.
+            let base = self.scope.drag_center.unwrap_or(tuning.center);
+            let hz = step_frequency(
+                base.saturating_add_signed(offset.round() as i64),
+                interval,
+                0,
+                false,
+                false,
+            );
             if edge && response.dragged() {
                 let v = &mut tuning.vfos[self.active];
                 let dist = offset - v.offset as f32;
@@ -857,11 +875,7 @@ impl Radio {
                 v.sync_raw_width();
             } else if response.clicked() || response.dragged() {
                 if center {
-                    tuning.center = self
-                        .scope
-                        .drag_center
-                        .unwrap_or(tuning.center)
-                        .saturating_add_signed(snap.into());
+                    tuning.center = hz;
                     tuning.vfos[self.active].offset = 0;
                 } else {
                     select_frequency(tuning, self.active, hz, self.rate, can);

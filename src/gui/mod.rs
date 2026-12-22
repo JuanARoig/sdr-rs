@@ -1169,3 +1169,148 @@ fn idle_rig_can_start_and_keep_the_control_connection() -> anyhow::Result<()> {
     fs::remove_dir(dir)?;
     Ok(())
 }
+
+#[cfg(all(test, not(target_os = "android")))]
+mod interaction_tests {
+    use super::*;
+    use eframe::App;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+    struct Screen {
+        app: Radio,
+        ctx: egui::Context,
+        width: f32,
+    }
+    impl Screen {
+        fn new(id: &str) -> Self {
+            let ctx = egui::Context::default();
+            let dir = std::env::temp_dir().join(format!("sdr-rs-ui-{}-{id}", std::process::id()));
+            // Keep the automatic demo from replacing the test capture rate.
+            fs::create_dir_all(&dir).unwrap();
+            let mut prefs = Preferences::default();
+            prefs.settings.source.kind = Input::Rtl;
+            fs::write(
+                dir.join("receiver.json"),
+                serde_json::to_vec(&prefs).unwrap(),
+            )
+            .unwrap();
+            let mut app = Radio::new(&ctx, dir);
+            assert!(app.session.is_none());
+            app.prefs.open = [false; 9];
+            app.prefs.step = 1000;
+            app.prefs.menu_width = 300.;
+            app.prefs.settings.audio = false;
+            app.prefs.settings.source.kind = Input::Rtl;
+            app.prefs.settings.tuning.center = 99_900_000;
+            app.prefs.settings.tuning.vfos = vec![Vfo {
+                mode: Mode::WFM,
+                bandwidth: 150000,
+                offset: 0,
+                ..Default::default()
+            }];
+            app.prefs.settings.source.rate = 1_000_000;
+            app.rate = 1_000_000;
+            let mut screen = Self {
+                app,
+                ctx,
+                width: 1240.,
+            };
+            screen.frame(vec![]);
+            screen.frame(vec![]);
+            screen
+        }
+        fn frame(&mut self, events: Vec<Event>) -> u64 {
+            let mut frame = eframe::Frame::_new_kittest();
+            let _ = self.ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(self.width, 780.))),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| self.app.update(ctx, &mut frame),
+            );
+            let t = &self.app.prefs.settings.tuning;
+            t.center.saturating_add_signed(i64::from(t.vfos[0].offset))
+        }
+        fn drag(&mut self, x: f32, end: f32) -> u64 {
+            let a = pos2(x, 235.);
+            let b = pos2(end, 235.);
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(a)]);
+            self.frame(vec![button(a, true)]);
+            let dial = self.frame(vec![Event::PointerMoved(b)]);
+            for _ in 0..12 {
+                assert_eq!(self.frame(vec![]), dial, "held at {end}");
+            }
+            assert_eq!(self.frame(vec![button(b, false)]), dial);
+            dial
+        }
+    }
+    #[test]
+    fn sidebar_never_tunes() {
+        let mut s = Screen::new("border");
+        let before = s.app.prefs.settings.tuning.clone();
+        assert_eq!(s.drag(300., 450.), 99_900_000);
+        assert_eq!(s.app.prefs.settings.tuning, before);
+    }
+    #[test]
+    fn drag_has_a_fixed_origin_and_absolute_grid() {
+        for (i, end) in [315., 1224., 1410., 848.].into_iter().enumerate() {
+            let mut s = Screen::new(&format!("hold{i}"));
+            s.app.prefs.settings.tuning.center += 220;
+            let hz = s.drag(770., end);
+            assert_eq!(hz % 1000, 0);
+            assert!(hz.abs_diff(99_900_000) <= 500_000, "dial {hz} at {end}");
+            if end > 770. {
+                assert!(hz > 99_900_000)
+            } else {
+                assert!(hz < 99_900_000)
+            }
+        }
+    }
+    #[test]
+    fn arrows_only_tune_over_plot() {
+        for (x, expected) in [(80., 99_900_000), (840., 99_901_000)] {
+            let mut s = Screen::new("arrows");
+            s.frame(vec![Event::PointerMoved(pos2(x, 235.))]);
+            assert_eq!(
+                s.frame(vec![Event::Key {
+                    key: Key::ArrowRight,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE
+                }]),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn opening_panels_preserves_receiver_values() {
+        for (mode, width) in [(Mode::WFM, 250000), (Mode::NFM, 50000), (Mode::RAW, 96000)] {
+            let mut s = Screen::new("settings");
+            let v = &mut s.app.prefs.settings.tuning.vfos[0];
+            v.mode = mode;
+            v.bandwidth = width;
+            v.raw_rate_lock = false;
+            for level in [-150., -130., -110., 0.] {
+                s.app.prefs.scan_range.threshold = level;
+                for panel in [1, 3] {
+                    s.app.prefs.open = [false; 9];
+                    s.app.prefs.open[panel] = true;
+                    for _ in 0..6 {
+                        s.frame(vec![]);
+                    }
+                    assert_eq!(s.app.prefs.settings.tuning.vfos[0].bandwidth, width);
+                    assert_eq!(s.app.prefs.scan_range.threshold, level);
+                }
+            }
+        }
+    }
+}
