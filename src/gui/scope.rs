@@ -34,7 +34,7 @@ pub struct Scope {
     history: Vec<u8>,
     pub(super) scale: Option<(usize, f32, f32)>,
     wheel: f32,
-    edge: bool,
+    gesture: Option<(usize, bool, f32)>,
     pan: Option<f32>,
     pan_drag: bool,
     follow: Option<(usize, u64, i32)>,
@@ -198,6 +198,51 @@ fn band_color(kind: &str, colors: &std::collections::BTreeMap<String, [u8; 4]>) 
         _ => Color32::from_rgb(102, 137, 165),
     }
 }
+// Give every dial a usable center handle, even when the entire filter is subpixel.
+fn channel_at(
+    vfos: &[Vfo],
+    x: impl Fn(f32) -> f32,
+    pointer: f32,
+    active: usize,
+) -> Option<(usize, bool)> {
+    vfos.iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            let (l, r) = v.limits();
+            let (l, r) = (x(l), x(r));
+            let dial = (pointer - x(v.offset as f32)).abs();
+            let edge_dist = match v.mode {
+                Mode::LSB => (pointer - l).abs(),
+                Mode::USB => (pointer - r).abs(),
+                _ => (pointer - l).abs().min((pointer - r).abs()),
+            };
+            let edge = !(v.mode == Mode::RAW && v.raw_rate_lock)
+                && r - l > 10.
+                && dial > 5.
+                && edge_dist <= 5.;
+            (edge || dial <= 5. || (l..=r).contains(&pointer)).then_some((
+                i,
+                edge,
+                if edge { edge_dist } else { dial },
+            ))
+        })
+        .min_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(a.2.total_cmp(&b.2))
+                .then((a.0 != active).cmp(&(b.0 != active)))
+        })
+        .map(|(i, e, _)| (i, e))
+}
+fn pan_scale(center: u64, requested: f32, range: f32, can_tune: bool) -> (u64, f32) {
+    let view = requested.clamp(-range, range);
+    let spill = (requested - view).round() as i64;
+    let center = if can_tune && spill != 0 {
+        center.saturating_add_signed(spill).min(100_000_000_000)
+    } else {
+        center
+    };
+    (center, view)
+}
 fn step_frequency(hz: u64, step: i32, ticks: i64, shift: bool, alt: bool) -> u64 {
     let base = i128::from(step.max(1));
     let step = if shift {
@@ -268,7 +313,14 @@ impl Radio {
         }
         let span = rate / p.zoom;
         let range = ((rate - span) * 0.5).max(0.);
-        let mid = self.scope.pan.unwrap_or(selected).clamp(-range, range);
+        let mid = self
+            .scope
+            .gesture
+            .filter(|_| response.dragged())
+            .map(|(_, _, lo)| lo + span * 0.5)
+            .or(self.scope.pan)
+            .unwrap_or(selected)
+            .clamp(-range, range);
         let lo = mid - span * 0.5;
         let left = lo / rate + 0.5;
         let right = left + span / rate;
@@ -630,6 +682,18 @@ impl Radio {
         let center = p.center_mode && can;
         let on_axis = |pt: Pos2| pt.y >= axis && pt.y <= axis + 24.;
         let over_axis = response.hover_pos().is_some_and(on_axis);
+        if !response.dragged() {
+            self.scope.gesture = None;
+            self.scope.drag_center = None;
+            self.scope.pan_drag = false;
+        }
+        let hit = |pt: Pos2, active| {
+            if chart.contains(pt) || wf.contains(pt) {
+                channel_at(&tuning.vfos, x, pt.x, active)
+            } else {
+                None
+            }
+        };
         if response.drag_started() {
             self.scope.pan_drag = ui.input(|i| i.pointer.press_origin()).is_some_and(on_axis)
                 || response.dragged_by(egui::PointerButton::Secondary);
@@ -660,32 +724,40 @@ impl Radio {
                 })
             };
             if shift != 0. {
-                self.scope.pan = Some((mid + shift).clamp(-range, range));
+                let (next, view) = pan_scale(tuning.center, mid + shift, range, can);
+                tuning.center = next;
+                self.scope.pan = Some(view);
+                self.scope.follow = Some((self.active, next, tuning.vfos[self.active].offset));
                 ui.ctx().request_repaint();
             }
             return;
         }
         if response.clicked()
-            && let Some(pt) = response.interact_pointer_pos()
-            && (chart.contains(pt) || wf.contains(pt))
+            && let Some((index, _)) = response
+                .interact_pointer_pos()
+                .and_then(|pt| hit(pt, self.active))
         {
-            let hit = tuning
-                .vfos
-                .iter()
-                .enumerate()
-                .filter_map(|(i, v)| {
-                    let (l, r) = v.limits();
-                    let distance = (pt.x - x(v.offset as f32)).abs();
-                    (distance <= 5. || (x(l)..=x(r)).contains(&pt.x)).then_some((i, distance))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((i, _)) = hit
-                && i != self.active
-            {
-                self.active = i;
+            self.active = index;
+            return;
+        }
+        if response.drag_started() {
+            let (index, edge) = ui
+                .input(|i| i.pointer.press_origin())
+                .and_then(|pt| hit(pt, self.active))
+                .unwrap_or((self.active, false));
+            self.scope.gesture = Some((index, edge, lo));
+            self.scope.drag_center = Some(tuning.center);
+        }
+        if let Some((index, _, _)) = self.scope.gesture {
+            if index >= tuning.vfos.len() {
                 return;
             }
+            self.active = index;
         }
+        let hover_edge = response
+            .hover_pos()
+            .and_then(|pt| hit(pt, self.active))
+            .is_some_and(|(_, e)| e);
         let interval = match tuning.vfos[self.active].snap_hz {
             0 => p.step,
             n => n.min(1000000) as i32,
@@ -733,27 +805,13 @@ impl Radio {
                 select_frequency(tuning, self.active, hz, self.rate, can);
             }
         }
-        if response.drag_stopped() {
-            self.scope.edge = false;
-            self.scope.drag_center = None;
-        }
         if let Some(cursor) = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos())
         {
-            let offset = lo + (cursor.x - rect.left()) * span / rect.width();
-            let v = &tuning.vfos[self.active];
-            let (l, r) = v.limits();
-            let edge = |pt: Pos2| {
-                ((v.mode != Mode::USB && (x(l) - pt.x).abs() <= 5.)
-                    || (v.mode != Mode::LSB && (x(r) - pt.x).abs() <= 5.))
-                    && (chart.contains(pt) || wf.contains(pt))
-            };
-            if response.drag_started() {
-                self.scope.edge = ui.input(|i| i.pointer.press_origin()).is_some_and(edge);
-                self.scope.drag_center = Some(tuning.center);
-            }
-            if edge(cursor) || self.scope.edge {
+            let (_, edge, origin) = self.scope.gesture.unwrap_or((self.active, false, lo));
+            let offset = origin + (cursor.x - rect.left()) * span / rect.width();
+            if edge || (self.scope.gesture.is_none() && hover_edge) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             let snap = ((offset / interval as f32).round() as i32).saturating_mul(interval);
@@ -763,7 +821,7 @@ impl Radio {
                 .filter(|_| center)
                 .unwrap_or(tuning.center)
                 .saturating_add_signed(snap as i64);
-            if self.scope.edge && response.dragged() {
+            if edge && response.dragged() {
                 let v = &mut tuning.vfos[self.active];
                 let dist = offset - v.offset as f32;
                 let bw = match v.mode {
@@ -908,4 +966,126 @@ fn dragging_waterfall_without_bookmarks_preserves_tuning() {
     std::fs::remove_file(dir.join("receiver.json")).unwrap();
     let _ = std::fs::remove_dir(&dir);
     let _ = std::fs::remove_dir(dir.parent().unwrap());
+}
+
+#[test]
+fn scale_carries_only_excess_into_tuner() {
+    assert_eq!(pan_scale(99900000, -50000., 0., true), (99850000, 0.));
+    assert_eq!(
+        pan_scale(99900000, 60000., 50000., true),
+        (99910000, 50000.)
+    );
+    assert_eq!(
+        pan_scale(99900000, 60000., 50000., false),
+        (99900000, 50000.)
+    );
+    assert_eq!(pan_scale(100, -200., 0., true), (0, 0.));
+}
+#[test]
+fn narrow_dials_and_locked_raw_have_no_edge_grab() {
+    for (mode, width) in [
+        (Mode::CW, 500),
+        (Mode::LSB, 2800),
+        (Mode::USB, 2800),
+        (Mode::RAW, 48000),
+    ] {
+        let v = Vfo {
+            mode,
+            bandwidth: width,
+            raw_rate_lock: true,
+            ..Default::default()
+        };
+        for px in [-2., 0., 2.] {
+            assert_eq!(
+                channel_at(std::slice::from_ref(&v), |hz| hz / 1000., px, 0),
+                Some((0, false))
+            );
+        }
+        if mode == Mode::RAW {
+            assert_eq!(channel_at(&[v], |hz| hz / 1000., 24., 0), Some((0, false)));
+        }
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn real_pointer_selects_the_pressed_channel_and_preserves_narrow_widths() {
+    for (id, (mode, width, from, to)) in [
+        (Mode::CW, 500, 0., 42.),
+        (Mode::LSB, 2800, 0., 42.),
+        (Mode::WFM, 150000, 0., 42.),
+        (Mode::WFM, 150000, 75., 100.),
+        (Mode::WFM, 150000, 45., 45.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir()
+            .join(format!("sdr-rs-vfo-{id}-{}", std::process::id()))
+            .join("gui");
+        let mut radio = Radio::new(&ctx, dir.clone());
+        radio.prefs.waterfall = true;
+        radio.prefs.split = 0.5;
+        radio.prefs.band_pos = 0;
+        radio.rate = 784000;
+        radio.prefs.center_mode = false;
+        radio.prefs.step = 1000;
+        radio.prefs.zoom = 1.;
+        let first = Vfo {
+            offset: -200000,
+            ..Default::default()
+        };
+        radio.prefs.settings.tuning.vfos = vec![
+            first.clone(),
+            Vfo {
+                mode,
+                bandwidth: width,
+                ..Default::default()
+            },
+        ];
+        sync_colors(&mut radio.prefs.colors, 2);
+        radio.active = 0;
+        let input = |p, down| Event::PointerButton {
+            pos: p,
+            button: PointerButton::Primary,
+            pressed: down,
+            modifiers: Modifiers::NONE,
+        };
+        let mut frame = |events| {
+            let mut grip = Pos2::ZERO;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let area = ui.available_rect_before_wrap();
+                        grip = pos2(
+                            area.center().x,
+                            area.top() + 47. + (area.height() - 47.) * radio.prefs.split,
+                        );
+                        radio.scope(ui);
+                    });
+                },
+            );
+            grip
+        };
+        frame(vec![]);
+        let pt = frame(vec![]);
+        let y = if from == 75. { pt.y + 80. } else { pt.y - 90. };
+        let start = pos2(pt.x + from, y);
+        let end = pos2(pt.x + to, y);
+        frame(vec![Event::PointerMoved(start), input(start, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![input(end, false)]);
+        assert_eq!(radio.active, 1, "case {id}");
+        let v = &radio.prefs.settings.tuning.vfos;
+        assert_eq!(v[0], first);
+        assert_eq!(v[1].offset, if from == 0. { 42000 } else { 0 }, "case {id}");
+        assert_eq!(v[1].bandwidth, if from == 75. { 200000 } else { width });
+    }
 }

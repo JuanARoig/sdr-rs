@@ -1132,3 +1132,73 @@ fn remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect() -> Resu
 #[cfg(feature = "gui")]
 #[path = "io/regression.rs"]
 mod regression;
+
+#[test]
+fn power_cycle_releases_and_reopens_live_input() -> Result<()> {
+    use std::net::TcpStream;
+    let radio = TcpListener::bind("127.0.0.1:0")?;
+    radio.set_nonblocking(true)?;
+    let local = TcpListener::bind("127.0.0.1:0")?;
+    let addr = local.local_addr()?;
+    let settings = Settings {
+        audio: false,
+        rigctl: addr.to_string(),
+        source: SourceConfig {
+            kind: Input::Tcp,
+            address: radio.local_addr()?.to_string(),
+            format: Format::Cu8,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    drop(local);
+    let session = Session::start(settings, RunOptions::default());
+    let timeout = Duration::from_secs(4);
+    assert!(matches!(
+        session.events.recv_timeout(timeout)?,
+        Event::Started(_)
+    ));
+    let mut client = TcpStream::connect(addr)?;
+    client.set_read_timeout(Some(timeout))?;
+    let accept = || -> Result<TcpStream> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Ok((stream, _)) = radio.accept() {
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(timeout))?;
+                return Ok(stream);
+            }
+            anyhow::ensure!(std::time::Instant::now() < deadline, "No input connection");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut first = accept()?;
+    client.write_all(b"\\set_powerstat 0\n")?;
+    let _ = first.write_all(&[127; 20480]);
+    let mut reply = [0; 7];
+    client.read_exact(&mut reply)?;
+    assert_eq!(&reply, b"RPRT 0\n");
+    match first.read(&mut [0]) {
+        Ok(0) => (),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
+        other => panic!("Input remained open: {other:?}"),
+    }
+    drop(client);
+    let mut client = TcpStream::connect(addr)?;
+    client.set_read_timeout(Some(timeout))?;
+    client.write_all(b"\\get_powerstat\n")?;
+    let mut state = [0; 2];
+    client.read_exact(&mut state)?;
+    assert_eq!(&state, b"0\n");
+    assert!(radio.accept().is_err());
+    client.write_all(b"\\start\n")?;
+    let second = accept()?;
+    client.read_exact(&mut reply)?;
+    assert_eq!(&reply, b"RPRT 0\n");
+    drop(second);
+    Ok(())
+}

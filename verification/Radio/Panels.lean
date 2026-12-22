@@ -74,4 +74,26 @@ theorem stages {amp pre : Nat} (a : amp ≤ 1) (p : pre ≤ 1) :
     amp + 2 * pre < 4 ∧ (amp + 2 * pre) % 2 = amp ∧
     (amp + 2 * pre) / 2 = pre := by omega
 
+def edgeGrab (width dial edge : Nat) (locked : Bool) :=
+  !locked && decide (10 < width ∧ 5 < dial ∧ edge ≤ 5)
+
+theorem narrowSafe (w d e : Nat) (locked : Bool) (h : w ≤ 10 ∨ d ≤ 5 ∨ locked = true) :
+    edgeGrab w d e locked = false := by
+  cases locked <;> simp [edgeGrab] at * <;> omega
+
+def viewport (requested bound : Int) := min bound (max (-bound) requested)
+theorem panConserved (center requested bound : Int) (h : 0 ≤ bound) :
+    let view := viewport requested bound
+    (-bound) ≤ view ∧ view ≤ bound ∧ center + (requested - view) + view = center + requested := by
+  unfold viewport
+  omega
+
+inductive RigEvent where | stop | disconnect | start
+def stopped (prior : Bool) : RigEvent → Bool
+  | .stop => true
+  | .disconnect => prior
+  | .start => false
+
+theorem stopPersists (prior : Bool) : stopped (stopped prior .stop) .disconnect = true := rfl
+
 end Radio.Panels

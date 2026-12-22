@@ -161,7 +161,7 @@ for profile in ("desktop", "android"):
 checks += [
     ("usbFamilyBeforeDriver", "android", r"^fn usb\(",
      r" = family\(", r" = callback::open\("),
-    ("usbRateBeforeVendor", "android", r"^fn (?:engine::)?run\(",
+    ("usbRateBeforeVendor", "android", r"^fn (?:engine::)?open_input\(",
      r" = validate_rate\(", r" = usb\("),
     ("usbFdBeforeTune", "android", r"^fn callback::open\(",
      r" as AsRawFd>::as_raw_fd\(", r" as source::Source>::tune\("),
@@ -316,7 +316,7 @@ checks += [
     (
         "usbRateBeforeOpen",
         "android",
-        r"^fn (?:engine::)?run\(",
+        r"^fn (?:engine::)?open_input\(",
         r" = validate_rate\(",
         r" = rtl::open\(",
     ),

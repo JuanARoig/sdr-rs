@@ -79,13 +79,13 @@
   [
     "usbRateBeforeVendor",
     "android",
-    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    "fn open_input(_1: &source::SourceConfig, _2: &options::Options, _3: std::option::Option<&OwnedFd>) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
     [
-      28,
-      44
+      23,
+      39
     ],
     [
-      51
+      50
     ]
   ],
   [
@@ -249,7 +249,7 @@
       0
     ],
     [
-      179
+      166
     ]
   ],
   [
@@ -312,12 +312,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1035
+      1067
     ],
     [
-      1072,
-      1073,
-      1105
+      1104,
+      1105,
+      1137
     ]
   ],
   [
@@ -394,10 +394,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      914
+      961
     ],
     [
-      922
+      969
     ]
   ],
   [
@@ -419,10 +419,11 @@
       0
     ],
     [
-      81,
-      87,
-      184,
-      191
+      68,
+      74,
+      171,
+      178,
+      891
     ]
   ],
   [
@@ -430,12 +431,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1157,
-      1278,
-      1287
+      1189,
+      1310,
+      1319
     ],
     [
-      1381
+      1413
     ]
   ],
   [
@@ -443,10 +444,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1263
+      1295
     ],
     [
-      1267
+      1299
     ]
   ],
   [
@@ -555,10 +556,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1259
+      1291
     ],
     [
-      1260
+      1292
     ]
   ],
   [
@@ -615,12 +616,12 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1193,
-      1314,
-      1323
+      1189,
+      1310,
+      1319
     ],
     [
-      1438
+      1434
     ]
   ],
   [
@@ -637,13 +638,13 @@
   [
     "usbRateBeforeOpen",
     "android",
-    "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
+    "fn open_input(_1: &source::SourceConfig, _2: &options::Options, _3: std::option::Option<&OwnedFd>) -> std::result::Result<Box<dyn source::Source>, anyhow::Error> {",
     [
-      28,
-      44
+      23,
+      39
     ],
     [
-      32
+      27
     ]
   ],
   [
@@ -743,16 +744,15 @@
       0
     ],
     [
-      23,
-      221,
-      288,
-      292,
-      429,
-      620,
-      990,
-      1157,
-      1278,
-      1287
+      208,
+      275,
+      279,
+      416,
+      608,
+      1037,
+      1189,
+      1310,
+      1319
     ]
   ],
   [
@@ -857,14 +857,13 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      996,
-      1011
+      1043
     ],
     [
-      1157,
-      1278,
-      1287,
-      1402
+      1189,
+      1310,
+      1319,
+      1434
     ]
   ],
   [
@@ -872,13 +871,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      288,
-      292,
-      620
+      275,
+      279,
+      608
     ],
     [
-      996,
-      1011
+      1043
     ]
   ],
   [
@@ -898,10 +896,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1164
+      1196
     ],
     [
-      1176
+      1208
     ]
   ],
   [
@@ -987,10 +985,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1200
+      1196
     ],
     [
-      1212
+      1208
     ]
   ],
   [

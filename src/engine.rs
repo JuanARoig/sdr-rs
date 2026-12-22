@@ -334,6 +334,36 @@ struct OutputBus {
     frames: Vec<Frame>,
 }
 
+fn open_input(
+    cfg: &SourceConfig,
+    x: &crate::options::Options,
+    #[cfg(all(target_os = "android", feature = "rtl"))] usb: Option<&std::os::fd::OwnedFd>,
+) -> Result<Box<dyn Source>> {
+    Ok(if let Some(path) = &x.plugin_source {
+        ensure!(
+            cfg.kind == Input::Demo,
+            "Select Demo before using a plugin as input"
+        );
+        crate::plugins::input(path, cfg.rate, cfg.center)?
+    } else {
+        #[cfg(all(target_os = "android", feature = "rtl"))]
+        let selected = if cfg.kind == Input::Rtl {
+            let fd = usb
+                .context("RTL-SDR requires Android USB permission")?
+                .try_clone()?;
+            crate::source::validate_rate(cfg.rate)?;
+            crate::source::rtl::open(cfg, fd)?
+        } else if cfg.kind == Input::Native && crate::native::family(&cfg.address).is_some() {
+            crate::source::validate_rate(cfg.rate)?;
+            crate::native::usb(cfg, usb.context("USB permission required")?.try_clone()?)?
+        } else {
+            cfg.open()?
+        };
+        #[cfg(not(all(target_os = "android", feature = "rtl")))]
+        let selected = cfg.open()?;
+        selected
+    })
+}
 fn run(
     mut settings: Settings,
     opts: RunOptions,
@@ -353,35 +383,16 @@ fn run(
         }
     };
     settings.source.center = physical(tuning.center)?;
-    let mut src = if let Some(path) = &x.plugin_source {
-        ensure!(
-            settings.source.kind == Input::Demo,
-            "Select Demo before using a plugin as input"
-        );
-        crate::plugins::input(path, settings.source.rate, settings.source.center)?
-    } else {
-        #[cfg(all(target_os = "android", feature = "rtl"))]
-        let selected = if settings.source.kind == Input::Rtl {
-            let fd = opts
-                .usb
-                .context("RTL-SDR requires Android USB permission")?;
-            crate::source::validate_rate(settings.source.rate)?;
-            crate::source::rtl::open(&settings.source, fd)?
-        } else if settings.source.kind == Input::Native
-            && crate::native::family(&settings.source.address).is_some()
-        {
-            crate::source::validate_rate(settings.source.rate)?;
-            crate::native::usb(
-                &settings.source,
-                opts.usb.context("USB permission required")?,
-            )?
-        } else {
-            settings.source.open()?
-        };
-        #[cfg(not(all(target_os = "android", feature = "rtl")))]
-        let selected = settings.source.open()?;
-        selected
+    let open = |cfg: &SourceConfig| {
+        open_input(
+            cfg,
+            x,
+            #[cfg(all(target_os = "android", feature = "rtl"))]
+            opts.usb.as_ref(),
+        )
     };
+    let mut source_config = settings.source.clone();
+    let mut src = open(&source_config)?;
     if (settings.source.kind == Input::Sdrpp
         || (settings.source.kind == Input::Native
             && crate::native::hosted(&settings.source.address)))
@@ -409,7 +420,7 @@ fn run(
     if let Some(model) = src.rsp_model() {
         events.send(Event::RspModel(model))?;
     }
-    let mut src = crate::frontend::Front::new(src, x.decimate, x.converter)?;
+    let src = crate::frontend::Front::new(src, x.decimate, x.converter)?;
     let rate = src.rate();
     let mut filters = crate::plugins::Chain::open(&x.plugins, rate)?;
     let mut active_plugins = (
@@ -417,12 +428,17 @@ fn run(
         x.sdrpp_plugins.clone(),
         x.sdrpp_return.clone(),
     );
-    let panels = |src: &mut crate::frontend::Front, filters: &crate::plugins::Chain| {
-        let mut panels = src.plugin_chain().map(|c| c.panels()).unwrap_or_default();
+    let mut receiver = Some(src);
+    let panels = |src: &mut Option<crate::frontend::Front>, filters: &crate::plugins::Chain| {
+        let mut panels = src
+            .as_mut()
+            .and_then(Source::plugin_chain)
+            .map(|c| c.panels())
+            .unwrap_or_default();
         panels.extend(filters.panels());
         panels
     };
-    let initial = panels(&mut src, &filters);
+    let initial = panels(&mut receiver, &filters);
     if !initial.is_empty() {
         events.send(Event::Panels(initial))?;
     }
@@ -648,7 +664,7 @@ fn run(
                     if let Err(e) = result {
                         events.send(Event::Warning(format!("Plugin update failed ({e:#})")))?;
                     }
-                    events.send(Event::Panels(panels(&mut src, &filters)))?;
+                    events.send(Event::Panels(panels(&mut receiver, &filters)))?;
                 }
                 Control::RigVfo(n) if n <= tuning.vfos.len() => {
                     target = n;
@@ -681,8 +697,8 @@ fn run(
                         r.disconnect(
                             crate::rig::Target::select(rec, x.rig_meteor, &mut decoders),
                             rate,
-                            &mut paused,
                         );
+                        paused = false;
                     }
                     events.send(Event::Rig(
                         rig.is_some(),
@@ -705,7 +721,9 @@ fn run(
                 }
                 Control::Parameter(index, n, val) => {
                     let result = if index == 0 {
-                        src.plugin_chain()
+                        receiver
+                            .as_mut()
+                            .and_then(Source::plugin_chain)
                             .context("No source plugin")
                             .and_then(|c| c.set(index, n, val))
                     } else {
@@ -713,7 +731,7 @@ fn run(
                     };
                     if let Err(e) = result {
                         events.send(Event::Warning(e.to_string()))?;
-                        events.send(Event::Panels(panels(&mut src, &filters)))?;
+                        events.send(Event::Panels(panels(&mut receiver, &filters)))?;
                     }
                 }
                 Control::AddRecorder => {
@@ -822,7 +840,11 @@ fn run(
                     settings.fft_fps = fps;
                     screen = Instant::now();
                 }
-                Control::Transport(fmt, z) => src.transport(fmt, z)?,
+                Control::Transport(fmt, z) => {
+                    if let Some(src) = receiver.as_mut() {
+                        src.transport(fmt, z)?;
+                    }
+                }
                 #[cfg(feature = "audio")]
                 Control::SpeakerRate(name, hz) => {
                     if let Some(bus) = outputs.get_mut(&name) {
@@ -870,7 +892,11 @@ fn run(
                     }
                 }
                 Control::Begin => {}
-                Control::Action(action) => src.action(action)?,
+                Control::Action(action) => {
+                    if let Some(src) = receiver.as_mut() {
+                        src.action(action)?;
+                    }
+                }
                 Control::Stop => break 'rx,
                 Control::Tune(t) => {
                     ensure!(t.vfos.len() >= MIN_VFOS, "Invalid VFO count");
@@ -1011,8 +1037,37 @@ fn run(
         {
             client.tune(dial(&tuning, target));
         }
-        if old_center != tuning.center {
-            if x.rig_if == 0 {
+        if let Some(cfg) = &rtl {
+            source_config = cfg.clone();
+        }
+        if paused {
+            // Files retain their position. Release live inputs while control and recording
+            // state stay with this session, even after the rig client disconnects.
+            if !settings.source.paced() || x.plugin_source.is_some() {
+                receiver.take();
+            }
+            thread::sleep(Duration::from_millis(10));
+            deadline = Instant::now();
+            continue;
+        }
+        let reopened = receiver.is_none();
+        if reopened {
+            source_config.center = physical(tuning.center)?;
+            source_config.remote_setup = false;
+            let front =
+                crate::frontend::Front::new(open(&source_config)?, x.decimate, x.converter)?;
+            ensure!(
+                front.rate() == rate,
+                "Input rate changed while stopped. Restart reception."
+            );
+            receiver = Some(front);
+            changed = true;
+            rtl = None;
+            events.send(Event::Panels(panels(&mut receiver, &filters)))?;
+        }
+        let src = receiver.as_mut().context("Receiver unavailable")?;
+        if old_center != tuning.center || reopened {
+            if !reopened && x.rig_if == 0 {
                 src.tune(tuning.center)?;
             }
             iq_tap = None;
@@ -1115,17 +1170,6 @@ fn run(
                 }
             }
             changed = false;
-        }
-        if paused {
-            // Keep processing control messages. Suspend output while draining live hardware.
-            if !settings.source.paced() && src.read(&mut buf)? == 0 {
-                break;
-            }
-            if settings.source.paced() {
-                thread::sleep(Duration::from_millis(10));
-            }
-            deadline = Instant::now();
-            continue;
         }
         let size = (limit - report.samples).min(buf.len() as u64) as usize;
         let n = src.read(&mut buf[..size]).context("Reading I/Q")?;

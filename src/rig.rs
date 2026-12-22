@@ -130,7 +130,7 @@ impl Rig {
             Err(e) if e.kind() == ErrorKind::WouldBlock => return false,
             Ok(n) if n > 0 => n,
             _ => {
-                self.disconnect(recorder, rate, paused);
+                self.disconnect(recorder, rate);
                 return false;
             }
         };
@@ -229,19 +229,18 @@ impl Rig {
                 _ => answer(cmd, t, rate, can_tune && !self.locks.center, self.selected),
             };
             if matches!(cmd, "q" | "\\quit") || c.write_all(reply.as_bytes()).is_err() {
-                self.disconnect(recorder, rate, paused);
+                self.disconnect(recorder, rate);
                 return before != *t;
             }
         }
         if self.input.len() > 1024 {
-            self.disconnect(recorder, rate, paused);
+            self.disconnect(recorder, rate);
         }
         before != *t
     }
-    pub(crate) fn disconnect(&mut self, mut recorder: Target<'_>, rate: u32, paused: &mut bool) {
+    pub(crate) fn disconnect(&mut self, mut recorder: Target<'_>, rate: u32) {
         self.client = None;
         self.input.clear();
-        *paused = false;
         if std::mem::take(&mut self.remote_file) {
             let _ = recorder.stop(rate);
         }
@@ -519,14 +518,20 @@ fn remote_selection_and_recording() -> Result<()> {
             false,
         ),
         ("AOS\n\\stop\n", "RPRT 0\nRPRT 0\n", true, true, true),
+        ("\\get_powerstat\n", "0\n", true, false, true),
         (
             "LOS\n\\start\nV VFO9\n",
-            "RPRT 0\nRPRT 0\nRPRT -1\n",
+            "RPRT -1\nRPRT 0\nRPRT -1\n",
             true,
             false,
             false,
         ),
     ] {
+        if cmd == "\\get_powerstat\n" {
+            drop(socket);
+            socket = TcpStream::connect(r.listener.local_addr()?)?;
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        }
         socket.write_all(cmd.as_bytes())?;
         let mut buf = vec![0; expected.len()];
         for _ in 0..100 {
@@ -550,9 +555,8 @@ fn remote_selection_and_recording() -> Result<()> {
         assert_eq!((rec.active(), paused), (recording, stopped));
     }
     assert_eq!((t.vfos[0].offset, t.vfos[1].offset), (0, 5000));
-    paused = true;
-    r.disconnect(Target::Wave(&mut rec), 48000, &mut paused);
-    assert!(!paused && r.client.is_none());
+    r.disconnect(Target::Wave(&mut rec), 48000);
+    assert!(r.client.is_none());
     let paths = std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
     assert_eq!(paths.len(), 1);
     std::fs::remove_file(paths[0].path())?;
