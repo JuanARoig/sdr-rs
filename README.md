@@ -4,6 +4,8 @@ A software-defined radio receiver written in Rust, based on [SDR++](https://gith
 
 [Download sdr-rs for Windows, macOS, Linux, FreeBSD, Android or iPadOS](https://github.com/JuanARoig/sdr-rs/releases/latest)
 
+[Website](https://juanaroig.github.io/sdr-rs/)
+
 ![Spectrum and waterfall in sdr-rs](docs/receiver.png)
 
 ## Listen to FM with an RTL-SDR
