@@ -3,29 +3,29 @@ import Radio.Controls
 namespace Radio.Live
 open Radio.Tables
 
-/- Raw history uses four bytes per bin. Texture width and history height
+/- Saved history uses one byte per bin. Texture width and history height
    are independent limits. The ring is indexed with the actual height. -/
-def rows (bytes bins : Nat) := min H (max 1 (bytes / (4*bins)))
+def rows (bytes bins : Nat) := min H (max 1 (bytes / bins))
 
-theorem memoryLimit {bins bytes : Nat} (pos : 0 < bins) (fits : 4*bins ≤ bytes) :
-    0 < rows bytes bins ∧ rows bytes bins ≤ H ∧ rows bytes bins * (4*bins) ≤ bytes := by
-  have one := (Nat.le_div_iff_mul_le (show 0 < 4*bins by omega)).mpr
-      (show 1 * (4*bins) ≤ bytes by omega)
-  have bound : rows bytes bins ≤ bytes / (4*bins) := by unfold rows; omega
-  have last := Nat.le_trans (Nat.mul_le_mul_right (4*bins) bound)
-    (Nat.div_mul_le_self bytes (4*bins))
+theorem memoryLimit {bins bytes : Nat} (pos : 0 < bins) (fits : bins ≤ bytes) :
+    0 < rows bytes bins ∧ rows bytes bins ≤ H ∧ rows bytes bins * bins ≤ bytes := by
+  have one := (Nat.le_div_iff_mul_le (show 0 < bins by omega)).mpr
+      (show 1 * bins ≤ bytes by omega)
+  have bound : rows bytes bins ≤ bytes / bins := by unfold rows; omega
+  have last := Nat.le_trans (Nat.mul_le_mul_right bins bound)
+    (Nat.div_mul_le_self bytes bins)
   refine ⟨?_, ?_, last⟩ <;> unfold rows H <;> omega
 
 theorem platformLimits {bins : Nat} (ok : bins ≤ MAX_FFT) :
-    4*bins ≤ MOBILE_MIB * 2^20 ∧ 4*bins ≤ DESKTOP_MIB * 2^20 ∧
+    bins ≤ MOBILE_MIB * 2^20 ∧ bins ≤ DESKTOP_MIB * 2^20 ∧
     DESKTOP_MIB * 2^20 < 2^32 := by
   unfold MAX_FFT at ok
   unfold MOBILE_MIB DESKTOP_MIB
   omega
 
 theorem largestFft :
-    rows (MOBILE_MIB * 2^20) MAX_FFT = 8 ∧
-    rows (DESKTOP_MIB * 2^20) MAX_FFT = 32 := by decide +kernel
+    rows (MOBILE_MIB * 2^20) MAX_FFT = 32 ∧
+    rows (DESKTOP_MIB * 2^20) MAX_FFT = 128 := by decide +kernel
 
 theorem ring {height bins r x : Nat} (hr : r < height) (hx : x < bins) :
     let next := (r+height-1) % height

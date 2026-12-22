@@ -119,8 +119,32 @@ pub(super) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
 
 /// Portable compatibility runtime. Run the upstream ABI in a dedicated
 /// process so its event loop and C++ global state never enter the DSP thread.
+fn module_path(env: &str, id: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(env) {
+        return (!path.is_empty()).then(|| PathBuf::from(path));
+    }
+    let path = super::adapters()?.join(format!("{id}.{}", std::env::consts::DLL_EXTENSION));
+    path.is_file().then_some(path)
+}
+pub(crate) fn panel_path() -> Option<PathBuf> {
+    module_path("SDR_RS_PANEL_MODULE", "sdr_rs_view")
+}
+pub(crate) fn bridge_path() -> Option<PathBuf> {
+    module_path("SDR_RS_BRIDGE_MODULE", "sdr_rs_bridge")
+}
 fn runtime() -> Result<Option<PathBuf>> {
     let Some(path) = std::env::var_os("SDR_RS_CPP_RUNTIME").map(PathBuf::from) else {
+        if std::env::var_os("SDR_RS_MODULES").is_none()
+            && std::env::var_os("SDR_RS_SDRPP").is_none()
+            && let Some(path) = std::env::current_exe()?
+                .parent()
+                .map(|p| p.join("sdrpp-runtime"))
+            && path.join("Plugins").is_dir()
+            && path.join("Frameworks").is_dir()
+            && path.join("Resources").is_dir()
+        {
+            return Ok(Some(path));
+        }
         return Ok(None);
     };
     ensure!(
@@ -225,6 +249,27 @@ fn paths() -> Result<(PathBuf, PathBuf)> {
         );
         Ok(p)
     };
+    if cfg!(unix)
+        && !cfg!(target_os = "macos")
+        && std::env::var_os("SDR_RS_SDRPP").is_none()
+        && std::env::var_os("SDR_RS_MODULES").is_none()
+    {
+        for prefix in ["/usr", "/usr/local"] {
+            let base = PathBuf::from(prefix);
+            let exe = base.join("bin/sdrpp");
+            for subdir in [
+                "lib/sdrpp/plugins",
+                "lib64/sdrpp/plugins",
+                "lib/sdrpp",
+                "lib64/sdrpp",
+            ] {
+                let modules = base.join(subdir);
+                if exe.is_file() && modules.join("network_source.so").is_file() {
+                    return Ok((exe, modules));
+                }
+            }
+        }
+    }
     let bin = trusted("SDR_RS_SDRPP", bin)?;
     let plugins = trusted("SDR_RS_MODULES", plugins)?;
     Ok((bin, plugins))
@@ -295,9 +340,7 @@ impl Companion {
             );
         }
         if view_port.is_some() {
-            let file = PathBuf::from(
-                std::env::var_os("SDR_RS_PANEL_MODULE").context("Missing panel adapter")?,
-            );
+            let file = panel_path().context("Missing panel adapter")?;
             ensure!(
                 file.is_absolute() && file.is_file(),
                 "Select an absolute path to the panel adapter"
@@ -312,7 +355,7 @@ impl Companion {
                 serde_json::json!({"module":"sdr_rs_view","enabled":true}),
             );
         }
-        let bridge = std::env::var_os("SDR_RS_BRIDGE_MODULE").map(PathBuf::from);
+        let bridge = bridge_path();
         let routes = super::bridge::routes(mode, channels)?;
         if let Some(path) = &bridge {
             ensure!(
@@ -335,7 +378,7 @@ impl Companion {
         } else {
             ensure!(
                 mode.is_empty(),
-                "Set SDR_RS_BRIDGE_MODULE before enabling return"
+                "Install the bridge with tools/adapters.py or set SDR_RS_BRIDGE_MODULE"
             );
         }
         let sink = crate::stream::Sink::open(&crate::stream::Config {

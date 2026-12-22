@@ -64,3 +64,122 @@ pub fn control(ui: &mut Ui, w: &mut Widget) -> Option<Action> {
     })
     .inner
 }
+
+pub fn show(ui: &mut Ui, menu: &mut [Widget]) -> Vec<Action> {
+    let mut actions = Vec::new();
+    render(ui, menu, &mut actions);
+    actions
+}
+
+fn boundary(items: &[Widget], column: bool) -> usize {
+    let mut depth = 0;
+    for (i, w) in items.iter().enumerate() {
+        match w.code {
+            0x85 | 0x91 | 0x93 => depth += 1,
+            0x86 | 0x92 | 0x94 if depth == 0 => return i,
+            0x86 | 0x92 | 0x94 => depth -= 1,
+            0x82 if column && depth == 0 => return i,
+            _ => (),
+        }
+    }
+    items.len()
+}
+
+// Use the original labels for outgoing actions, even in nested tables.
+fn render(ui: &mut Ui, items: &mut [Widget], actions: &mut Vec<Action>) {
+    use eframe::egui::{CollapsingHeader, Grid};
+    let mut i = 0;
+    let mut cell = 0;
+    let mut width = None;
+    while i < items.len() {
+        let code = items[i].code;
+        match (code, items[i].args.as_slice()) {
+            (0x90, [Text(id), ..]) => {
+                let key = ui.make_persistent_id(("open", id));
+                ui.data_mut(|m| m.insert_temp(key, true));
+                items[i].code = 0xff; // consume the one-shot OpenPopup
+            }
+            (0x91, [Text(id), ..]) => {
+                let name = id.clone();
+                let end = i + 1 + boundary(&items[i + 1..], false);
+                let key = ui.make_persistent_id(("open", &name));
+                let open = ui.data_mut(|m| m.remove_temp::<bool>(key)).unwrap_or(false);
+                let title = name
+                    .split("##")
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Settings");
+                CollapsingHeader::new(title)
+                    .id_salt(("popup", i))
+                    .open(open.then_some(true))
+                    .show(ui, |ui| render(ui, &mut items[i + 1..end], actions));
+                i = end;
+            }
+            (0x93, [_, Int(n), ..]) | (0x82, [Int(n), ..]) if *n > 1 || code == 0x93 => {
+                let n = *n as usize;
+                let end = i + 1 + boundary(&items[i + 1..], code == 0x82);
+                Grid::new(("remote", i))
+                    .num_columns(n)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        render(ui, &mut items[i + 1..end], actions);
+                    });
+                i = if code == 0x82 { end - 1 } else { end };
+            }
+            (0x85, _) => {
+                let end = i + 1 + boundary(&items[i + 1..], false);
+                ui.vertical(|ui| render(ui, &mut items[i + 1..end], actions));
+                i = end;
+            }
+            (0x95, _) => {
+                if cell > 0 {
+                    ui.end_row();
+                }
+                cell = 0;
+            }
+            (0x96, [Int(n)]) => {
+                if cell > *n {
+                    ui.end_row();
+                    cell = 0;
+                }
+                while cell < *n {
+                    ui.label("");
+                    cell += 1;
+                }
+            }
+            (0x97, [Float(n)]) => width = Some(*n),
+            (0, _) => width = Some(-1.),
+            (0x80..=0x8f, _) if code != 0x82 && code != 0x83 => {
+                let mut end = i + 1;
+                while end + 1 < items.len()
+                    && items[end].code == 1
+                    && matches!(items[end + 1].code, 0x80 | 0x81 | 0x84 | 0x87..=0x8f)
+                {
+                    end += 2;
+                }
+                ui.push_id(i, |ui| {
+                    if let Some(w) = width.take() {
+                        let available = ui.available_width().clamp(1., 2048.);
+                        ui.set_width(if w > 0. { w.min(available) } else { available });
+                    }
+                    let mut draw = |ui: &mut Ui| {
+                        for j in (i..end).step_by(2) {
+                            if let Some(a) = ui.push_id(j, |ui| control(ui, &mut items[j])).inner {
+                                actions.push(a);
+                            }
+                        }
+                    };
+                    if end > i + 1 {
+                        ui.horizontal_wrapped(draw);
+                    } else {
+                        draw(ui);
+                    }
+                });
+                i = end - 1;
+                cell += 1;
+            }
+            _ => (),
+        }
+        i += 1;
+    }
+}

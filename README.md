@@ -27,6 +27,8 @@ On a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) with a Nooelec
 
 Install stable Rust and the [desktop dependencies](docs/v0.10.0.md#desktop-builds), then run `cargo run --locked --release`. [Build for Android](android/README.md) or [iPadOS](ipad/README.md).
 
+[Receiver setup](docs/hardware.md)
+
 [Receiver guide](docs/v0.12.0.md)
 
 [Plugins](docs/plugins.md)

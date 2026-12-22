@@ -45,6 +45,9 @@ struct Trace {
 }
 
 struct Spectrum: View {
+  @AppStorage("spectrumSplit") private var split = 0.5
+  @State private var dragStart: Double?
+  @State private var pointerY: CGFloat?
   let trace: Trace
   let hz: Int
   let mode: Int
@@ -55,9 +58,10 @@ struct Spectrum: View {
 
   var body: some View {
     GeometryReader { frame in
+      let usable = max(frame.size.height - 29, 1)
+      let h = usable * CGFloat(min(0.9, max(0.1, split)))
       Canvas { c, size in
         let w = size.width
-        let h = size.height * 0.49
         let marker = w * (0.5 + CGFloat(hz - center) / CGFloat(span))
         let shift = CGFloat(sdr_channel_shift(UInt32(mode), UInt32(bandwidth)))
         let passband = marker + w * shift / CGFloat(span)
@@ -92,7 +96,12 @@ struct Spectrum: View {
         signal.addLine(to: CGPoint(x: 0, y: h))
         c.fill(signal, with: .color(.cyan.opacity(0.11)))
         rule(&c, marker, 0, marker, h, mint)
-        rule(&c, marker, h + 29, marker, size.height, mint.opacity(0.45))
+        if let y = pointerY, y >= h + 29, dragStart == nil {
+          c.fill(
+            Path(CGRect(x: passband - bw / 2, y: h + 29, width: bw, height: size.height - h - 29)),
+            with: .color(mint.opacity(0.11)))
+          rule(&c, marker, h + 29, marker, size.height, mint.opacity(0.65))
+        }
       }
       .background(Color(red: 0.023, green: 0.06, blue: 0.106))
       .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -100,6 +109,29 @@ struct Spectrum: View {
         let delta = (point.x / max(frame.size.width, 1) - 0.5) * CGFloat(span)
         tune(center + Int(delta.rounded()))
       }
+      .onContinuousHover { phase in
+        if case let .active(point) = phase { pointerY = point.y } else { pointerY = nil }
+      }
+      Capsule()
+        .fill(.white.opacity(dragStart == nil ? 0.65 : 1))
+        .frame(width: 54, height: 4)
+        .frame(width: frame.size.width, height: 34)
+        .contentShape(Rectangle())
+        .gesture(
+          DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { value in
+              let start = dragStart ?? split
+              dragStart = start
+              split = min(0.9, max(0.1, start + Double(value.translation.height / usable)))
+            }
+            .onEnded { _ in dragStart = nil }
+        )
+        .accessibilityLabel("Spectrum height")
+        .accessibilityValue("\(Int(split * 100)) percent")
+        .accessibilityAdjustableAction { direction in
+          split = min(0.9, max(0.1, split + (direction == .increment ? 0.05 : -0.05)))
+        }
+        .position(x: frame.size.width / 2, y: h + 29)
     }
     .accessibilityLabel("Spectrum and waterfall")
   }

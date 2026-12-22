@@ -197,6 +197,37 @@ fn endpoint<'a>(root: &'a Value, group: &str) -> Option<&'a Value> {
         .or_else(|| entries.get(&format!("{host}:{port}")))
 }
 
+// Never transfer one receiver's settings to another by map iteration order.
+fn selected_device(root: &Value) -> Result<&Value> {
+    if root["devices"].is_null() {
+        return Ok(root);
+    }
+    let map = root["devices"]
+        .as_object()
+        .context("Expected a receiver map")?;
+    ensure!(map.len() <= 1024, "Too many devices");
+    if map.is_empty() {
+        return Ok(root);
+    }
+    let key = match &root["device"] {
+        Value::String(s) => s.as_str(),
+        Value::Null => "",
+        _ => anyhow::bail!("Invalid receiver identifier"),
+    };
+    let item = if key.is_empty() {
+        ensure!(
+            map.len() == 1,
+            "Choose a receiver in SDR++ before importing this profile"
+        );
+        map.values().next().unwrap()
+    } else {
+        map.get(key)
+            .context("Selected receiver missing from profile. Select it again in SDR++")?
+    };
+    ensure!(item.is_object(), "Expected receiver settings");
+    Ok(item)
+}
+
 fn import_source(
     c: &Value,
     s: &mut Settings,
@@ -210,7 +241,7 @@ fn import_source(
             let name = root["device"].as_str().unwrap_or_default();
             src.kind = Input::Soundcard;
             src.address = name.to_owned();
-            src.rate = num(&root["devices"][name]["sampleRate"], 48000.) as u32;
+            src.rate = num(&selected_device(&root)?["sampleRate"], 48000.) as u32;
             crate::source::validate_rate(src.rate)?;
         }
         "File" => {
@@ -221,7 +252,7 @@ fn import_source(
             src.kind = Input::Soapy;
             src.address.clear();
             let root = sibling("soapy_source_config.json")?;
-            let dev = &root["devices"][root["device"].as_str().unwrap_or("")];
+            let dev = selected_device(&root)?;
             src.rate = num(&dev["sampleRate"], 1024000.) as u32;
             src.hardware.rx_antenna = dev["antenna"].as_str().unwrap_or_default().into();
             src.hardware.rf_filter = dev["bandwidth"]
@@ -326,11 +357,7 @@ fn import_source(
                         .or_else(|| root["device"].as_str().and_then(|s| root["devices"].get(s)))
                         .context("RFspace settings do not match the selected receiver")?
                 } else {
-                    root["device"]
-                        .as_str()
-                        .and_then(|s| root["devices"].get(s))
-                        .or_else(|| root["devices"].as_object()?.values().next())
-                        .unwrap_or(&root)
+                    selected_device(&root)?
                 };
             src.kind = Input::Native;
             src.address = if cfg!(target_os = "android") && key == "plutosdr" {
@@ -354,6 +381,16 @@ fn import_source(
                         .filter(|c| c.is_object())
                         .map(|c| (name, c))
                 });
+            if key == "usrp"
+                && device["channels"]
+                    .as_object()
+                    .is_some_and(|m| !m.is_empty())
+            {
+                ensure!(
+                    selected_channel.is_some(),
+                    "USRP channel missing from selected receiver"
+                );
+            }
             let dev = selected_channel.map_or(device, |(_, c)| c);
             let rate = num(&dev["sampleRate"], num(&dev["samplerate"], base as f64)) as u32;
             src.rate = if crate::source::validate_rate(rate).is_ok() {
@@ -374,6 +411,23 @@ fn import_source(
                     .and_then(|i| u16::try_from(i).ok());
             }
             match key {
+                "dlcr" => {
+                    h.clock_source = match dev["clockSource"].as_str() {
+                        Some("external") => Some(crate::source::ClockSource::External),
+                        Some("internal") => Some(crate::source::ClockSource::Onboard),
+                        _ => None,
+                    };
+                    h.lna = val("lnaGain", 15);
+                    h.vga = val("vgaGain", 15);
+                    h.mixer = val("mixerGain", 15);
+                }
+                "spectran-rtsa" => {
+                    h.rtsa_compression = val("usbCompression", 2).unwrap_or_default();
+                    h.rtsa_agc = val("agcMode", 2).unwrap_or_default();
+                    h.rtsa_preamp = flag(&dev["preAmp"], false);
+                    h.amp = flag(&dev["amp"], false);
+                    src.gain = dev["refLevel"].as_f64().map(|n| n.clamp(-100., 20.) as f32);
+                }
                 "hermes" => src.gain = dev["gain"].as_f64().map(|v| v.clamp(0., 60.) as f32),
                 "perseus" => {
                     h.amp = flag(&dev["preamp"], false);
@@ -627,12 +681,8 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     let src = c["source"].as_str().unwrap_or("");
     if src == "RTL-SDR" {
         s.source.kind = Input::Rtl;
-        if let Some(devices) = rtl["devices"].as_object() {
-            let dev = rtl["device"]
-                .as_str()
-                .and_then(|k| devices.get(k))
-                .or_else(|| devices.values().next())
-                .unwrap_or(&Value::Null);
+        if !rtl["devices"].is_null() {
+            let dev = selected_device(rtl)?;
             s.source.rate = num(&dev["sampleRate"], 1024000.) as u32;
             s.source.digital_agc = flag(&dev["rtlAgc"], false);
             s.source.offset_tuning = flag(&dev["offsetTuning"], false);
@@ -687,7 +737,7 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     p.scale = num(&c["uiScale"], 1.).clamp(0.75, 2.) as f32;
     p.menu_width = num(&c["menuWidth"], 294.).clamp(240., 440.) as f32;
     p.split = (num(&c["fftHeight"], 300.) / num(&c["windowSize"]["h"], 720.).max(1.))
-        .clamp(0.2, 0.8) as f32;
+        .clamp(0.1, 0.9) as f32;
     p.floor = num(&c["min"], -100.).clamp(-150., -20.) as f32;
     p.range = (num(&c["max"], 0.) as f32 - p.floor).clamp(20., 150.);
     let (plans, palettes) = assets::load();
@@ -817,6 +867,9 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
             v.muted = flag(&stream["muted"], false);
             v.bandwidth = num(&m["bandwidth"], mode.bandwidth() as f64)
                 .clamp(mode.min_bandwidth() as f64, 350000.) as u32;
+            v.fm_follow_bandwidth = true;
+            v.raw_rate_lock = true;
+            v.sync_raw_width();
             v.snap_hz = num(&m["snapInterval"], 0.).clamp(0., 1e6) as u32;
             let squelch = m["squelchMode"].as_str();
             if mode == Mode::NFM {
@@ -1315,4 +1368,35 @@ fn recorder_import_preserves_names_levels_mode_and_template() -> Result<()> {
     assert!((job.options.gain_db + 12.0412).abs() < 0.001);
     assert!(recorder_template(&json!({"nameTemplate":"../out"})).is_err());
     Ok(())
+}
+
+#[test]
+fn stale_and_ambiguous_devices_never_inherit_gain() {
+    use serde_json::json;
+    for dev in [
+        json!({"device":"removed","devices":{"A":{}}}),
+        json!({"devices":{"A":{},"B":{}}}),
+        json!({"devices":{"A":12}}),
+        json!({"device":false,"devices":{"A":{}}}),
+    ] {
+        assert!(
+            convert(
+                &json!({"source":"RTL-SDR"}),
+                &Value::Null,
+                &dev,
+                &Value::Null
+            )
+            .is_err()
+        );
+        for name in ["SoapySDR", "SDRplay", "Audio"] {
+            assert!(
+                import_source(&json!({"source":name}), &mut Settings::default(), |_| Ok(
+                    dev.clone()
+                ))
+                .is_err()
+            );
+        }
+    }
+    let dev = json!({"device":"B","devices":{"A":{"gain":33},"B":{"gain":10}}});
+    assert_eq!(selected_device(&dev).unwrap()["gain"], 10);
 }

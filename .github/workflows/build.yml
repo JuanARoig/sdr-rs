@@ -52,6 +52,9 @@ jobs:
       - run: rustup update stable --no-self-update
       - run: rustup default stable
       - run: cargo build --locked --release
+      - if: runner.os == 'Linux'
+        name: Build and smoke-test Debian package
+        run: bash tools/deb.sh
       - run: cargo test --locked --release
       - run: cargo test --locked --release -p rtlsdr-nusb-android --lib
       - if: matrix.os == 'ubuntu-latest'
@@ -67,6 +70,7 @@ jobs:
           path: |
             target/release/sdr-rs
             target/release/sdr-rs.exe
+            target/*.deb
             LICENSE
             README.md
   freebsd:

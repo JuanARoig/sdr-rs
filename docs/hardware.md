@@ -1,0 +1,49 @@
+# Receiver setup
+
+Choose the input under **Controls->Source**. Stop any other app using the receiver before pressing **Start**.
+
+| Receiver | Windows, macOS, Linux and FreeBSD | Android | iPadOS |
+| --- | --- | --- | --- |
+| RTL-SDR | Built in. Use WinUSB on Windows and grant USB access on Linux or FreeBSD. The optional native input uses librtlsdr. | Built in | [RTLBridge driver](../ipad/README.md) |
+| Airspy, Airspy HF+, HackRF, HydraSDR | libairspy, libairspyhf, libhackrf or libhydrasdr | [USB drivers in the APK](../android/README.md) | |
+| SoapySDR devices | Install SoapySDR 0.8 and the device module, then scan under SoapySDR. | | |
+| SDRplay | API 3.15 and its service, or the SDR++ source module. Select one RSPduo tuner at a time. | | |
+| Dragon Labs, Fobos, Perseus | libdlcr, libfobos or libperseus-sdr | | |
+| bladeRF, LimeSDR, USRP | libbladeRF, LimeSuite or UHD with matching firmware | | |
+| PlutoSDR | libiio for USB, or the IP input | IP | |
+| RFspace, Hermes Lite, Spectran HTTP | Enter the network address | Network | |
+| RFNM, Harogic HTRA, Aaronia RTSA | Vendor SDK and the [adapter](#adapters) | | |
+| SDDC | libsddc and the correct FX3 firmware | | |
+
+An empty cell means there is no direct input for that platform. Check whether the vendor supplies the library for your OS and processor. Put shared libraries in the system library directory or set `SDR_RS_LIB_DIR` to their absolute directory. The desktop program checks for a library when you select its driver.
+
+## Adapters
+
+Use a C++17 compiler and SDK that match the app architecture. Run the commands from the checkout. Replace the paths with your installed SDK headers and library.
+
+```sh
+python3 tools/adapters.py rfnm --include /path/to/include --link /path/to/librfnm.so
+python3 tools/adapters.py harogic --include /path/to/include --link /path/to/libhtra.so
+python3 tools/adapters.py rtsa --include /path/to/include --link /path/to/libAaroniaRTSAAPI.so
+python3 tools/adapters.py --firmware /path/to/sddc.img
+```
+
+Run `python3 tools/adapters.py` to list the installed adapters. The default folder is `~/.local/share/sdr-rs/adapters`. Set `SDR_RS_ADAPTER_DIR` to use another absolute directory. Use `--replace` to upgrade. SDDC loads firmware when you press Start. Confirm the board model before selecting an image. The `SDR_RS_SDDC_FIRMWARE` path takes precedence.
+
+For SDR++ modules see [Plugins](plugins.md). When importing a profile, select the original receiver in SDR++ first. If a saved identity is stale or ambiguous, the importer stops before applying another receiver's settings.
+
+## Controls
+
+Drag the divider below the frequency scale to resize the spectrum and waterfall. The lower pane shows channel markers while the pointer is over it. Use **Spectrum height** for a precise split on desktop and Android.
+
+On desktop and Android, select **FM deviation follows bandwidth** to use half the filter width. **Match 48 kHz audio rate** locks the RAW passband to the audio clock. Imported SDR++ radios use both settings. Use a full-band I/Q recording for the original sample rate.
+
+To change the primary TCP or UDP outputs during reception, edit the destination and press **Apply destinations**. Clear a destination to stop it. If a connection fails, the old outputs keep running.
+
+## Checks
+
+On macOS a Nooelec NESDR SMArt v5 received 99.9 FM over USB. Ten software restarts switched between 1.024 and 2.048 MS/s and automatic and manual gain. A second test used the SDR++ server at 2.4 MS/s. The Rust client decoded KISS99.9 with 8-bit, 16-bit and floating-point samples.
+
+For the previous mobile listening tests see [Pixel 6 Pro](../android/README.md#pixel-6-pro-with-android-16) and [M4 iPad Pro](../ipad/README.md#tests). The other receiver families still need physical tests.
+
+To repeat the RTL-SDR check with the first connected device, run `python3 tools/receiver_check.py /path/to/sdr-rs --station 99900000`. For software-only FM and recording tests, run `python3 tools/replay_check.py /path/to/sdr-rs --soak 300`. Neither command plays audio through the speakers.

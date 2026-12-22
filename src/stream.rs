@@ -561,3 +561,129 @@ fn custom_packet_limits_and_stream_states() -> Result<()> {
     assert!(tcp.statuses().is_empty());
     Ok(())
 }
+
+/// The four primary destinations are applied together at a sample block boundary.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Primary {
+    pub udp_audio: String,
+    pub udp_iq: String,
+    pub tcp_audio: Config,
+    pub tcp_iq: Config,
+    pub udp_packet: usize,
+    pub udp_audio_format: Sample,
+    pub udp_iq_format: Sample,
+    pub udp_mono: bool,
+    pub network_rate: u32,
+}
+impl Primary {
+    pub fn from_settings(s: &crate::engine::Settings) -> Self {
+        let x = &s.extra;
+        Self {
+            udp_audio: s.udp_audio.clone(),
+            udp_iq: s.udp_iq.clone(),
+            tcp_audio: s.tcp_audio.clone(),
+            tcp_iq: s.tcp_iq.clone(),
+            udp_packet: x.udp_packet,
+            udp_audio_format: x.udp_audio_format,
+            udp_iq_format: x.udp_iq_format,
+            udp_mono: x.udp_mono,
+            network_rate: x.network_rate,
+        }
+    }
+    pub fn save(&self, s: &mut crate::engine::Settings) {
+        let x = &mut s.extra;
+        s.udp_audio.clone_from(&self.udp_audio);
+        s.udp_iq.clone_from(&self.udp_iq);
+        s.tcp_audio.clone_from(&self.tcp_audio);
+        s.tcp_iq.clone_from(&self.tcp_iq);
+        x.udp_packet = self.udp_packet;
+        x.udp_audio_format = self.udp_audio_format;
+        x.udp_iq_format = self.udp_iq_format;
+        x.udp_mono = self.udp_mono;
+        x.network_rate = self.network_rate;
+    }
+    pub(crate) fn prepare(self, old: Option<&Self>) -> Result<Outputs> {
+        anyhow::ensure!(
+            (8..=65507).contains(&self.udp_packet),
+            "Invalid UDP packet size"
+        );
+        let rate = crate::dsp::AudioRate::new(self.network_rate)?;
+        let open = |new: &Config, prior: Option<&Config>| {
+            if prior.is_some_and(|c| c.address == new.address && c.connect == new.connect) {
+                Ok(None)
+            } else {
+                Sink::open(new)
+            }
+        };
+        Ok(Outputs {
+            audio: open(&self.tcp_audio, old.map(|o| &o.tcp_audio))?,
+            iq: open(&self.tcp_iq, old.map(|o| &o.tcp_iq))?,
+            udp_audio: crate::sink::UdpSink::open(&self.udp_audio)?,
+            udp_iq: crate::sink::UdpSink::open(&self.udp_iq)?,
+            rate,
+            cfg: self,
+        })
+    }
+}
+pub(crate) struct Outputs {
+    pub cfg: Primary,
+    pub audio: Option<Sink>,
+    pub iq: Option<Sink>,
+    pub udp_audio: Option<crate::sink::UdpSink>,
+    pub udp_iq: Option<crate::sink::UdpSink>,
+    pub rate: crate::dsp::AudioRate,
+}
+impl Outputs {
+    pub fn replace(&mut self, mut next: Self) {
+        for (old, new, cfg) in [
+            (&mut self.audio, &mut next.audio, &next.cfg.tcp_audio),
+            (&mut self.iq, &mut next.iq, &next.cfg.tcp_iq),
+        ] {
+            if new.is_none() && !cfg.address.is_empty() {
+                *new = old.take();
+                if let Some(s) = new {
+                    s.sample = cfg.sample;
+                    s.mono = cfg.mono;
+                }
+            }
+            if let Some(s) = old {
+                s.worker.take();
+            }
+        }
+        if self.cfg.network_rate == next.cfg.network_rate {
+            std::mem::swap(&mut self.rate, &mut next.rate);
+        }
+        *self = next;
+    }
+}
+
+#[test]
+fn primary_route_swap_keeps_old_listener_on_failure() -> Result<()> {
+    let mut config = Primary::from_settings(&crate::engine::Settings::default());
+    config.tcp_audio.address = "127.0.0.1:0".into();
+    let mut active = config.clone().prepare(None)?;
+    let port = active.audio.as_ref().unwrap().port.unwrap();
+    let busy = TcpListener::bind("127.0.0.1:0")?;
+    config.tcp_iq.address = busy.local_addr()?.to_string();
+    assert!(config.clone().prepare(Some(&active.cfg)).is_err());
+    let _client = TcpStream::connect(("127.0.0.1", port))?;
+    config.tcp_iq.address.clear();
+    config.tcp_audio.mono = true;
+    let rx = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    rx.set_read_timeout(Some(Duration::from_secs(2)))?;
+    config.udp_iq = rx.local_addr()?.to_string();
+    active.replace(config.clone().prepare(Some(&active.cfg))?);
+    assert_eq!(active.audio.as_ref().unwrap().port, Some(port));
+    assert!(active.audio.as_ref().unwrap().mono);
+    active
+        .udp_iq
+        .as_ref()
+        .unwrap()
+        .baseband(&[C::new(1., 0.)], Sample::I16, 1280)?;
+    let mut packet = [0; 8];
+    assert_eq!(rx.recv(&mut packet)?, 4);
+    config.tcp_audio.address.clear();
+    active.replace(config.prepare(Some(&active.cfg))?);
+    assert!(active.audio.is_none());
+    Ok(())
+}

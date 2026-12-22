@@ -183,12 +183,34 @@ fn compatible(version: f32) -> Result<()> {
     Ok(())
 }
 fn rsp_library() -> Result<Library> {
-    load(&[
+    let lib = load(&[
         "libsdrplay_api.so.3",
         "libsdrplay_api.so",
         "libsdrplay_api.dylib",
         "sdrplay_api.dll",
-    ])
+    ])?;
+    // Fail before opening the service or selecting hardware on a partial install.
+    for symbol in [
+        "ApiVersion",
+        "Open",
+        "Close",
+        "LockDeviceApi",
+        "UnlockDeviceApi",
+        "GetDevices",
+        "SelectDevice",
+        "ReleaseDevice",
+        "GetDeviceParams",
+        "Init",
+        "Uninit",
+        "Update",
+    ] {
+        let name = format!("sdrplay_api_{symbol}");
+        // SAFETY: presence check only. Calls use the typed prototypes below.
+        unsafe { lib.get::<*const c_void>(name.as_bytes()) }.with_context(|| {
+            format!("Missing {name}. Install SDRplay API 3.15 or select sdrplay-module")
+        })?;
+    }
+    Ok(lib)
 }
 fn serial(d: &Descriptor) -> Option<&str> {
     std::ffi::CStr::from_bytes_until_nul(&d.serial)

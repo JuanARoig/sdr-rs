@@ -15,6 +15,7 @@ import Radio.Ipad
 import Radio.Live
 import Radio.Mixer
 import Radio.Operation
+import Radio.Panels
 import Radio.Parity
 import Radio.Playback
 import Radio.Rds

@@ -231,6 +231,34 @@ fn rfnm_paths() -> Result<Vec<String>> {
 #[cfg(not(target_os = "android"))]
 fn desktop(name: &str) -> Result<Vec<String>> {
     match name {
+        "dlcr" => {
+            let lib = load(&["libdlcr.so", "libdlcr.dylib", "dlcr.dll"])?;
+            // libdlcr 0.3 dlcr_info_t holds a 16 byte serial plus NUL.
+            type Info = [u8; 17];
+            let mut list = std::ptr::null_mut();
+            // SAFETY: library allocates the list and retains ownership until free.
+            unsafe {
+                let free = api!(lib,"dlcr_free_device_list",(*mut Info)->());
+                let n = api!(lib,"dlcr_list_devices",(*mut *mut Info)->i32)(&mut list);
+                ensure!(
+                    n >= 0 && (n == 0 || !list.is_null()),
+                    "Dragon Labs discovery failed"
+                );
+                let rows = (0..n.min(1024))
+                    .map(|i| {
+                        Ok(
+                            std::ffi::CStr::from_bytes_until_nul(&*list.add(i as usize))?
+                                .to_str()?
+                                .to_owned(),
+                        )
+                    })
+                    .collect();
+                if !list.is_null() {
+                    free(list);
+                }
+                return rows;
+            }
+        }
         "rfnm" => return rfnm_paths(),
         "sdrplay" => return super::sdrplay::enumerate(),
         "perseus" => return perseus_list(),
@@ -357,6 +385,7 @@ impl Picker {
                         | "usrp"
                         | "bladerf"
                         | "limesdr"
+                        | "dlcr"
                         | "rfnm"
                         | "sdrplay"
                         | "plutosdr"

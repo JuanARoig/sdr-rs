@@ -39,7 +39,7 @@ Use the exported C symbols and types in the examples. Export both lifecycle func
 
 Processing and sink functions return zero on success. A nonzero result or invalid samples stop reception. Keep the same length and sample clock. Return promptly, release borrowed buffers on return and never unwind across the C boundary. A single plugin instance sees all channels. Keep separate filter history per VFO.
 
-A panel can have up to 64 controls. Use a UTF-8 label of up to 48 bytes, zero-padded if shorter. Supply finite minimum, maximum and initial values. Set `toggle` to 0 for a slider or 1 for a switch with limits 0 and 1. Sinks run before the matching processor in each instance. Source instances only provide input and controls.
+A panel can have up to 64 controls. Use a UTF-8 label of up to 48 bytes, zero-padded if shorter. Supply finite minimum, maximum and initial values. Use `toggle` 0 for a slider, 1 for a switch, 2 for an integer input, 3 for a decimal input or 4 for a button. Switches and buttons use limits 0 and 1. Buttons send 1 on each press. The integer limits must fit between -16777216 and 16777216. Hosts before v0.14.0 accept only 0 and 1. Sinks run before the matching processor in each instance. Source instances only provide input and controls.
 
 ## Messages and waterfall overlays
 
@@ -68,6 +68,14 @@ After delivery each plugin may supply up to 16 markers. Offset is relative to th
 To try the example, load the receiver as both source and sink. The sink displays the amplitude sent by the source.
 
 ## SDR++ C++ modules
+
+On macOS, install both adapters with the headers matching your SDR++ installation.
+
+```sh
+python3 tools/adapters.py bridge panel --sdrpp /path/to/SDRPlusPlus --include /path/to/volk/include --include /path/to/fftw/include
+```
+
+Restart sdr-rs after installation. Set `SDR_RS_PANEL_MODULE` to an empty string to keep the separate window. A portable runtime can go in `sdrpp-runtime` beside the sdr-rs executable. You can also set `SDR_RS_CPP_RUNTIME` to another directory.
 
 Under **Setup and plugins**, click **Find SDR++ modules** and then **Add SDR++ module**. Choose an installed module or enter its ID. From the command line use `--sdrpp-plugin meteor_demodulator=Meteor`. Use the module ID without the file extension and a unique instance name. Repeat for additional instances.
 

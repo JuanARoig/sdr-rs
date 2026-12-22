@@ -361,15 +361,16 @@ impl Radio {
         }
     }
     fn network_controls(&mut self, ui: &mut Ui) {
-        ui.add_enabled_ui(self.session.is_none(), |ui| {
-            let s = &mut self.prefs.settings;
+        let current = crate::stream::Primary::from_settings(&self.prefs.settings);
+        let mut draft = self.primary_draft.take().unwrap_or_else(|| current.clone());
+        ui.add_enabled_ui(!self.primary_pending && !self.stopping, |ui| {
+            let s = &mut draft;
             field(ui, "Audio destination · UDP", &mut s.udp_audio);
             field(ui, "I/Q destination · UDP", &mut s.udp_iq);
             use crate::stream::Sample;
-            let x = &mut s.extra;
             for (name, val) in [
-                ("UDP audio", &mut x.udp_audio_format),
-                ("UDP I/Q", &mut x.udp_iq_format),
+                ("UDP audio", &mut s.udp_audio_format),
+                ("UDP I/Q", &mut s.udp_iq_format),
             ] {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(name);
@@ -378,14 +379,14 @@ impl Radio {
                     }
                 });
             }
-            ui.checkbox(&mut x.udp_mono, "Mono UDP audio");
+            ui.checkbox(&mut s.udp_mono, "Mono UDP audio");
             ui.add(
-                DragValue::new(&mut x.udp_packet)
+                DragValue::new(&mut s.udp_packet)
                     .range(8..=65507)
                     .suffix(" bytes max per packet"),
             );
             ui.add(
-                DragValue::new(&mut x.network_rate)
+                DragValue::new(&mut s.network_rate)
                     .range(8000..=192000)
                     .suffix(" Hz network audio"),
             );
@@ -410,6 +411,33 @@ impl Radio {
                 });
             }
         });
+        if let Some(session) = &self.session {
+            if draft != current {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.primary_pending && !self.stopping,
+                            Button::new("Apply destinations"),
+                        )
+                        .clicked()
+                    {
+                        self.primary_pending = session
+                            .commands
+                            .send(Control::Primary(Box::new(draft.clone())))
+                            .is_ok();
+                    }
+                    if ui
+                        .add_enabled(!self.primary_pending, Button::new("Cancel"))
+                        .clicked()
+                    {
+                        draft = current;
+                    }
+                });
+            }
+            self.primary_draft = Some(draft);
+        } else {
+            draft.save(&mut self.prefs.settings);
+        }
         let live = self.session.is_some();
         ui.add_enabled_ui(
             !self.waiting_usb() && (!live || (self.samples > 0 && !self.stopping)),
@@ -718,7 +746,10 @@ impl Radio {
                             )
                         ))]
                         (Input::Rtl, "RTL-SDR · USB"),
-                        #[cfg(feature = "soapy")]
+                        #[cfg(any(
+                            feature = "soapy",
+                            not(any(target_os = "android", target_os = "ios"))
+                        ))]
                         (Input::Soapy, "SoapySDR"),
                         #[cfg(all(feature = "audio", not(target_os = "android")))]
                         (Input::Soundcard, "Soundcard · stereo I/Q"),
@@ -874,9 +905,12 @@ impl Radio {
                         hardware_controls(ui, src);
                     }
                 }
-                #[cfg(feature = "soapy")]
+                #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
                 Input::Soapy => self.soapy.show(ui, src),
-                #[cfg(not(feature = "soapy"))]
+                #[cfg(not(any(
+                    feature = "soapy",
+                    not(any(target_os = "android", target_os = "ios"))
+                )))]
                 Input::Soapy => field(ui, "Device arguments", &mut src.address),
                 Input::Soundcard => {
                     #[cfg(all(feature = "audio", not(target_os = "android")))]
@@ -1085,10 +1119,8 @@ impl Radio {
         {
             ui.separator();
             ui.strong("Remote source");
-            for (i, item) in menu.iter_mut().enumerate() {
-                if let Some(action) = ui.push_id(i, |ui| remote::control(ui, item)).inner {
-                    let _ = session.commands.send(Control::Action(action));
-                }
+            for action in remote::show(ui, menu) {
+                let _ = session.commands.send(Control::Action(action));
             }
             if self.preparing && ui.button("Begin streaming").clicked() {
                 let _ = session.commands.send(Control::Begin);
@@ -1250,13 +1282,25 @@ impl Radio {
                 v.offset = 0;
             }
         });
+        if matches!(v.mode, Mode::WFM | Mode::NFM) {
+            ui.checkbox(&mut v.fm_follow_bandwidth, "FM deviation follows bandwidth");
+        }
+        if v.mode == Mode::RAW {
+            ui.checkbox(&mut v.raw_rate_lock, "Match 48 kHz audio rate");
+            v.sync_raw_width();
+        }
         ui.horizontal(|ui| {
             ui.label("Bandwidth");
-            ui.add(
+            ui.add_enabled(
+                !(v.mode == Mode::RAW && v.raw_rate_lock),
                 DragValue::new(&mut v.bandwidth)
                     .speed(100)
                     .range(
-                        v.mode.min_bandwidth()..=if v.mode == Mode::WFM { 225000 } else { 46000 },
+                        v.mode.min_bandwidth()..=match v.mode {
+                            Mode::WFM => 225000,
+                            Mode::RAW => 48000,
+                            _ => 46000,
+                        },
                     )
                     .suffix(" Hz"),
             );
@@ -1916,7 +1960,7 @@ impl Radio {
         ui.add(Slider::new(&mut p.snr_response, 0.01..=1.).text("SNR response"));
         ui.checkbox(&mut p.waterfall, "Waterfall");
         if p.waterfall {
-            ui.add(Slider::new(&mut p.split, 0.2..=0.8).text("Split"));
+            ui.add(Slider::new(&mut p.split, 0.1..=0.9).text("Spectrum height"));
             ui.add(Slider::new(&mut p.waterfall_stride, 1..=10).text("Frames / row"));
         }
         ui.checkbox(&mut p.hold, "Peak hold");
@@ -2162,8 +2206,8 @@ impl Radio {
         }
         for (id, text) in &self.decoded {
             ui.label(text);
-            if let Some(tex) = self.preview.get(id) {
-                ui.add(egui::Image::new(tex).max_width(ui.available_width()));
+            if let Some(image) = self.preview.get_mut(id) {
+                ui.push_id(id, |ui| image.show(ui, *id));
             }
         }
     }
@@ -2213,7 +2257,7 @@ impl Radio {
                 ui.small("Mode I at 2.048 MS/s. Service labels and CRC-checked FIBs.");
             }
             Kind::Hrpt => {
-                ui.small("3 MS/s. NOAA AVHRR channel 1 preview and five-channel 10-bit words (big endian).");
+                ui.small("3 MS/s. NOAA AVHRR channels 1–5, RGB 221 preview and five-channel 10-bit words (big endian).");
             }
             Kind::KgStv => {
                 ui.small("1,200 Bd. KGSSTV header bytes.");
@@ -2282,7 +2326,22 @@ impl Radio {
                         let label = p.name().to_owned();
                         let prev = p.value;
                         ui.push_id(n, |ui| {
-                            if p.toggle == 1 {
+                            if p.toggle == 4 {
+                                p.value = if ui.button(label).clicked() { 1. } else { 0. };
+                            } else if matches!(p.toggle, 2 | 3) {
+                                let mut input = eframe::egui::DragValue::new(&mut p.value)
+                                    .range(p.min..=p.max)
+                                    .prefix(format!("{label} "));
+                                if p.toggle == 2 {
+                                    input = input.max_decimals(0);
+                                } else {
+                                    input = input.speed(0.01);
+                                }
+                                ui.add(input);
+                                if p.toggle == 2 {
+                                    p.value = p.value.round();
+                                }
+                            } else if p.toggle == 1 {
                                 let mut on = p.value != 0.;
                                 if ui.checkbox(&mut on, label).changed() {
                                     p.value = if on { 1. } else { 0. };
@@ -2291,11 +2350,14 @@ impl Radio {
                                 ui.add(Slider::new(&mut p.value, p.min..=p.max).text(label));
                             }
                         });
-                        if p.value != prev {
+                        if (p.toggle == 4 && p.value == 1.) || (p.toggle != 4 && p.value != prev) {
                             let _ =
                                 session
                                     .commands
                                     .send(Control::Parameter(panel.index, n, p.value));
+                            if p.toggle == 4 {
+                                p.value = 0.;
+                            }
                         }
                     }
                 });
@@ -2364,9 +2426,7 @@ impl Radio {
                     let mut x = crate::options::Options::default();
                     self.prefs.instances.apply(&mut x);
                     let mut view_port = None;
-                    if !x.sdrpp_plugins.is_empty()
-                        && std::env::var_os("SDR_RS_PANEL_MODULE").is_some()
-                    {
+                    if !x.sdrpp_plugins.is_empty() && crate::native::host::panel_path().is_some() {
                         match module_view::View::listen() {
                             Ok((view, port)) => {
                                 self.view = Some(view);
@@ -2650,9 +2710,27 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
         ui.add(DragValue::new(&mut src.device).prefix("Device "));
         if key == "sddc" {
             field(ui, "SDDC serial (optional)", &mut h.serial);
-            ui.small("Requires SDR_RS_SDDC_FIRMWARE. Select a rate of 4, 8, 16 or 32 MS/s.");
+            ui.small("Install firmware with tools/adapters.py or set SDR_RS_SDDC_FIRMWARE. Use 4, 8, 16 or 32 MS/s.");
         } else {
-            ui.add(
+            for (title, selection, options) in [
+                (
+                    "USB compression",
+                    &mut h.rtsa_compression,
+                    ["Auto", "Raw", "Compressed"],
+                ),
+                ("Gain control", &mut h.rtsa_agc, ["Manual", "Peak", "Power"]),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(title);
+                    for (i, text) in options.iter().enumerate() {
+                        ui.selectable_value(selection, i as u8, *text);
+                    }
+                });
+            }
+            ui.checkbox(&mut h.amp, "Amplifier");
+            ui.checkbox(&mut h.rtsa_preamp, "Preamp");
+            ui.add_enabled(
+                h.rtsa_agc == 0,
                 DragValue::new(src.gain.get_or_insert(-20.))
                     .range(-100.0..=20.)
                     .suffix(" dBm"),

@@ -284,6 +284,7 @@ fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool, index: usize
                     && (found.min_bandwidth()..=350000).contains(&bw)
                 {
                     t.vfos[index].bandwidth = bw;
+                    t.vfos[index].sync_raw_width();
                 }
                 if select_frequency(t, index, hz, rate, can_tune) {
                     return "RPRT 0\n".into();

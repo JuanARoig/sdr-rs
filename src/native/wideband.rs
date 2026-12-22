@@ -87,10 +87,10 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         let close = api!(lib,if sddc{"sddc_close"}else{"sdr_rtsa_close"},(Handle)->());
         if sddc {
             ddc = Some(tap(c.rate, c.center)?);
-            let firmware = PathBuf::from(
-                std::env::var_os("SDR_RS_SDDC_FIRMWARE")
-                    .context("Set SDR_RS_SDDC_FIRMWARE to a trusted FX3 firmware image")?,
-            );
+            let firmware = std::env::var_os("SDR_RS_SDDC_FIRMWARE")
+                .map(PathBuf::from)
+                .or_else(|| super::adapters().map(|p| p.join("sddc.img")))
+                .context("Set SDR_RS_SDDC_FIRMWARE to a trusted FX3 firmware image")?;
             ensure!(
                 firmware.is_absolute(),
                 "Select a local SDDC firmware file by absolute path"
@@ -107,12 +107,36 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
                 "SDDC open",
             )?;
         } else {
-            dev = api!(lib,"sdr_rtsa_open",(u32,u32,u64,f64)->Handle)(
-                c.device.try_into()?,
-                c.rate,
-                c.center,
-                f64::from(c.gain.unwrap_or(-20.)),
+            let h = &c.hardware;
+            let level = f64::from(c.gain.unwrap_or(-20.));
+            let amps = u32::from(h.amp) | (u32::from(h.rtsa_preamp) << 1);
+            ensure!(
+                h.rtsa_agc <= 2 && h.rtsa_compression <= 2 && (-100.0..=20.0).contains(&level),
+                "Invalid RTSA controls"
             );
+            type Open = unsafe extern "C" fn(u32, u32, u64, f64, u32, u32, u32) -> Handle;
+            dev = if let Ok(open) = lib.get::<Open>(b"sdr_rtsa_open_v2") {
+                open(
+                    c.device.try_into()?,
+                    c.rate,
+                    c.center,
+                    level,
+                    h.rtsa_compression.into(),
+                    h.rtsa_agc.into(),
+                    amps,
+                )
+            } else {
+                ensure!(
+                    amps == 0 && h.rtsa_agc == 0 && h.rtsa_compression == 0,
+                    "Rebuild the RTSA adapter for gain and compression controls"
+                );
+                api!(lib,"sdr_rtsa_open",(u32,u32,u64,f64)->Handle)(
+                    c.device.try_into()?,
+                    c.rate,
+                    c.center,
+                    level,
+                )
+            };
         }
         ensure!(
             !dev.is_null(),

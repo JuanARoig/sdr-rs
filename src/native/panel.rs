@@ -71,6 +71,20 @@ pub(crate) fn controls(c: &SourceConfig, rsp: Option<u8>) -> Vec<Knob> {
             if c.address == "hydrasdr" {
                 field!(antenna, "RF port", 0, 0, 2, 1);
             }
+            if c.address == "dlcr" {
+                use crate::source::ClockSource::{External, Onboard};
+                k.push(Knob {
+                    name: "External clock",
+                    value: i32::from(h.clock_source == Some(External)),
+                    min: 0,
+                    max: 1,
+                    step: 1,
+                    toggle: true,
+                    apply: |c, n| {
+                        c.hardware.clock_source = Some(if n == 1 { External } else { Onboard })
+                    },
+                });
+            }
             if c.address != "dlcr" {
                 use crate::source::{LINEAR, MANUAL, SENSITIVE};
                 k.push(Knob {

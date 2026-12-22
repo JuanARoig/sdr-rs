@@ -157,6 +157,15 @@ impl Source for Radio {
                     )?;
                 }
                 "dlcr" => {
+                    if let Some(clock) = h.clock_source {
+                        status(
+                            api!(l,"dlcr_set_clock_source",(Handle,i32)->i32)(
+                                d,
+                                i32::from(clock == crate::source::ClockSource::External),
+                            ),
+                            "Dragon Labs clock",
+                        )?;
+                    }
                     for (name, value) in [("lna", h.lna), ("mixer", h.mixer), ("vga", h.vga)] {
                         if let Some(v) = value {
                             status(

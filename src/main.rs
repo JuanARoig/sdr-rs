@@ -83,6 +83,12 @@ struct Args {
     offset: i32,
     #[arg(long)]
     bandwidth: Option<u32>,
+    /// Set FM deviation to half the selected bandwidth.
+    #[arg(long)]
+    fm_follow_bandwidth: bool,
+    /// Match RAW bandwidth to the 48 kHz I/Q monitor.
+    #[arg(long)]
+    raw_rate_lock: bool,
     #[arg(long,default_value_t=-120.,allow_negative_numbers=true)]
     squelch: f32,
     /// Impulse blanker threshold above mean power (0 disables).
@@ -260,11 +266,14 @@ fn main() -> Result<()> {
             #[cfg(not(feature = "audio"))]
             anyhow::bail!("Rebuild with --features audio");
         } else if a.source == Input::Soapy {
-            #[cfg(feature = "soapy")]
+            #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
             {
                 sdr_rs::source::soapy::discover()?
             }
-            #[cfg(not(feature = "soapy"))]
+            #[cfg(not(any(
+                feature = "soapy",
+                not(any(target_os = "android", target_os = "ios"))
+            )))]
             anyhow::bail!("Rebuild with --features soapy");
         } else {
             sdr_rs::source::devices()?
@@ -309,7 +318,15 @@ fn main() -> Result<()> {
         remote_format: a.remote_format,
         remote_setup: false,
     };
-    let bandwidth = a.bandwidth.unwrap_or_else(|| a.mode.bandwidth());
+    let bandwidth = if a.raw_rate_lock && a.mode == Mode::RAW {
+        ensure!(
+            a.bandwidth.is_none_or(|b| b == sdr_rs::dsp::AUDIO_RATE),
+            "Locked RAW bandwidth is 48000 Hz"
+        );
+        sdr_rs::dsp::AUDIO_RATE
+    } else {
+        a.bandwidth.unwrap_or_else(|| a.mode.bandwidth())
+    };
     ensure!(
         (a.mode.min_bandwidth()..=350000).contains(&bandwidth),
         "Bandwidth must be {} to 350000 Hz",
@@ -319,6 +336,8 @@ fn main() -> Result<()> {
         high_pass: a.high_pass,
         low_pass: a.low_pass,
         incremental_rds: !a.complete_rds,
+        fm_follow_bandwidth: a.fm_follow_bandwidth,
+        raw_rate_lock: a.raw_rate_lock,
         mode: a.mode,
         offset: a.offset,
         bandwidth,
@@ -480,7 +499,7 @@ fn main() -> Result<()> {
             Event::Rig(_, _) | Event::Recording(_) => {}
             Event::Panels(_) => {}
             Event::SpeakerRate(_, _) => {}
-            Event::Stream(_, _) => {}
+            Event::Primary(_) | Event::Stream(_, _) => {}
             Event::RspModel(_) => {}
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),
             Event::Warning(msg) => eprintln!("{msg}"),

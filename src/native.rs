@@ -11,12 +11,26 @@ use std::{
 };
 type Handle = *mut c_void;
 type Str = *const c_char;
+pub(crate) fn adapters() -> Option<PathBuf> {
+    let dir = std::env::var_os("SDR_RS_ADAPTER_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(|p| PathBuf::from(p).join(".local/share/sdr-rs/adapters"))
+        })?;
+    dir.is_absolute().then_some(dir)
+}
 fn load(names: &[&str]) -> Result<Library> {
     ensure!(!cfg!(target_os = "android"), "Desktop driver required");
     let mut dirs: Vec<PathBuf> = vec![];
     if let Some(path) = std::env::var_os("SDR_RS_LIB_DIR") {
         let dir = PathBuf::from(path);
         ensure!(dir.is_absolute(), "Use an absolute SDR_RS_LIB_DIR");
+        dirs.push(dir);
+    }
+    if names.iter().all(|n| n.contains("sdr_rs_"))
+        && let Some(dir) = adapters()
+    {
         dirs.push(dir);
     }
     if cfg!(target_os = "macos") {
@@ -75,6 +89,11 @@ macro_rules! api {
         *$lib.get::<unsafe extern "C" fn($($t),*)->$ret>(sym.as_bytes())?
     }};
 }
+#[cfg(all(
+    not(feature = "soapy"),
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub mod soapy;
 #[cfg(feature = "audio")]
 pub(crate) mod playback {
     use super::*;

@@ -4,7 +4,7 @@ use egui::{
     pos2, vec2,
 };
 
-// Keep raw FFT lines for zoom and pan. Limit history on memory-constrained devices.
+// Keep every frequency bin in the waterfall for zoom and pan. Limit history on memory-constrained devices.
 const W: usize = 4096;
 const H: usize = 768;
 const MOBILE_MIB: usize = 16;
@@ -15,15 +15,23 @@ const HISTORY_BYTES: usize = if cfg!(target_os = "android") {
     DESKTOP_MIB << 20
 };
 fn history_height(bins: usize) -> usize {
-    (HISTORY_BYTES / (4 * bins)).clamp(1, H)
+    (HISTORY_BYTES / bins).clamp(1, H)
 }
+// Zero is reserved for an unwritten row. Quantize only the saved pixels.
+fn pack_db(db: f32) -> u8 {
+    ((db + 160.) * (4. / 3.)).round().clamp(0., 254.) as u8 + 1
+}
+fn unpack_db(b: u8) -> f32 {
+    f32::from(b.saturating_sub(1)) * 0.75 - 160.
+}
+
 #[derive(Default)]
 pub struct Scope {
     bins: Vec<f32>,
     peak: Vec<f32>,
     view: Option<(usize, f32, f32)>,
     dirty: usize,
-    history: Vec<f32>,
+    history: Vec<u8>,
     pub(super) scale: Option<(usize, f32, f32)>,
     wheel: f32,
     edge: bool,
@@ -56,7 +64,7 @@ impl Scope {
         if self.bins.len() != bins.len() {
             self.bins = bins.to_vec();
             self.peak = bins.to_vec();
-            self.history = vec![f32::NAN; history_height(bins.len()) * bins.len()];
+            self.history = vec![0; history_height(bins.len()) * bins.len()];
             self.row = 0;
             self.skip = 0;
             self.view = None;
@@ -100,7 +108,9 @@ impl Scope {
         let height = history_height(bins.len());
         self.row = (self.row + height - 1) % height;
         let start = self.row * bins.len();
-        self.history[start..start + bins.len()].copy_from_slice(bins);
+        for (dst, &v) in self.history[start..start + bins.len()].iter_mut().zip(bins) {
+            *dst = pack_db(v);
+        }
         self.dirty = (self.dirty + 1).min(height);
     }
     fn render(
@@ -125,13 +135,15 @@ impl Scope {
         let step = (right - left) / w as f32;
         let render_line = |i: usize, out: &mut Vec<Color32>| {
             let line = &self.history[i * n..(i + 1) * n];
-            if line[0].is_nan() {
+            if line[0] == 0 {
                 out.resize(out.len() + w, BG);
                 return;
             }
             out.extend((0..w).map(|px| {
                 let a = left + step * px as f32;
-                let db = peak(line, a, a + step);
+                let lo = ((a * n as f32) as usize).min(n);
+                let hi = (((a + step) * n as f32).ceil() as usize).min(n);
+                let db = unpack_db(line[lo..hi].iter().copied().max().unwrap_or(0));
                 palette.colors[((db - floor) * 255. / range).clamp(0., 255.) as usize]
             }));
         };
@@ -205,6 +217,20 @@ fn wheel_tuning() {
     assert_eq!(step_frequency(0, 1, -1, false, true), 0);
     assert_eq!(step_frequency(u64::MAX, 1, 1, false, false), u64::MAX);
 }
+const SPLIT_MIN_PERCENT: u32 = 10;
+const SPLIT_MAX_PERCENT: u32 = 90;
+fn move_split(current: f32, dy: f32, available: f32) -> f32 {
+    (current + dy / available.max(1.)).clamp(
+        SPLIT_MIN_PERCENT as f32 / 100.,
+        SPLIT_MAX_PERCENT as f32 / 100.,
+    )
+}
+#[test]
+fn divider_respects_both_panes() {
+    assert_eq!(move_split(0.5, 100., 400.), 0.75);
+    assert_eq!(move_split(0.5, 2000., 400.), 0.9);
+    assert_eq!(move_split(0.5, -100., 0.), 0.1);
+}
 impl Radio {
     pub fn scope(&mut self, ui: &mut egui::Ui) {
         let s = ui.available_size().max(vec2(100., 120.));
@@ -254,6 +280,26 @@ impl Radio {
             + (rect.height() - below - above) * if p.waterfall { p.split } else { 1. };
         let chart = Rect::from_min_max(rect.min + vec2(0., above), pos2(rect.right(), axis));
         let wf = Rect::from_min_max(pos2(rect.left(), axis + below), rect.max);
+        let divider = if p.waterfall {
+            let grip = Rect::from_center_size(
+                pos2(rect.center().x, wf.top()),
+                vec2(
+                    rect.width(),
+                    if cfg!(target_os = "android") {
+                        24.
+                    } else {
+                        10.
+                    },
+                ),
+            );
+            Some(
+                ui.interact(grip, response.id.with("divider"), Sense::click_and_drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeVertical),
+            )
+        } else {
+            None
+        };
+        let over_waterfall = p.waterfall && response.hover_pos().is_some_and(|pt| wf.contains(pt));
         let y = |db: f32| axis - chart.height() * ((db - p.floor) / p.range).clamp(0., 1.);
         paint.rect_filled(rect, 0, BG);
         if p.waterfall {
@@ -384,6 +430,9 @@ impl Radio {
             let [r0, g0, b0] = p.colors[i];
             let c = Color32::from_rgb(r0, g0, b0);
             for area in [chart, wf] {
+                if area == wf && !over_waterfall {
+                    continue;
+                }
                 let region = Rect::from_min_max(pos2(x(l), area.top()), pos2(x(r), area.bottom()));
                 if response.hover_pos().is_some_and(|p| region.contains(p))
                     && (tip.is_none() || i == self.active)
@@ -482,6 +531,36 @@ impl Radio {
                     ));
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if response.clicked() {
+                        if let Some(handle) = divider {
+                            let active = handle.hovered()
+                                || handle.is_pointer_button_down_on()
+                                || handle.dragged();
+                            let color = if active {
+                                ui.visuals().selection.stroke.color
+                            } else {
+                                Color32::from_gray(150)
+                            };
+                            let center = pos2(rect.center().x, wf.top());
+                            paint.rect_filled(
+                                Rect::from_center_size(center, vec2(52., 4.)),
+                                2,
+                                color,
+                            );
+                            if handle.double_clicked() {
+                                p.split = 0.45;
+                            } else if handle.dragged() {
+                                p.split = move_split(
+                                    p.split,
+                                    handle.drag_delta().y,
+                                    rect.height() - above - below,
+                                );
+                                ui.ctx().request_repaint();
+                            }
+                            if active || handle.drag_stopped() || handle.clicked() {
+                                self.scope.pan_drag = false;
+                                return;
+                            }
+                        }
                         let can = tunable(p.settings.source.kind)
                             || p.settings.extra.rig_if != 0
                             || self.session.is_none();
@@ -694,8 +773,13 @@ impl Radio {
                 };
                 v.bandwidth = (bw.round() as u32).clamp(
                     v.mode.min_bandwidth(),
-                    if v.mode == Mode::WFM { 225000 } else { 46000 },
+                    match v.mode {
+                        Mode::WFM => 225000,
+                        Mode::RAW => 48000,
+                        _ => 46000,
+                    },
                 );
+                v.sync_raw_width();
             } else if response.clicked() || response.dragged() {
                 if center {
                     tuning.center = self
@@ -732,11 +816,23 @@ fn preserves_narrow_peak_on_zoom() {
     s.push(&bins, &Preferences::default());
     assert_eq!(
         &s.history[s.row * 65536..(s.row + 1) * 65536],
-        bins.as_slice()
+        bins.iter()
+            .copied()
+            .map(pack_db)
+            .collect::<Vec<_>>()
+            .as_slice()
     );
+    assert_eq!(
+        history_height(524288),
+        if cfg!(target_os = "android") { 32 } else { 128 }
+    );
+    for i in -1600..=300 {
+        let db = i as f32 / 10.;
+        assert!((unpack_db(pack_db(db)) - db).abs() <= 0.376);
+    }
     for bits in 8..=19 {
         let n = 1 << bits;
-        assert!(history_height(n) * 4 * n <= HISTORY_BYTES);
+        assert!(history_height(n) * n <= HISTORY_BYTES);
     }
 }
 

@@ -2,7 +2,7 @@ use crate::{
     dsp::{AUDIO_RATE, Channel, Frame, Spectrum, Vfo},
     rig::Rig,
     scan::{ScanRange, Scanner},
-    sink::{Paths, RecordOptions, Recorders, UdpSink},
+    sink::{Paths, RecordOptions, Recorders},
     source::{Input, Source, SourceConfig},
 };
 use anyhow::{Context, Result, ensure};
@@ -233,6 +233,7 @@ pub enum Control {
     #[cfg(feature = "audio")]
     SpeakerRate(String, Option<u32>),
 
+    Primary(Box<crate::stream::Primary>),
     Stream(usize, Option<crate::stream::Route>),
     Stop,
     Action(crate::remote::Action),
@@ -252,6 +253,7 @@ pub enum Event {
     Spy(crate::spyserver::Capabilities),
     Panels(Vec<crate::plugins::PanelInfo>),
     SpeakerRate(String, Option<u32>),
+    Primary(Box<crate::stream::Primary>),
     Stream(usize, Option<crate::stream::Route>),
     Decoded(crate::decoder::Update),
     RspModel(u8),
@@ -340,6 +342,7 @@ fn run(
     display: SyncSender<Display>,
 ) -> Result<Report> {
     settings.validate()?;
+    let initial_outputs = crate::stream::Primary::from_settings(&settings);
     let mut tuning = settings.tuning;
     let x = &settings.extra;
     let physical = |hz| {
@@ -510,11 +513,8 @@ fn run(
         .map(|secs| (secs * rate as f64).round() as u64)
         .unwrap_or(u64::MAX);
     let mut recorder = Recorders::default();
-    let udp_audio = UdpSink::open(&settings.udp_audio)?;
-    let udp_iq = UdpSink::open(&settings.udp_iq)?;
-    let mut tcp_audio = crate::stream::Sink::open(&settings.tcp_audio)?;
-    let mut tcp_iq = crate::stream::Sink::open(&settings.tcp_iq)?;
-    let mut net_rate = crate::dsp::AudioRate::new(x.network_rate)?;
+    let mut primary = initial_outputs.prepare(None)?;
+    let mut switching: Option<thread::JoinHandle<Result<crate::stream::Outputs>>> = None;
     let mut streams = crate::stream::Streams::start(&x.streams, rate, &tuning.vfos)?;
     let notify_stream = |id: usize,
                          active: Option<crate::stream::Route>,
@@ -595,6 +595,20 @@ fn run(
                 Err(_) => events.send(Event::Warning("Rig client failed".into()))?,
             }
             events.send(Event::Rig(rig.is_some(), client.is_some()))?;
+        }
+        if switching.as_ref().is_some_and(|t| t.is_finished()) {
+            match switching
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Output worker stopped")))
+            {
+                Ok(next) => primary.replace(next),
+                Err(e) => {
+                    events.send(Event::Warning(format!("Network outputs unchanged ({e})")))?
+                }
+            }
+            events.send(Event::Primary(Box::new(primary.cfg.clone())))?;
         }
         let mut rtl = None;
         while let Some((id, result)) = streams.poll(rate, &tuning.vfos) {
@@ -833,6 +847,15 @@ fn run(
                         speaker_rates.insert(name, rate);
                     } else {
                         speaker_rates.remove(&name);
+                    }
+                }
+                Control::Primary(cfg) => {
+                    if switching.is_none() {
+                        let old = primary.cfg.clone();
+                        switching = Some(thread::spawn(move || cfg.prepare(Some(&old))));
+                    } else {
+                        events
+                            .send(Event::Warning("An output change is already pending".into()))?;
                     }
                 }
                 Control::Stream(id, None) => {
@@ -1305,6 +1328,14 @@ fn run(
                 events.send(Event::Warning(format!("{e:#}")))?;
             }
         }
+        let crate::stream::Outputs {
+            audio: tcp_audio,
+            iq: tcp_iq,
+            udp_audio,
+            udp_iq,
+            rate: net_rate,
+            cfg: network_cfg,
+        } = &mut primary;
         let network_audio = if tcp_audio.is_some() || udp_audio.is_some() {
             net_rate.convert(&mix)
         } else {
@@ -1324,20 +1355,20 @@ fn run(
         if tcp_iq.as_mut().is_some_and(|s| s.iq(wire_iq)) {
             events.send(Event::Warning("TCP I/Q queue full, dropping blocks".into()))?;
         }
-        if let Some(sink) = &udp_audio {
+        if let Some(sink) = udp_audio {
             sink.send(
                 network_audio.iter().copied(),
-                x.udp_audio_format,
-                x.udp_mono,
-                x.udp_packet,
+                network_cfg.udp_audio_format,
+                network_cfg.udp_mono,
+                network_cfg.udp_packet,
             )?;
         }
-        if let Some(sink) = &udp_iq {
+        if let Some(sink) = udp_iq {
             sink.send(
                 wire_iq.iter().map(|z| [z.re, z.im]),
-                x.udp_iq_format,
+                network_cfg.udp_iq_format,
                 false,
-                x.udp_packet,
+                network_cfg.udp_packet,
             )?;
         }
         #[cfg(feature = "audio")]

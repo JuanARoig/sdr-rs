@@ -62,7 +62,13 @@ struct Rtsa {
         return false;
     }
 };
-EXPORT_API Rtsa* sdr_rtsa_open(uint32_t index, uint32_t rate, uint64_t hz, double level) noexcept {
+EXPORT_API Rtsa* sdr_rtsa_open_v2(uint32_t index, uint32_t rate, uint64_t hz, double level,
+                                    uint32_t compression, uint32_t agc, uint32_t amps) noexcept {
+    if (compression > 2 || agc > 2 || amps > 3)
+        return nullptr;
+    const wchar_t* compressionModes[] = {L"auto", L"raw", L"compressed"};
+    const wchar_t* gainModes[] = {L"manual", L"peak", L"power"};
+    const wchar_t* stages[] = {L"None", L"Amp", L"Preamp", L"Both"};
     try {
         auto r = std::make_unique<Rtsa>();
         if (AARTSAAPI_Init(AARTSAAPI_MEMORY_MEDIUM) != AARTSAAPI_OK)
@@ -84,8 +90,10 @@ EXPORT_API Rtsa* sdr_rtsa_open(uint32_t index, uint32_t rate, uint64_t hz, doubl
         AARTSAAPI_ConfigRoot(&r->dev, &r->root);
         if (!r->text(L"device/outputformat", L"iq") ||
             !r->text(L"device/receiverchannel", L"Rx1") || !r->rate(rate) ||
-            !r->number(L"main/centerfreq", hz) || !r->text(L"device/gaincontrol", L"manual") ||
-            !r->number(L"main/reflevel", level))
+            !r->number(L"main/centerfreq", hz) || !r->text(L"device/gaincontrol", gainModes[agc]) ||
+            !r->text(L"device/usbcompression", compressionModes[compression]) ||
+            !r->text(L"calibration/preamp", stages[amps]) ||
+            (!agc && !r->number(L"main/reflevel", level)))
             return nullptr;
         if (AARTSAAPI_ConnectDevice(&r->dev) != AARTSAAPI_OK)
             return nullptr;
@@ -98,6 +106,10 @@ EXPORT_API Rtsa* sdr_rtsa_open(uint32_t index, uint32_t rate, uint64_t hz, doubl
         return nullptr;
     }
 }
+EXPORT_API Rtsa* sdr_rtsa_open(uint32_t index, uint32_t rate, uint64_t hz, double level) noexcept {
+    return sdr_rtsa_open_v2(index, rate, hz, level, 0, 0, 0);
+}
+
 EXPORT_API int sdr_rtsa_tune(Rtsa* r, uint64_t hz) noexcept {
     if (r->remaining) {
         AARTSAAPI_ConsumePackets(&r->dev, 0, 1);

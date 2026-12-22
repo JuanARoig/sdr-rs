@@ -32,13 +32,18 @@ impl Parameter {
     }
     fn valid(&self) -> bool {
         !self.name().is_empty()
-            && self.toggle <= 1
             && self.min.is_finite()
             && self.max.is_finite()
             && self.min < self.max
             && (self.min..=self.max).contains(&self.value)
-            && (self.toggle == 0
-                || (self.min == 0. && self.max == 1. && (self.value == 0. || self.value == 1.)))
+            && match self.toggle {
+                0 | 3 => true,
+                1 | 4 => self.min == 0. && self.max == 1. && matches!(self.value, 0. | 1.),
+                2 => [self.min, self.max, self.value]
+                    .iter()
+                    .all(|x| x.fract() == 0. && x.abs() <= 16_777_216.),
+                _ => false,
+            }
     }
 }
 #[derive(Clone)]
@@ -291,7 +296,7 @@ impl Chain {
             .context("Unknown plugin")?;
         let p = i.panel.params.get_mut(param).context("Unknown parameter")?;
         ensure!(
-            (p.min..=p.max).contains(&value) && (p.toggle == 0 || value == 0. || value == 1.),
+            Parameter { value, ..*p }.valid() && (p.toggle != 4 || value == 1.),
             "Invalid parameter"
         );
         let set = i.set.context("Missing setter")?;
@@ -300,7 +305,7 @@ impl Chain {
             unsafe { set(i.state.as_ptr(), param as u32, value) } == 0,
             "Plugin rejected parameter"
         );
-        p.value = value;
+        p.value = if p.toggle == 4 { 0. } else { value };
         Ok(())
     }
     pub(crate) fn audio(
@@ -454,6 +459,16 @@ fn plugin_controls_validate_and_dispatch() {
     p.label[0] = b'A';
     assert!(!p.valid());
     p.value = 1.;
+    assert!(p.valid());
+    p.toggle = 2;
+    assert!(p.valid());
+    p.value = 0.25;
+    assert!(!p.valid());
+    p.toggle = 3;
+    assert!(p.valid());
+    p.toggle = 4;
+    assert!(!p.valid());
+    p.value = 0.;
     assert!(p.valid());
     p.max = f32::NAN;
     assert!(!p.valid());

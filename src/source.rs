@@ -201,6 +201,14 @@ pub struct Hardware {
     pub uhd_clock: String,
     #[arg(long)]
     pub clock_source: Option<ClockSource>,
+    /// RTSA USB compression (0 auto, 1 raw, 2 compressed).
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=2))]
+    pub rtsa_compression: u8,
+    /// RTSA gain control (0 manual, 1 peak, 2 power).
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=2))]
+    pub rtsa_agc: u8,
+    #[arg(long)]
+    pub rtsa_preamp: bool,
     /// USRP or SoapySDR receive antenna name.
     #[arg(long, default_value = "")]
     pub rx_antenna: String,
@@ -413,7 +421,7 @@ impl SourceConfig {
             Input::Rtl => rtl::open(self),
             #[cfg(target_os = "ios")]
             Input::Rtl => crate::ipad::usb::open(self),
-            #[cfg(feature = "soapy")]
+            #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
             Input::Soapy => soapy::open(self),
             #[cfg(feature = "audio")]
             Input::Soundcard => crate::audio::input_named(addr, rate),
@@ -825,6 +833,11 @@ pub(crate) mod rtl {
         }
     }
 }
+#[cfg(all(
+    not(feature = "soapy"),
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub use crate::native::soapy;
 #[cfg(feature = "soapy")]
 pub mod soapy {
     use super::*;

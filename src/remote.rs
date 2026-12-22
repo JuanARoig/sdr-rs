@@ -1,5 +1,4 @@
-//! SDR++ SmGui wire elements. Layout hints are consumed but the host chooses
-//! the layout, including a single column on phones.
+//! SDR++ SmGui wire elements. Bound layout complexity before rendering.
 use crate::source::{Direct, GAIN_STEPS, Input, SourceConfig, gain_index};
 use anyhow::{Context, Result, bail, ensure};
 
@@ -78,11 +77,13 @@ pub struct Widget {
     pub args: Vec<Value>,
 }
 const MAX_ACTION: usize = 65524;
+const LAYOUT_DEPTH: usize = 12;
 pub const MAX_CONTROLS: usize = 1024;
 pub fn parse(mut data: &[u8]) -> Result<Vec<Widget>> {
     ensure!(data.len() <= 1024 * 1024, "Oversize remote menu");
     let mut widgets = vec![];
     let mut depth = 0usize;
+    let mut blocks = Vec::new();
     while !data.is_empty() {
         let header = take(&mut data, 3)?;
         ensure!(header[0] == 0, "Expected draw step");
@@ -96,7 +97,7 @@ pub fn parse(mut data: &[u8]) -> Result<Vec<Widget>> {
                 depth = depth.checked_sub(1).context("Invalid disabled block")?;
                 continue;
             }
-            0 | 1 | 0x83 | 0x85 | 0x86 | 0x92 | 0x94 => continue,
+            0 | 1 | 0x83 | 0x85 | 0x86 | 0x92 | 0x94 => 0,
             0x87 | 0x8e | 0x96 | 0x97 => 1,
             0x84 | 0x8b | 0x90 | 0x91 | 0x95 => 2,
             0x81 | 0x82 => 3,
@@ -108,8 +109,23 @@ pub fn parse(mut data: &[u8]) -> Result<Vec<Widget>> {
         let args = (0..count)
             .map(|_| Value::read(&mut data))
             .collect::<Result<Vec<_>>>()?;
-        if code == 0x82 || code >= 0x90 {
-            continue;
+        match (code, args.as_slice()) {
+            (0x82, [Int(1..=32), Text(_), Bool(_)])
+            | (0x93, [Text(_), Int(1..=32), Int(_), Float(_), Float(_), Float(_)])
+            | (0x90 | 0x91, [Text(_), Int(_)])
+            | (0x96, [Int(0..=31)])
+            | (0x95, [Int(_), Float(_)])
+            | (0x97, [Float(_)]) => (),
+            (0x82 | 0x90 | 0x91 | 0x93 | 0x95..=0x97, _) => bail!("Invalid remote layout"),
+            _ => (),
+        }
+        match code {
+            0x85 | 0x91 | 0x93 => {
+                ensure!(blocks.len() < LAYOUT_DEPTH, "Remote layout too deep");
+                blocks.push(code + 1);
+            }
+            0x86 | 0x92 | 0x94 => ensure!(blocks.pop() == Some(code), "Unbalanced remote layout"),
+            _ => (),
         }
         ensure!(widgets.len() < MAX_CONTROLS, "Too many remote controls");
         let bias =
@@ -120,6 +136,7 @@ pub fn parse(mut data: &[u8]) -> Result<Vec<Widget>> {
             args,
         });
     }
+    ensure!(blocks.is_empty(), "Unclosed remote layout");
     ensure!(depth == 0, "Unclosed disabled block");
     Ok(widgets)
 }
@@ -403,4 +420,44 @@ fn native_controls_validate_wire_values_while_running() -> Result<()> {
     assert!(s.apply(&mut c, Action("Amplifier".into(), Bool(true)))?);
     assert!(c.hardware.amp);
     Ok(())
+}
+
+#[test]
+fn smgui_preserves_nested_controls_and_rejects_bad_layouts() {
+    fn step(c: u8, a: &[Value]) -> Vec<u8> {
+        let mut b = vec![0, c, 0];
+        for x in a {
+            x.write(&mut b).unwrap();
+        }
+        b
+    }
+    let popup = step(0x91, &[Text("AGC".into()), Int(0)]);
+    let menu = [
+        step(0x90, &[Text("AGC".into()), Int(0)]),
+        popup.clone(),
+        step(
+            0x93,
+            &[
+                Text("Settings".into()),
+                Int(2),
+                Int(0),
+                Float(0.),
+                Float(0.),
+                Float(0.),
+            ],
+        ),
+        step(0x95, &[Int(0), Float(0.)]),
+        step(0x96, &[Int(1)]),
+        step(0x8b, &[Text("Bias".into()), Bool(true)]),
+        step(0x94, &[]),
+        step(0x92, &[]),
+    ]
+    .concat();
+    let w = parse(&menu).unwrap();
+    assert_eq!(w.len(), 8);
+    assert!(w[5].disabled);
+    assert!(parse(&menu[..menu.len() - 3]).is_err());
+    assert!(parse(&step(0x82, &[Int(i32::MAX), Text("".into()), Bool(false)])).is_err());
+    assert!(parse(&popup.repeat(13)).is_err());
+    assert!(parse(&step(0x94, &[])).is_err());
 }

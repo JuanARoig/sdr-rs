@@ -1,7 +1,7 @@
 //! Persist the user's instance list, but require a local trust decision each launch.
 use super::*;
 use crate::options::Options;
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Instance {
     module: String,
     name: String,
@@ -57,8 +57,11 @@ impl Manager {
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, note: &mut String) {
-        if std::env::var_os("SDR_RS_PANEL_MODULE").is_none() {
+        if crate::native::host::panel_path().is_none() {
             ui.small("SDR++ modules run together in a separate window.");
+        }
+        if crate::native::host::bridge_path().is_none() {
+            ui.small("Install the SDR++ bridge for live tuning and sample return.");
         }
         if ui.button("Find SDR++ modules").clicked() {
             match crate::native::host::installed() {
@@ -92,6 +95,7 @@ impl Manager {
         }
         let mut remove = None;
         let mut up = None;
+        let mut duplicate = None;
         for (index, i) in self.items.iter_mut().enumerate() {
             ui.push_id(("plugin", index), |ui| {
                 ui.horizontal(|ui| {
@@ -104,6 +108,9 @@ impl Manager {
                     }
                     if index > 0 && ui.small_button("Move up").clicked() {
                         up = Some(index);
+                    }
+                    if !i.source && ui.small_button("Duplicate").clicked() {
+                        duplicate = Some(index);
                     }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(index);
@@ -128,7 +135,26 @@ impl Manager {
                 ui.add(egui::TextEdit::singleline(&mut i.name).hint_text("Instance name"));
             });
         }
-        if let Some(n) = remove {
+        if let Some(n) = duplicate
+            && self
+                .items
+                .iter()
+                .filter(|i| i.companion == self.items[n].companion)
+                .count()
+                < 16
+        {
+            let mut item = self.items[n].clone();
+            item.enabled = false;
+            let base = item.name.clone();
+            for index in 2..=self.items.len() + 2 {
+                item.name = format!("{base} {index}");
+                if self.items.iter().all(|i| i.name != item.name) {
+                    break;
+                }
+            }
+            self.items.insert(n + 1, item);
+            self.approved = false;
+        } else if let Some(n) = remove {
             self.items.remove(n);
         } else if let Some(n) = up {
             self.items.swap(n - 1, n);

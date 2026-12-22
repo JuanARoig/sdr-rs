@@ -8,9 +8,10 @@ mod devices;
 mod instances;
 mod module_view;
 mod picker;
+mod preview;
 mod remote;
 mod scope;
-#[cfg(feature = "soapy")]
+#[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
 mod soapy;
 use crate::{
     dsp::{Mode, Vfo},
@@ -193,8 +194,10 @@ struct Radio {
     )>,
     view: Option<module_view::View>,
     live_streams: std::collections::BTreeSet<usize>,
+    primary_draft: Option<crate::stream::Primary>,
+    primary_pending: bool,
     stream_drafts: Vec<crate::stream::Route>,
-    #[cfg(feature = "soapy")]
+    #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
     soapy: soapy::Picker,
     #[cfg(feature = "audio")]
     pa_devices: Vec<(i32, String)>,
@@ -202,7 +205,7 @@ struct Radio {
     usb: crate::android_usb::Access,
     layout_epoch: u64,
     decoded: std::collections::BTreeMap<usize, String>,
-    preview: std::collections::BTreeMap<usize, egui::TextureHandle>,
+    preview: std::collections::BTreeMap<usize, preview::Preview>,
     profile_path: String,
     panels: Vec<crate::plugins::PanelInfo>,
     plugin_path: String,
@@ -298,6 +301,7 @@ fn tune_bookmark(
     let old_center = t.center;
     t.vfos[index].set_mode(b.mode);
     t.vfos[index].bandwidth = b.bw;
+    t.vfos[index].sync_raw_width();
     if center && can {
         t.center = b.hz;
     }
@@ -383,8 +387,10 @@ impl Radio {
             stream_status: Default::default(),
             overlays: vec![],
             live_streams: Default::default(),
+            primary_draft: None,
+            primary_pending: false,
             stream_drafts: Vec::new(),
-            #[cfg(feature = "soapy")]
+            #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
             soapy: Default::default(),
             device_refresh: None,
             discover: Default::default(),
@@ -460,7 +466,7 @@ impl Radio {
     }
     fn start(&mut self) {
         let config = &self.prefs.settings.source;
-        #[cfg(feature = "soapy")]
+        #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
         if config.kind == Input::Soapy && self.soapy.busy() {
             self.note = "Wait for SoapySDR discovery".into();
             return;
@@ -516,9 +522,7 @@ impl Radio {
             && self.prefs.settings.source.remote_setup;
         let mut settings = self.prefs.settings.clone();
         self.prefs.instances.apply(&mut settings.extra);
-        if !settings.extra.sdrpp_plugins.is_empty()
-            && std::env::var_os("SDR_RS_PANEL_MODULE").is_some()
-        {
+        if !settings.extra.sdrpp_plugins.is_empty() && crate::native::host::panel_path().is_some() {
             match module_view::View::listen() {
                 Ok((view, port)) => {
                     self.view = Some(view);
@@ -573,14 +577,10 @@ impl Radio {
                     let id = u.instance;
                     self.decoded.insert(id, u.message);
                     if let Some((size, data)) = u.image {
-                        self.preview.insert(
-                            id,
-                            ctx.load_texture(
-                                format!("decoder {id}"),
-                                egui::ColorImage::from_gray(size, &data),
-                                egui::TextureOptions::LINEAR,
-                            ),
-                        );
+                        self.preview
+                            .entry(id)
+                            .or_default()
+                            .update(ctx, id, size, data);
                     }
                 }
                 Event::Menu(menu) => {
@@ -599,6 +599,11 @@ impl Radio {
                     } else {
                         map.remove(&name);
                     }
+                }
+                Event::Primary(applied) => {
+                    applied.save(&mut self.prefs.settings);
+                    self.primary_pending = false;
+                    self.primary_draft = None;
                 }
                 Event::Stream(id, applied) => {
                     // A rejected change reports the still-active configuration.
@@ -642,6 +647,8 @@ impl Radio {
                     self.prefs.settings.tuning = t;
                 }
                 Event::Ended(res) => {
+                    self.primary_pending = false;
+                    self.primary_draft = None;
                     self.live_streams.clear();
                     self.stream_status.clear();
                     self.overlays.clear();

@@ -324,30 +324,27 @@ impl Symbols {
             match self.kind {
                 Kind::Hrpt => {
                     let mut line = vec![];
-                    for (i, b) in bits[(750 - 6) * 10..(750 - 6 + 10240) * 10]
+                    for b in bits[(750 - 6) * 10..(750 - 6 + 10240) * 10]
                         .as_chunks::<10>()
                         .0
                         .iter()
-                        .enumerate()
                     {
                         let sample = b.iter().fold(0u16, |a, &v| (a << 1) | u16::from(v > 0));
                         if file.is_some() {
                             line.extend(sample.to_be_bytes());
                         }
-                        if i % 5 == 0 {
-                            self.lines.push((sample >> 2) as u8);
-                        }
+                        self.lines.push((sample >> 2) as u8);
                     }
                     if let Some(f) = file {
                         f.write_all(&line)?;
                     }
-                    if self.lines.len() > 2048 * 256 {
-                        self.lines.drain(..2048);
+                    if self.lines.len() > 2048 * 5 * 256 {
+                        self.lines.drain(..2048 * 5);
                     }
                     update = Some(Update {
                         instance: 0,
                         message: format!("NOAA HRPT line {}", self.total),
-                        image: Some(([2048, self.lines.len() / 2048], self.lines.clone())),
+                        image: Some(([2048, self.lines.len() / (2048 * 5)], self.lines.clone())),
                     });
                 }
                 Kind::KgStv => {
@@ -424,6 +421,7 @@ fn rotated_sync_and_hrpt_lines() {
     let frame = rx.push(&iq, &mut None).unwrap().unwrap();
     let (size, pixels) = frame.image.unwrap();
     assert_eq!(size, [2048, 1]);
+    assert_eq!(pixels.len(), 2048 * 5);
     assert!(pixels.iter().all(|&p| p == 255));
     let mut f = Framer::new(Kind::Ryfi);
     for i in (0..32).rev() {

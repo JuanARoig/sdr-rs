@@ -81,6 +81,10 @@ pub struct Vfo {
     /// Decoder and I/Q-only receivers stay out of the mixed audio bus.
     #[serde(default)]
     pub auxiliary: bool,
+    /// Match SDR++ FM discriminator scaling as the passband changes.
+    pub fm_follow_bandwidth: bool,
+    /// Match the internal I/Q monitor bandwidth to the stereo audio clock.
+    pub raw_rate_lock: bool,
     #[serde(default)]
     pub modes: std::collections::BTreeMap<String, ModeSettings>,
     pub offset: i32,
@@ -183,6 +187,8 @@ impl ModeSettings {
 impl Default for Vfo {
     fn default() -> Self {
         Self {
+            fm_follow_bandwidth: false,
+            raw_rate_lock: false,
             auxiliary: false,
             modes: Default::default(),
             offset: 0,
@@ -258,6 +264,21 @@ impl Vfo {
             })
         });
         saved.apply(self);
+        self.sync_raw_width();
+    }
+    pub fn sync_raw_width(&mut self) {
+        if self.mode == Mode::RAW && self.raw_rate_lock {
+            self.bandwidth = AUDIO_RATE;
+        }
+    }
+    fn fm_deviation(&self) -> f32 {
+        if self.fm_follow_bandwidth {
+            self.bandwidth.clamp(self.mode.min_bandwidth(), 350000) as f32 * 0.5
+        } else if self.mode == Mode::WFM {
+            75000.
+        } else {
+            2500.
+        }
     }
     pub fn limits(&self) -> (f32, f32) {
         let c = self.offset as f32 + self.mode.shift(self.bandwidth);
@@ -420,11 +441,7 @@ impl Detector {
             Mode::AM => C::new(x.norm(), 0.),
             Mode::CW | Mode::USB | Mode::LSB | Mode::DSB => C::new((x * bfo.tick()).re, 0.),
             Mode::WFM | Mode::NFM => {
-                let dev = if config.mode == Mode::WFM {
-                    75000.
-                } else {
-                    2500.
-                };
+                let dev = config.fm_deviation();
                 let x = if config.fm_nr > 0 {
                     self.nr.push(x, config.fm_nr)
                 } else {
@@ -997,4 +1014,21 @@ fn narrow_cw_measures_half_power_at_25_hz() {
         assert!((0.44..0.56).contains(&ratio), "{ratio}");
         assert!(power(side * 150.) < 0.002 * carrier);
     }
+}
+
+#[test]
+fn compatible_bandwidth_tracks_dial_and_mode_changes() {
+    let mut v = Vfo {
+        fm_follow_bandwidth: true,
+        raw_rate_lock: true,
+        ..Default::default()
+    };
+    assert_eq!(v.fm_deviation(), 6250.);
+    v.set_mode(Mode::WFM);
+    v.bandwidth = 150000;
+    assert_eq!(v.fm_deviation(), 75000.);
+    v.set_mode(Mode::RAW);
+    assert_eq!(v.bandwidth, AUDIO_RATE);
+    v.set_mode(Mode::WFM);
+    assert_eq!(v.bandwidth, 150000);
 }
