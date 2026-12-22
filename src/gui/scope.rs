@@ -692,8 +692,10 @@ impl Radio {
                     Mode::LSB => -dist - 150.,
                     _ => 2. * dist.abs(),
                 };
-                v.bandwidth = (bw.round() as u32)
-                    .clamp(100, if v.mode == Mode::WFM { 225000 } else { 46000 });
+                v.bandwidth = (bw.round() as u32).clamp(
+                    v.mode.min_bandwidth(),
+                    if v.mode == Mode::WFM { 225000 } else { 46000 },
+                );
             } else if response.clicked() || response.dragged() {
                 if center {
                     tuning.center = self

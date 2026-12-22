@@ -142,11 +142,20 @@ impl Settings {
                 channel.modes.len() <= crate::dsp::Mode::ALL.len(),
                 "Invalid mode table"
             );
-            for v in std::iter::once(crate::dsp::ModeSettings::capture(channel))
-                .chain(channel.modes.values().cloned())
-            {
+            for (min_width, v) in std::iter::once((
+                channel.mode.min_bandwidth(),
+                crate::dsp::ModeSettings::capture(channel),
+            ))
+            .chain(channel.modes.iter().map(|(name, v)| {
+                let min = if name == "CW" {
+                    crate::dsp::Mode::CW.min_bandwidth()
+                } else {
+                    100
+                };
+                (min, v.clone())
+            })) {
                 ensure!(
-                    (100..=350000).contains(&v.bandwidth),
+                    (min_width..=350000).contains(&v.bandwidth),
                     "Invalid receiver bandwidth"
                 );
                 ensure!(
@@ -250,6 +259,7 @@ pub enum Event {
     Menu(Vec<crate::remote::Widget>),
     ScanStopped,
     Remote(Tuning),
+    Recording(Paths),
     Warning(String),
     Ended(Result<Report>),
 }
@@ -553,6 +563,7 @@ fn run(
     {
         ensure!(i < tuning.vfos.len(), "Recording VFO unavailable");
     }
+    let mut live_record = opts.record == Paths::default();
     recorder.configure(opts.record, rate, settings.recording)?;
     events.send(Event::Started(rate))?;
     if !settings.rigctl.is_empty() || !x.rig_client.is_empty() {
@@ -855,13 +866,25 @@ fn run(
                     changed = true;
                 }
                 Control::Record(paths, opts) => {
-                    recorder.configure(paths, rate, opts)?;
-                    if x.rig_meteor.is_none()
-                        && x.rig_recorder == 0
-                        && let Some(r) = &mut rig
+                    let result = if paths.audio.is_some()
+                        && opts.vfo.is_some_and(|i| i >= tuning.vfos.len())
                     {
-                        r.detach_recorder();
+                        Err(anyhow::anyhow!("Recording VFO unavailable"))
+                    } else {
+                        recorder.configure(paths, rate, opts)
+                    };
+                    if let Err(e) = result {
+                        events.send(Event::Warning(format!("{e:#}")))?;
+                    } else {
+                        live_record = true;
+                        if x.rig_meteor.is_none()
+                            && x.rig_recorder == 0
+                            && let Some(r) = &mut rig
+                        {
+                            r.detach_recorder();
+                        }
                     }
+                    events.send(Event::Recording(recorder.paths().clone()))?;
                 }
                 Control::Hardware(cfg) | Control::Rtl(cfg) => rtl = Some(cfg),
                 Control::Scan(plan) => {
@@ -950,9 +973,14 @@ fn run(
         if let Some(scan) = &mut scanner
             && scan.pending
         {
-            scan.tune(&mut tuning, rate);
-            events.send(Event::Remote(tuning.clone()))?;
-            changed = true;
+            if scan.tune(&mut tuning, rate) {
+                events.send(Event::Remote(tuning.clone()))?;
+                changed = true;
+            } else {
+                scanner = None;
+                events.send(Event::ScanStopped)?;
+                events.send(Event::Warning("Scan channel outside the capture".into()))?;
+            }
         }
         if !followed
             && old_dial != dial(&tuning, target)
@@ -1253,14 +1281,30 @@ fn run(
                 r.write(iq, &mix)?;
             }
         }
-        recorder.write(
+        if let Err(e) = recorder.write(
             iq,
             if record_vfo.is_some() {
                 &selected
             } else {
                 &mix
             },
-        )?;
+        ) {
+            if !live_record {
+                return Err(e);
+            }
+            let stopped = recorder.set(Paths::default(), rate);
+            if x.rig_meteor.is_none()
+                && x.rig_recorder == 0
+                && let Some(r) = &mut rig
+            {
+                r.detach_recorder();
+            }
+            events.send(Event::Recording(recorder.paths().clone()))?;
+            events.send(Event::Warning(format!("Recording stopped: {e:#}")))?;
+            if let Err(e) = stopped {
+                events.send(Event::Warning(format!("{e:#}")))?;
+            }
+        }
         let network_audio = if tcp_audio.is_some() || udp_audio.is_some() {
             net_rate.convert(&mix)
         } else {

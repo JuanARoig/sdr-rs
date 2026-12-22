@@ -54,6 +54,31 @@ fn digital(airspy: bool, limit: u32, gain: Option<u32>, d: u32) -> u32 {
     };
     db.saturating_add(3 * d)
 }
+// Resolve saved IDs only after the server identifies its device. The
+// sample-rate index is relative to MinimumIQDecimation, not an exponent.
+fn saved_settings(
+    cfg: &SourceConfig,
+    info: &[u8],
+    rates: &[(u32, u32)],
+) -> crate::source::SpyProfile {
+    let name = match word(info, 0) {
+        1 => "Airspy One",
+        2 => "Airspy HF+",
+        3 => "RTL-SDR",
+        _ => return Default::default(),
+    };
+    let key = format!("{name} [{:08X}]", word(info, 1));
+    let Some(mut saved) = cfg.hardware.spy_profiles.get(&key).cloned() else {
+        return Default::default();
+    };
+    saved.gain = saved.gain.filter(|g| *g <= word(info, 6));
+    saved.rate_id = saved
+        .rate_id
+        .and_then(|id| word(info, 10).checked_add(id))
+        .filter(|d| rates.iter().any(|r| r.0 == *d));
+    saved
+}
+
 pub struct Client {
     changed: bool,
     caps: Capabilities,
@@ -85,15 +110,18 @@ impl Client {
     pub fn open(mut socket: TcpStream, cfg: &SourceConfig) -> Result<Self> {
         let info = Self::handshake(&mut socket)?;
         let (rates, limit) = capabilities(&info)?;
+        let saved = saved_settings(cfg, &info, &rates);
+        let requested = cfg.hardware.spy_decimation.or(saved.rate_id);
+        let gain = cfg.gain.map(|g| (g as u32).min(limit)).or(saved.gain);
         let (decimation, rate) = rates
             .iter()
             .copied()
-            .filter(|(d, _)| cfg.hardware.spy_decimation.is_none_or(|n| n == *d))
+            .filter(|(d, _)| requested.is_none_or(|n| n == *d))
             .min_by_key(|(_, hz)| hz.abs_diff(cfg.rate))
             .context("No usable SpyServer sample rate")?;
         validate_rate(rate)?;
         let format = match word(&info, 11) {
-            0 => match cfg.hardware.spy_format {
+            0 => match cfg.hardware.spy_format.or(saved.format) {
                 None | Some(Format::Cs16) => 2,
                 Some(Format::Cu8) => 1,
                 Some(Format::Cf32) => 4,
@@ -106,15 +134,11 @@ impl Client {
         setting(&mut socket, 102, decimation)?;
         setting(&mut socket, 101, cfg.center.try_into()?)?;
         setting(&mut socket, 0, 1)?;
-        if let Some(gain) = cfg.gain {
-            setting(&mut socket, 2, (gain as u32).min(word(&info, 6)))?;
+        if let Some(gain) = gain {
+            setting(&mut socket, 2, gain)?;
         }
         let airspy = word(&info, 0) == 1;
-        setting(
-            &mut socket,
-            103,
-            digital(airspy, limit, cfg.gain.map(|g| g as u32), decimation),
-        )?;
+        setting(&mut socket, 103, digital(airspy, limit, gain, decimation))?;
         setting(&mut socket, 1, 1)?;
         Ok(Self {
             changed: true,
@@ -272,4 +296,33 @@ fn spyserver_negotiates_decimation_and_reads_iq() -> Result<()> {
     })?;
     assert_eq!(digital(true, 21, Some(14), 2), 13);
     peer.join().unwrap()
+}
+
+#[test]
+fn saved_ids_require_matching_hardware_and_use_minimum_decimation() {
+    let mut cfg = SourceConfig::default();
+    cfg.hardware.spy_profiles.insert(
+        "Airspy One [00001234]".into(),
+        crate::source::SpyProfile {
+            gain: Some(5),
+            rate_id: Some(1),
+            format: Some(Format::Cf32),
+        },
+    );
+    let info = |id, max| {
+        [1u32, id, 2048000, 0, 5, 1, max, 0, 1766000000, 8, 2, 0]
+            .map(u32::to_le_bytes)
+            .concat()
+    };
+    let rates = capabilities(&info(0x1234, 15)).unwrap().0;
+    let s = saved_settings(&cfg, &info(0x1234, 15), &rates);
+    assert_eq!(
+        (s.gain, s.rate_id, s.format),
+        (Some(5), Some(3), Some(Format::Cf32))
+    );
+    assert_eq!(
+        saved_settings(&cfg, &info(0x1235, 15), &rates),
+        Default::default()
+    );
+    assert_eq!(saved_settings(&cfg, &info(0x1234, 4), &rates).gain, None);
 }

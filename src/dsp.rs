@@ -45,6 +45,9 @@ impl Mode {
             Self::RAW => 40000,
         }
     }
+    pub fn min_bandwidth(self) -> u32 {
+        if self == Self::CW { 50 } else { 100 }
+    }
     pub fn shift(self, bw: u32) -> f32 {
         match self {
             Self::USB => bw as f32 * 0.5 + 150.,
@@ -511,6 +514,7 @@ pub struct Channel {
     bfo: Osc,
     coarse: Vec<HalfBand>,
     channel: Resampler,
+    narrow_cw: Option<(f32, [C; 4])>,
     detector: Detector,
     audio: Option<Resampler>,
     rate: u32,
@@ -523,7 +527,7 @@ impl Channel {
     }
     pub(crate) fn with_phase(config: &Vfo, sample_rate: u32, frame_phase: u64) -> Self {
         assert!(frame_phase < sample_rate as u64);
-        let bw = config.bandwidth.clamp(100, 350000);
+        let bw = config.bandwidth.clamp(config.mode.min_bandwidth(), 350000);
         let shift = config.mode.shift(bw);
         let rate = if config.mode == Mode::WFM {
             240000
@@ -557,6 +561,12 @@ impl Channel {
             filter.clock = (intermediate / channel.input) * AUDIO_RATE as u64;
         }
         Self {
+            // At 48 kHz the FIR alone cannot resolve a 50 Hz channel.
+            // Four cascaded poles give approximately -3 dB at half-width.
+            narrow_cw: (config.mode == Mode::CW && bw < 100).then(|| {
+                let corner = bw as f32 * 0.5 / (2_f32.powf(0.25) - 1.).sqrt();
+                (1. - (-TAU * corner / rate as f32).exp(), [C::default(); 4])
+            }),
             config: config.clone(),
             blanker: Blanker::default(),
             mixer: Osc::new(-(config.offset as f32 + shift), sample_rate as f32),
@@ -644,6 +654,7 @@ impl Channel {
             config,
             rate,
             audio,
+            narrow_cw,
             ..
         } = self;
         let threshold =
@@ -661,7 +672,13 @@ impl Channel {
                 };
                 x = y;
             }
-            channel.push(x, |iq| {
+            channel.push(x, |mut iq| {
+                if let Some((alpha, stages)) = narrow_cw {
+                    for stage in stages {
+                        *stage += (iq - *stage) * *alpha;
+                        iq = *stage;
+                    }
+                }
                 let detected = detector.detect(iq, config, bfo, *rate as f32);
                 if let Some(filter) = audio {
                     filter.push(detected, |s| out.push(detector.finish(s, config)));
@@ -951,5 +968,33 @@ fn audio_rate_tracks_partial_blocks() {
             .map(|a| sink.convert(a).len())
             .sum();
         assert_eq!(count, rate as usize / 10);
+    }
+}
+
+#[test]
+fn narrow_cw_measures_half_power_at_25_hz() {
+    let power = |freq: f32| {
+        let v = Vfo {
+            mode: Mode::CW,
+            bandwidth: 50,
+            agc: false,
+            pitch: 700,
+            offset: 0,
+            ..Default::default()
+        };
+        let mut ch = Channel::new(&v, AUDIO_RATE);
+        let tone: Vec<_> = (0..24000)
+            .map(|i| C::from_polar(0.3, TAU * freq * i as f32 / AUDIO_RATE as f32))
+            .collect();
+        let mut frames = vec![];
+        ch.process(&tone, &mut frames);
+        frames[12000..].iter().map(|f| f[0] * f[0]).sum::<f32>()
+    };
+    let carrier = power(0.);
+    assert!(carrier > 0.);
+    for side in [-1., 1.] {
+        let ratio = power(side * 25.) / carrier;
+        assert!((0.44..0.56).contains(&ratio), "{ratio}");
+        assert!(power(side * 150.) < 0.002 * carrier);
     }
 }

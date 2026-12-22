@@ -113,7 +113,8 @@ final class Receiver: ObservableObject {
       return
     }
     let kind = baseband ? "IQ" : "Audio"
-    let filename = "\(kind)_\(hz)_\(Self.modes[mode])_\(Int(Date().timeIntervalSince1970)).wav"
+    let frequency = baseband ? Int(sdr_capture_center(UInt32(hz))) : hz
+    let filename = "\(kind)_\(frequency)_\(Self.modes[mode])_\(Int(Date().timeIntervalSince1970 * 1000)).wav"
     let url = URL.documentsDirectory.appending(path: filename)
     if url.path.withCString({ sdr_record($0, baseband) }) { recording = url }
   }
@@ -130,6 +131,7 @@ final class Receiver: ObservableObject {
         String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
       }
     }
+    if !data.recording && recording != nil { recording = nil }
     if samples != data.samples { samples = data.samples }
     let note = withUnsafeBytes(of: &data.message) {
       String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
@@ -186,7 +188,7 @@ struct ReceiverView: View {
               .frame(maxWidth: .infinity, alignment: .leading)
           }
           stats
-          Spectrum(trace: rx.trace, hz: rx.hz, bandwidth: Receiver.widths[rx.mode]) { hz in
+          Spectrum(trace: rx.trace, hz: rx.hz, mode: rx.mode, bandwidth: Receiver.widths[rx.mode]) { hz in
             if rx.source == 0 { rx.tune(Int((Double(hz) / 1000).rounded()) * 1000) }
           }
           .frame(height: max(260, area.size.height - (area.size.width > 620 ? 320 : 445)))

@@ -291,6 +291,9 @@ fn tune_bookmark(
     can: bool,
     center: bool,
 ) -> bool {
+    if index >= t.vfos.len() || !(b.mode.min_bandwidth()..=350000).contains(&b.bw) {
+        return false;
+    }
     let old = t.vfos[index].clone();
     let old_center = t.center;
     t.vfos[index].set_mode(b.mode);
@@ -631,6 +634,7 @@ impl Radio {
                     }
                 }
                 Event::ScanStopped => self.scanning_range = false,
+                Event::Recording(paths) => self.recording = paths,
                 Event::Warning(w) => self.note = w,
                 Event::Remote(t) => {
                     self.active = self.active.min(t.vfos.len() - 1);
@@ -871,5 +875,72 @@ impl eframe::App for Radio {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.stop();
         self.store();
+    }
+}
+
+#[cfg(test)]
+mod recall_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn cw_bookmark_recall_keeps_settings_startable() {
+        let mut library = bookmarks::Library::default();
+        let value = json!({"bookmarks":{"CW":{"frequency":7030000.0,"bandwidth":50,"mode":5}}});
+        library.import(&value, "CW").unwrap();
+        let mut s = Settings::default();
+        let b = &library.current().items[0];
+        assert!(tune_bookmark(&mut s.tuning, 0, b, 1024000, true, false));
+        assert_eq!(s.tuning.vfos[0].bandwidth, 50);
+        s.validate().unwrap();
+        s.tuning.vfos[0].set_mode(Mode::WFM);
+        s.validate().unwrap();
+        let prev = s.tuning.clone();
+        let bad = Bookmark {
+            bw: 49,
+            ..b.clone()
+        };
+        assert!(!tune_bookmark(&mut s.tuning, 0, &bad, 1024000, true, false));
+        assert_eq!(prev, s.tuning);
+    }
+    #[test]
+    fn favorites_profile_replacement_does_not_create_blank_list() {
+        let dir = std::env::temp_dir().join(format!("sdr-rs-fav-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("config.json"),
+            r#"{"source":"RTL-SDR","frequency":99900000}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("frequency_manager_config.json"),json!({"selectedList":"Favorites","lists":{"Favorites":{"bookmarks":{"station":{"frequency":99900000,"bandwidth":150000,"mode":1}}}}}).to_string()).unwrap();
+        let p = profile::load(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let names: Vec<_> = p
+            .library
+            .lists
+            .iter()
+            .map(|l| (l.name.clone(), l.items.len()))
+            .collect();
+        assert_eq!(names, vec![("Favorites".to_string(), 1)]);
+    }
+    #[test]
+    fn reject_fixed_out_of_band_without_changing_bookmark() {
+        let mut library = bookmarks::Library::default();
+        library
+            .import(
+                &json!({"bookmarks":{"X":{"frequency":7030000,"bandwidth":500,"mode":5}}}),
+                "stations",
+            )
+            .unwrap();
+        let mut s = Settings::default();
+        let prev = s.tuning.clone();
+        assert!(!tune_bookmark(
+            &mut s.tuning,
+            0,
+            &library.current().items[0],
+            1024000,
+            false,
+            false
+        ));
+        assert_eq!(prev, s.tuning);
     }
 }

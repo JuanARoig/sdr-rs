@@ -1128,3 +1128,7 @@ fn remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect() -> Resu
     fs::remove_dir(dir)?;
     Ok(())
 }
+
+#[cfg(feature = "gui")]
+#[path = "io/regression.rs"]
+mod regression;

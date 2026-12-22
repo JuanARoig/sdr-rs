@@ -1,6 +1,6 @@
 # Lean verification of sdr-rs
 
-The checked snapshot covers all 60 first-party Rust files in `src/`, `tests/` and `examples/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and five compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
+The checked snapshot covers all 61 first-party Rust files in `src/`, `tests/` and `examples/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and five compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
 
 ## Reproduce the checks
 
@@ -10,9 +10,15 @@ Install Lean 4.33.1 with Lake and Python 3.11 or later. The proofs use the bundl
 bash verification/check.sh
 ```
 
-This checks the input manifest, builds the proof library, runs the [axiom audit](Audit.lean) and replays the compiled modules with LeanChecker. The audit rejects additional axioms, including proof holes and axioms introduced by native evaluation. Its allowlist consists of `propext`, `Classical.choice` and `Quot.sound`. The 1,834 public theorem declarations include 1,192 graph certificates and 229 checks of operation order. The audit also traverses compiler-generated lemmas, so it reports a larger number.
+This checks the input manifest, builds the proof library, runs the [axiom audit](Audit.lean) and replays the compiled modules with LeanChecker. The audit rejects additional axioms, including proof holes and axioms introduced by native evaluation. Its allowlist consists of `propext`, `Classical.choice` and `Quot.sound`. The 1,902 public theorem declarations include 1,230 graph certificates and 241 checks of operation order. The audit also traverses compiler-generated lemmas, so it reports a larger number.
 
-The normal check reads the committed snapshot and needs no Rust compiler or device. The Ubuntu CI job checks the source and certificate fingerprints. Run the full command above when reviewing any proof changes.
+GitHub Actions runs the full proof check before building any platform. The check uses the committed compiler snapshot and requires no Rust compiler or device. The workflow also runs the following comparison with Rust installed.
+
+```sh
+bash verification/compare.sh
+```
+
+[Vectors.lean](Vectors.lean) evaluates 5,280 tuning choices, 900 USB ring windows and eight iPad capture centers. The [Rust comparison](../src/ipad.rs) checks the results and compares fixed-input scanner acceptance with 2,640 of the tuning choices. The comparison runs explicitly because a normal Cargo test does not install Lean. These are sampled comparisons, not an equivalence proof.
 
 ### Regenerate the compiler data
 
@@ -29,19 +35,25 @@ Regeneration writes [Graphs](Radio/Graphs.lean), [Guards](Radio/Guards.lean), [T
 
 ## What the compiler data establishes
 
-The [extractor](tools/extract.py) reads Rust MIR for the desktop all-features, default, core, iPadOS and Android libraries, the macOS and Android USB driver libraries, both CLI configurations, all three Rust example plugins, the unit tests and both integration test binaries. These fifteen exports contain 18,701 bodies with 337,637 basic blocks. Those counts include repeated configurations, closures, promoted constants and compiler-generated bodies. [inventory.tsv](inventory.tsv) maps each body to one of 1,192 distinct graphs after names and statements are erased.
+The [extractor](tools/extract.py) reads Rust MIR for the desktop all-features, default, core, iPadOS and Android libraries, the macOS and Android USB driver libraries, both CLI configurations, all three Rust example plugins, the unit tests and both integration test binaries. These fifteen exports contain 19,144 bodies with 343,740 basic blocks. Those counts include repeated configurations, closures, promoted constants and compiler-generated bodies. [inventory.tsv](inventory.tsv) maps each body to one of 1,230 distinct graphs after names and statements are erased.
 
 * [Flow](Radio/Flow.lean) checks the entry block, every local edge destination, and the separation of normal and cleanup code. Its induction proof shows that no finite continuation after an in-function unwind edge can reach a normal return in that function. A panic can still happen.
-* The [229 operation-order certificates](guard-sites.json) show that every path from entry to a marked operation passes a specified site. Examples include settings validation before receiver setup, a VFO lookup before writing tuning fields, a packet length comparison before buffer resizing, exclusive file creation before WAV writer construction, and requesting a stop before joining the worker. Android gates also check reply decoding before taking ownership of a descriptor, USB identity validation before building a descriptor, stream acquisition before startup and the repetition check before returning a successful read. Two further gates check that the callback fills its output with silence before attempting a queue pop and the receiver writes the chosen audio stream to the recorder before sending speaker frames. The v0.3.0 additions cover configuration construction before live driver updates on both platforms, scan validation before scanner construction, a channel level read before scan observation, and a capacity check before WAV encoding. The nine v0.4.0 checks cover FFT readiness and passband calculation before search and skipping, list validation before file creation, bounded reading before list import, an empty-block check before TCP enqueueing, encoding before sending a remote action, packet reception before decompression, a widget count check before insertion and a recording gain comparison before WAV creation. This proves ordering, without asserting that a check succeeds or an external call behaves correctly.
+* The [241 operation-order certificates](guard-sites.json) show that every path from entry to a marked operation passes a specified site. Examples include settings validation before receiver setup, a VFO lookup before writing tuning fields, a packet length comparison before buffer resizing, exclusive file creation before WAV writer construction, and requesting a stop before joining the worker. Android gates also check reply decoding before taking ownership of a descriptor, USB identity validation before building a descriptor, stream acquisition before startup and the repetition check before returning a successful read. Two further gates check that the callback fills its output with silence before attempting a queue pop and the receiver writes the chosen audio stream to the recorder before sending speaker frames. The v0.3.0 additions cover configuration construction before live driver updates on both platforms, scan validation before scanner construction, a channel level read before scan observation, and a capacity check before WAV encoding. The nine v0.4.0 checks cover FFT readiness and passband calculation before search and skipping, list validation before file creation, bounded reading before list import, an empty-block check before TCP enqueueing, encoding before sending a remote action, packet reception before decompression, a widget count check before insertion and a recording gain comparison before WAV creation. This proves ordering, without asserting that a check succeeds or an external call behaves correctly.
 * The extractor recognizes a restricted discriminant-switch grammar for mode bandwidth, I/Q width, WAV bit depth, software pacing and tuner capability. It compares all six library and unit-test exports. [Interface](Radio/Interface.lean) exhausts the resulting enums and checks the bounds of the embedded palette and band plan tables.
 
 The textual MIR parser, site identification and table translation are trusted. The exporter rejects missing blocks, unfamiliar terminators and missing marked sites. Rust's human-readable MIR may change between compiler versions. The checks do not establish compiler correctness, lexical coverage of uncompiled configurations, or equivalence with optimized machine code.
+
+## Recording, tuning and profile imports in v0.13.1
+
+[Consistency](Radio/Consistency.lean) models a two-output recorder. If either requested open fails, both active writers stay unchanged. The proofs cover retrying, keeping an existing writer and stopping. The model assumes the result of an open and does not model filesystem write or finalization errors.
+
+Other proofs cover the interval between valid scan endpoints, sideband display offsets, narrow CW widths, I/Q capture centers, saved SpyServer settings and padded server keys. The [regression tests](../tests/io/regression.rs) exercise the Rust code with temporary files, generated profiles and a running demo receiver. The compiler checks include recorder validation before commit, scanner limits before range checks, and sample-rate validation before accepting an imported profile.
 
 ## iPadOS in v0.13.0
 
 [Ipad](Radio/Ipad.lean) adds 18 theorems for the RTLBridge byte counters and WFM tuning. The model bounds both parts of a split read, keeps I/Q pairs aligned, rejects overwritten reads and keeps the tuned channel inside the capture band. It assumes an even consumer cursor and a two-MiB ring.
 
-The arm64 iPadOS export includes the Rust interface used by SwiftUI and the receiver worker. Its 13 operation-order checks cover setup, tuning, gain, allocating space for a copy, checking producer progress before publishing consumption and decoding pairs. The snapshot tracks the Swift, C, project and entitlement files. Lean does not verify them, the external driver, USB hardware, concurrent memory access or audible output. See [iPad testing](../ipad/README.md).
+The arm64 iPadOS export includes the Rust interface used by SwiftUI and the receiver worker. Its 15 operation-order checks cover setup, tuning, gain, allocating space for a copy, checking producer progress before publishing consumption and decoding pairs. The snapshot tracks the Swift, C, project and entitlement files. Lean does not verify them, the external driver, USB hardware, concurrent memory access or audible output. See [iPad testing](../ipad/README.md).
 
 ## Additions for v0.12.0
 

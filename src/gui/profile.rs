@@ -57,9 +57,12 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
         sibling("frequency_manager.json")?
     };
     if lists["lists"].as_object().is_some_and(|v| !v.is_empty()) || lists["bookmarks"].is_object() {
+        // Profile load replaces the library. Explicit list imports still merge.
+        p.library.lists.clear();
         p.library.import(&lists, "SDR++")?;
     }
     import_source(&config, &mut p.settings, sibling)?;
+    crate::source::validate_rate(p.settings.source.rate).context("Invalid imported sample rate")?;
     let meteor = sibling("meteor_demodulator_config.json")?;
     let speakers = sibling("audio_sink_config.json")?;
     let new_speakers = sibling("new_audio_sink_config.json")?;
@@ -184,6 +187,16 @@ fn instance<'a>(c: &'a Value, id: &str, default: &'a str) -> &'a str {
         .map(|(name, _)| name.as_str())
         .unwrap_or(default)
 }
+// SDR++ pads ports to five digits. Accept older unpadded keys too.
+fn endpoint<'a>(root: &'a Value, group: &str) -> Option<&'a Value> {
+    let host = root["hostname"].as_str()?;
+    let port = u16::try_from(root["port"].as_u64()?).ok()?;
+    let entries = root[group].as_object()?;
+    entries
+        .get(&format!("{host}:{port:05}"))
+        .or_else(|| entries.get(&format!("{host}:{port}")))
+}
+
 fn import_source(
     c: &Value,
     s: &mut Settings,
@@ -240,12 +253,36 @@ fn import_source(
                 _ => Format::Cs16,
             };
         }
-        "SpyServer" => src.kind = Input::Spyserver,
+        "SpyServer" => {
+            src.kind = Input::Spyserver;
+            let root = sibling("spyserver_config.json")?;
+            if let Some(devices) = root["devices"].as_object() {
+                ensure!(devices.len() <= 1024, "Too many SpyServer devices");
+                for (key, dev) in devices {
+                    let id = |name: &str| dev[name].as_u64().and_then(|v| u32::try_from(v).ok());
+                    let format = match id("sampleBitDepthId") {
+                        Some(0) => Some(Format::Cu8),
+                        Some(1) => Some(Format::Cs16),
+                        Some(2) => Some(Format::Cf32),
+                        _ => None,
+                    };
+                    if key.len() <= 64 {
+                        src.hardware.spy_profiles.insert(
+                            key.clone(),
+                            crate::source::SpyProfile {
+                                gain: id("gainId"),
+                                rate_id: id("sampleRateId"),
+                                format,
+                            },
+                        );
+                    }
+                }
+            }
+        }
         "SDR++ Server" => {
             let v = sibling("sdrpp_server_source_config.json")?;
             src.kind = Input::Sdrpp;
-            let key = format!("{}:{}", v["hostname"].as_str().unwrap_or(""), v["port"]);
-            let opts = &v["servers"][key];
+            let opts = endpoint(&v, "servers").unwrap_or(&Value::Null);
             src.compression = flag(&opts["compression"], false);
             use crate::protocol::Pcm;
             src.remote_format = match opts["sampleType"].as_str() {
@@ -277,15 +314,24 @@ fn import_source(
             let key = native_key(name).unwrap();
             let file = match key {
                 "rfspace" => "rfspace_source",
+                "spectran" => "spectran_http",
+                "spectran-rtsa" => "spectran",
                 "plutosdr" => "plutosdr_source",
                 _ => key,
             };
             let root = sibling(&format!("{file}_config.json"))?;
-            let dev = root["device"]
-                .as_str()
-                .and_then(|s| root["devices"].get(s))
-                .or_else(|| root["devices"].as_object()?.values().next())
-                .unwrap_or(&root);
+            let dev =
+                if key == "rfspace" && root["devices"].as_object().is_some_and(|d| !d.is_empty()) {
+                    endpoint(&root, "devices")
+                        .or_else(|| root["device"].as_str().and_then(|s| root["devices"].get(s)))
+                        .context("RFspace settings do not match the selected receiver")?
+                } else {
+                    root["device"]
+                        .as_str()
+                        .and_then(|s| root["devices"].get(s))
+                        .or_else(|| root["devices"].as_object()?.values().next())
+                        .unwrap_or(&root)
+                };
             src.kind = Input::Native;
             src.address = if cfg!(target_os = "android") && key == "plutosdr" {
                 "pluto-ip"
@@ -453,7 +499,11 @@ fn import_source(
                     };
                 }
                 "rfspace" => {
-                    h.antenna = val("rfPort", 1);
+                    h.antenna = match dev["rfPort"].as_str() {
+                        Some("Port 1") => Some(0),
+                        Some("Port 2") => Some(1),
+                        _ => val("rfPort", 1),
+                    };
                     src.gain = dev["gain"].as_f64().map(|x| x.clamp(-30., 0.) as f32);
                 }
                 "limesdr" => {
@@ -765,7 +815,8 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 .map(|a| a.clamp(0., 1.).powi(2) as f32)
                 .unwrap_or(v.volume);
             v.muted = flag(&stream["muted"], false);
-            v.bandwidth = num(&m["bandwidth"], mode.bandwidth() as f64).clamp(100., 350000.) as u32;
+            v.bandwidth = num(&m["bandwidth"], mode.bandwidth() as f64)
+                .clamp(mode.min_bandwidth() as f64, 350000.) as u32;
             v.snap_hz = num(&m["snapInterval"], 0.).clamp(0., 1e6) as u32;
             let squelch = m["squelchMode"].as_str();
             if mode == Mode::NFM {

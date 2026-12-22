@@ -311,8 +311,9 @@ fn main() -> Result<()> {
     };
     let bandwidth = a.bandwidth.unwrap_or_else(|| a.mode.bandwidth());
     ensure!(
-        (100..=350000).contains(&bandwidth),
-        "Bandwidth must be 100 to 350000 Hz"
+        (a.mode.min_bandwidth()..=350000).contains(&bandwidth),
+        "Bandwidth must be {} to 350000 Hz",
+        a.mode.min_bandwidth()
     );
     let mut vfos = vec![Vfo {
         high_pass: a.high_pass,
@@ -476,7 +477,7 @@ fn main() -> Result<()> {
     loop {
         match session.events.recv()? {
             Event::Spy((rates, max)) => eprintln!("SpyServer rates {rates:?}, max gain {max}"),
-            Event::Rig(_, _) => {}
+            Event::Rig(_, _) | Event::Recording(_) => {}
             Event::Panels(_) => {}
             Event::SpeakerRate(_, _) => {}
             Event::Stream(_, _) => {}

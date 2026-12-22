@@ -13,7 +13,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lean:
+    name: Lean verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Lean toolchain
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's|^leanprover/lean4:v||p' verification/lean-toolchain)
+          test "$version" = 4.33.1
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst" -o lean.tar.zst
+          echo "890afd185370f85666025b883914ab4f4b339136f8c96167b69cfb62aecaf235  lean.tar.zst" | sha256sum -c -
+          tar --zstd -xf lean.tar.zst
+          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - name: Build proofs, audit axioms and replay all modules
+        run: bash verification/check.sh
+      - name: Compare Lean results with Rust
+        run: bash verification/compare.sh
   desktop:
+    needs: lean
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +56,6 @@ jobs:
       - run: cargo test --locked --release -p rtlsdr-nusb-android --lib
       - if: matrix.os == 'ubuntu-latest'
         run: |
-          python3 verification/tools/snapshot.py
           cargo fmt --check
           cargo clippy --release --locked --all-targets --all-features -- -D warnings
           cargo test --locked --release --no-default-features
@@ -49,6 +70,7 @@ jobs:
             LICENSE
             README.md
   freebsd:
+    needs: lean
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -73,6 +95,7 @@ jobs:
             LICENSE
             README.md
   android:
+    needs: lean
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -93,6 +116,7 @@ jobs:
             LICENSE
             README.md
   ipad:
+    needs: lean
     runs-on: macos-26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

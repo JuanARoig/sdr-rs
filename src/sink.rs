@@ -198,32 +198,71 @@ impl Recorders {
                 && opts.hang_ms <= 60000,
             "Invalid recording gain or silence gate"
         );
-        if paths.audio != self.paths.audio {
-            self.gate = SilenceGate::default();
+        let change_audio = paths.audio != self.paths.audio;
+        let change_iq = paths.iq != self.paths.iq;
+        if let (Some(audio), Some(iq)) = (&paths.audio, &paths.iq)
+            && change_audio
+            && change_iq
+        {
+            ensure!(audio != iq, "Audio and I/Q need different files");
+            // Avoid creating a stray audio file on a known I/Q collision.
+            // wav() still uses create_new for both opens.
+            ensure!(
+                !iq.try_exists()?,
+                "Cannot create {} (choose a new filename)",
+                iq.display()
+            );
         }
-        for (path, old, writer, r, encoding, channels) in [
-            (
-                &paths.audio,
-                &self.paths.audio,
-                &mut self.audio,
+        // Prepare both replacements before touching either live writer.
+        let audio = if change_audio && let Some(path) = &paths.audio {
+            Some(wav(
+                path,
                 AUDIO_RATE,
                 opts.audio,
                 if opts.mono { 1 } else { 2 },
-            ),
-            (&paths.iq, &self.paths.iq, &mut self.iq, rate, opts.iq, 2),
-        ] {
-            if path != old {
-                if let Some(w) = writer.take() {
-                    w.finalize()?;
-                }
-                if let Some(path) = path {
-                    *writer = Some(wav(path, r, encoding, channels)?);
-                }
-            }
+            )?)
+        } else {
+            None
+        };
+        let iq = if change_iq && let Some(path) = &paths.iq {
+            Some(wav(path, rate, opts.iq, 2)?)
+        } else {
+            None
+        };
+        self.commit(paths, opts, audio, iq)
+    }
+
+    pub(crate) fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    fn commit(
+        &mut self,
+        paths: Paths,
+        opts: RecordOptions,
+        audio: Option<Wav>,
+        iq: Option<Wav>,
+    ) -> Result<()> {
+        // finalize consumes its writer. Always publish the resulting paths,
+        // even if finalizing one of the retired files reports an error.
+        let mut retired = [None, None];
+        if paths.audio != self.paths.audio {
+            self.gate = SilenceGate::default();
+            self.peaks = [0.; 2];
+            retired[0] = std::mem::replace(&mut self.audio, audio);
+        }
+        if paths.iq != self.paths.iq {
+            retired[1] = std::mem::replace(&mut self.iq, iq);
         }
         self.opts = opts;
         self.paths = paths;
-        Ok(())
+        let mut result = Ok(());
+        for writer in retired.into_iter().flatten() {
+            if let Err(e) = writer.finalize() {
+                result = Err(e).context("Could not finalize recording");
+            }
+        }
+        result
     }
     pub fn write(&mut self, iq: &[C], audio: &[Frame]) -> Result<()> {
         if let Some(w) = &mut self.iq {

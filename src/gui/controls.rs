@@ -973,6 +973,14 @@ impl Radio {
             }
             if src.kind == Input::Spyserver {
                 let h = &mut src.hardware;
+                if !h.spy_profiles.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Saved settings apply to matching SpyServer devices.");
+                        if ui.button("Forget saved settings").clicked() {
+                            h.spy_profiles.clear();
+                        }
+                    });
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut h.spy_format, None, "Auto");
                     for fmt in [Format::Cu8, Format::Cs16, Format::Cf32] {
@@ -1247,7 +1255,9 @@ impl Radio {
             ui.add(
                 DragValue::new(&mut v.bandwidth)
                     .speed(100)
-                    .range(100..=if v.mode == Mode::WFM { 225000 } else { 46000 })
+                    .range(
+                        v.mode.min_bandwidth()..=if v.mode == Mode::WFM { 225000 } else { 46000 },
+                    )
                     .suffix(" Hz"),
             );
         });
@@ -2470,11 +2480,28 @@ impl Radio {
 }
 
 fn parse_dial(s: &str) -> Option<u64> {
-    let lower = s.trim().to_ascii_lowercase().replace([' ', ',', '_'], "");
+    let lower = s.trim().to_ascii_lowercase().replace([' ', '_'], "");
     let (num, factor) = [("ghz", 1e9), ("mhz", 1e6), ("khz", 1e3), ("hz", 1.)]
         .into_iter()
         .find_map(|(suffix, f)| lower.strip_suffix(suffix).map(|n| (n, f)))
         .unwrap_or((&lower, 1.));
+    let normalized;
+    let num = if let Some((whole, tail)) = num.split_once(',') {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(whole) {
+            return None;
+        }
+        normalized = if !tail.contains(',') && factor > 1. && digits(tail) {
+            format!("{whole}.{tail}")
+        } else if whole.len() <= 3 && tail.split(',').all(|g| g.len() == 3 && digits(g)) {
+            num.replace(',', "")
+        } else {
+            return None;
+        };
+        &normalized
+    } else {
+        num
+    };
     let value = num.parse::<f64>().ok()? * factor;
     (0.0..=100_000_000_000.0)
         .contains(&value)
@@ -2588,6 +2615,12 @@ fn digit_control(ui: &mut Ui, hz: &mut u64) -> bool {
 #[test]
 fn keyboard_tuning() {
     assert_eq!(parse_dial("99.9 MHz"), Some(99900000));
+    assert_eq!(parse_dial("99,9 MHz"), Some(99900000));
+    assert_eq!(parse_dial("99,900 MHz"), Some(99900000));
+    assert_eq!(parse_dial("99,9"), None);
+    assert_eq!(parse_dial("99,9,9 MHz"), None);
+    assert_eq!(parse_dial("99,9.2 MHz"), None);
+    assert_eq!(parse_dial("99,900 Hz"), Some(99900));
     assert_eq!(parse_dial("99,900,000 Hz"), Some(99900000));
     assert_eq!(parse_dial("99 900 kHz"), Some(99900000));
     assert_eq!(parse_dial("-1"), None);

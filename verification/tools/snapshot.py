@@ -4,6 +4,7 @@ import difflib
 import hashlib
 import json
 import plistlib
+import re
 import sys
 import tomllib
 import xml.etree.ElementTree as ET
@@ -39,6 +40,8 @@ def package_checks():
             (ipad / "Assets.xcassets/AppIcon.appiconset/receiver.png").read_bytes()[25] == 2,
             plistlib.loads((ipad / "PrivacyInfo.xcprivacy").read_bytes())["NSPrivacyTracking"] is False,
             "bash ipad/check.sh" in ci,
+            "bash verification/check.sh" in ci,
+            "bash verification/compare.sh" in ci,
             package["license"] == "GPL-3.0-only",
             package["version"] == xml.getroot().get(ns + "versionName") == lean["version"],
             app.get(ns + "icon") == "@drawable/receiver",
@@ -68,6 +71,11 @@ def package_checks():
 
 
 def files():
+    yield from here.glob("*.lean")
+    yield from (here / "Radio").rglob("*.lean")
+    yield from here.glob("*.sh")
+    for pattern in ["*.py", "*.sh"]:
+        yield from (here / "tools").rglob(pattern)
     for pattern in ["*.swift", "*.c", "*.h", "*.sh", "*.xcconfig", "*.entitlements",
                     "Info.plist", "*.xcprivacy", "project.pbxproj", "Contents.json", "*.txt", "receiver.png"]:
         for path in (root / "ipad").rglob(pattern):
@@ -97,14 +105,8 @@ def files():
         "drivers/harogic.cpp",
         "android/app/src/main/AndroidManifest.xml",
         ".github/workflows/build.yml",
-        "verification/Radio/Ipad.lean",
-        "verification/Radio.lean",
-        "verification/Radio/Graphs.lean",
-        "verification/Radio/Guards.lean",
-        "verification/Radio/Tables.lean",
-        "verification/tools/extract.py",
-        "verification/tools/mir.sh",
-        "verification/tools/snapshot.py",
+        "verification/lean-toolchain",
+        "verification/lake-manifest.json",
         "verification/lakefile.toml",
         "verification/inventory.tsv",
         "verification/guard-sites.json",
@@ -112,7 +114,24 @@ def files():
         yield root / name
 
 
+def proof_imports():
+    # Require every proof module to be part of the audited Radio closure.
+    pending = [here / "Radio.lean"]
+    seen = set()
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for name in re.findall(r"^import (Radio[.][\w.]+)\s*$", path.read_text(), re.M):
+            pending.append(here / (name.replace(".", "/") + ".lean"))
+    missing = set((here / "Radio").rglob("*.lean")) - seen
+    if missing:
+        raise SystemExit("Unimported proof modules: " + ", ".join(map(str, sorted(missing))))
+
+
 package_checks()
+proof_imports()
 snapshot = {
     p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
     for p in files()

@@ -47,9 +47,10 @@ struct Trace {
 struct Spectrum: View {
   let trace: Trace
   let hz: Int
+  let mode: Int
   let bandwidth: Int
   let tune: (Int) -> Void
-  private var center: Int { max(24_000_000, hz - 245_000) }
+  private var center: Int { Int(sdr_capture_center(UInt32(hz))) }
   private let span = 1_024_000
 
   var body: some View {
@@ -58,6 +59,8 @@ struct Spectrum: View {
         let w = size.width
         let h = size.height * 0.49
         let marker = w * (0.5 + CGFloat(hz - center) / CGFloat(span))
+        let shift = CGFloat(sdr_channel_shift(UInt32(mode), UInt32(bandwidth)))
+        let passband = marker + w * shift / CGFloat(span)
         let bw = max(2, w * CGFloat(bandwidth) / CGFloat(span))
         let mint = Color(red: 0.28, green: 0.93, blue: 0.80)
         let ticks = w < 550 ? 4 : 8
@@ -77,7 +80,7 @@ struct Spectrum: View {
           c.draw(Image(decorative: image, scale: 1), in: rect)
         }
         c.fill(
-          Path(CGRect(x: marker - bw / 2, y: 0, width: bw, height: h)),
+          Path(CGRect(x: passband - bw / 2, y: 0, width: bw, height: h)),
           with: .color(mint.opacity(0.11)))
         var signal = Path()
         for (n, db) in trace.levels.enumerated() {

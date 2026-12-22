@@ -154,6 +154,13 @@ fn stage_gain(s: &str) -> Result<(String, f64), String> {
     Ok((key.trim().into(), db))
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct SpyProfile {
+    pub gain: Option<u32>,
+    pub rate_id: Option<u32>,
+    pub format: Option<Format>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, clap::Args)]
 #[serde(default)]
 pub struct Hardware {
@@ -246,6 +253,9 @@ pub struct Hardware {
     pub spy_decimation: Option<u32>,
     #[arg(long)]
     pub spy_format: Option<Format>,
+    #[arg(skip)]
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub spy_profiles: std::collections::BTreeMap<String, SpyProfile>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -20,6 +20,7 @@ struct Panel {
     note: String,
     stopping: bool,
     started: bool,
+    recording: bool,
 }
 
 thread_local! {
@@ -101,6 +102,18 @@ extern "C" fn sdr_adjust(dial: Dial, gain_changed: bool) -> bool {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn sdr_capture_center(hz: u32) -> u32 {
+    super::capture_center(hz)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sdr_channel_shift(mode: u32, width: u32) -> f32 {
+    super::Mode::ALL
+        .get(mode as usize)
+        .map_or(0., |m| m.shift(width))
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn sdr_record(file: *const c_char, baseband: bool) -> bool {
     apply(|p| {
         let mut paths = Paths::default();
@@ -113,7 +126,9 @@ unsafe extern "C" fn sdr_record(file: *const c_char, baseband: bool) -> bool {
                 paths.audio = Some(path)
             }
         }
-        p.send(Control::Record(paths, Default::default()))
+        p.send(Control::Record(paths, Default::default()))?;
+        p.recording = !file.is_null();
+        Ok(())
     })
 }
 
@@ -137,6 +152,7 @@ pub struct Readout {
     bins: [f32; FFT],
     station: [u8; 128],
     message: [u8; 512],
+    recording: bool,
 }
 
 fn text(dst: &mut [u8], s: &str) {
@@ -158,6 +174,7 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
             for e in s.events.try_iter() {
                 match e {
                     Event::Started(_) => p.started = true,
+                    Event::Recording(paths) => p.recording = paths != Paths::default(),
                     Event::Warning(info) => p.note = info,
                     Event::Ended(result) => {
                         ended = true;
@@ -195,6 +212,7 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
         } else {
             1
         };
+        out.recording = !ended && p.recording;
         text(&mut out.message, &p.note);
         changed
     })

@@ -93,7 +93,7 @@ def header():
     return """import Radio.Index
 namespace Radio.Extracted
 open Radio.Flow
-set_option maxRecDepth 12000
+set_option maxRecDepth 18000
 set_option maxHeartbeats 12000000
 """
 
@@ -227,7 +227,7 @@ checks += [
     ),
     (
         "passbandBeforeSkipping", "desktop", r"^fn scan::.*::search\(",
-        r" = usable_offset\(", r"ScanRange::next\(",
+        r"Vfo::dial_limits\(", r"ScanRange::next\(",
     ),
     (
         "validateBeforeListExport", "desktop", r"^fn (?:gui::)?bookmarks::.*::file\(",
@@ -553,6 +553,11 @@ checks += [
 # Follow the decoder, return stream and control boundaries in both GUI builds.
 for profile in ["desktop", "android"]:
     for name, fn, gate, op in [
+        ("ImportRate", r"gui::profile::load\(", r"validate_rate\(", r"Settings::validate\("),
+        ("BookmarkWidth", r"tune_bookmark\(", r"Mode::min_bandwidth\(", r"Vfo::set_mode\("),
+        ("ScanBounds", r"scan::.*::validate\(_1: ScanRange,", r"Vfo::dial_limits\(", r" = inside\("),
+        ("RecorderCommit", r"sink::.*::configure\(_1: &mut Recorders,", r"RangeInclusive::<f32>::contains", r"Recorders::commit\("),
+        ("SpyDevice", r"spyserver::.*::open\(_1: TcpStream,", r" = capabilities\(", r" = saved_settings\("),
         ("OccupiedBand", r"engine::select_frequency\(", r"Vfo::dial_limits\(", r"\(\(\*_\d+\)\.\d+: (?:i32|u64)\) = "),
         ("CenterBounds", r"engine::select_frequency\(", r"::checked_add_signed\(", r"\(\(\*_\d+\)\.0: u64\) = "),
         ("BookmarkFilter", r"tune_bookmark\(", r"\(\(\*_\d+\)\.\d+: u32\) = ", r"engine::select_frequency\("),
@@ -592,6 +597,10 @@ for profile in ["desktop", "android"]:
         checks.append((profile + name, profile, "^fn " + fn, gate, op))
 
 checks += [
+    ("ipadCenterCalculation", "ipad", r"^fn receiver\(",
+     r" = capture_center\(", r"Settings::validate\("),
+    ("ipadRecorderCommit", "ipad", r"^fn sink::.*::configure\(_1: &mut Recorders,",
+     r"RangeInclusive::<f32>::contains", r"Recorders::commit\("),
     ("ipadReceiverBeforeStart", "ipad", r"^fn sdr_begin::\{closure#0\}\(",
      r" = receiver\(", r"Session::start\("),
     ("ipadReceiverBeforeAdjustment", "ipad", r"^fn sdr_adjust::\{closure#0\}\(",
@@ -630,6 +639,7 @@ checks += [
 
 out = header()
 audit = []
+assert len({c[0] for c in checks}) == len(checks), "Duplicate Lean certificate name"
 for name, profile, fn, match, protected in checks:
     matched = [x for x in allMir[profile] if re.search(fn, x[0])]
     assert len(matched) == 1, (name, profile, fn, len(matched))

@@ -24,7 +24,7 @@
   [
     "desktopCaptureBeforeMix",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:520:1: 520:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:524:1: 524:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -57,7 +57,7 @@
   [
     "androidCaptureBeforeMix",
     "android",
-    "fn dsp::<impl at src/dsp.rs:520:1: 520:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:524:1: 524:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -135,7 +135,7 @@
   [
     "modeSaveBeforeRecall",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:214:1: 214:9>::set_mode(_1: &mut dsp::Vfo, _2: dsp::Mode) -> () {",
+    "fn dsp::<impl at src/dsp.rs:217:1: 217:9>::set_mode(_1: &mut dsp::Vfo, _2: dsp::Mode) -> () {",
     [
       6
     ],
@@ -165,7 +165,7 @@
   [
     "udpLimit",
     "desktop",
-    "fn sink::<impl at src/sink.rs:356:1: 356:13>::send(_1: &UdpSink, _2: impl Iterator<Item = Frame>, _3: stream::Sample, _4: bool, _5: usize) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:395:1: 395:13>::send(_1: &UdpSink, _2: impl Iterator<Item = Frame>, _3: stream::Sample, _4: bool, _5: usize) -> std::result::Result<(), anyhow::Error> {",
     [
       9
     ],
@@ -312,12 +312,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      975
+      1012
     ],
     [
-      1012,
-      1013,
-      1045
+      1049,
+      1050,
+      1082
     ]
   ],
   [
@@ -394,10 +394,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      854
+      891
     ],
     [
-      862
+      899
     ]
   ],
   [
@@ -430,12 +430,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1097,
-      1218,
-      1227
+      1134,
+      1255,
+      1264
     ],
     [
-      1287
+      1358
     ]
   ],
   [
@@ -443,16 +443,16 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1203
+      1240
     ],
     [
-      1207
+      1244
     ]
   ],
   [
     "passbandBeforeSkipping",
     "desktop",
-    "fn scan::<impl at src/scan.rs:103:1: 103:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
+    "fn scan::<impl at src/scan.rs:95:1: 95:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
     [
       1
     ],
@@ -535,13 +535,14 @@
       13
     ],
     [
-      45
+      56,
+      65
     ]
   ],
   [
     "scanValidation",
     "desktop",
-    "fn scan::<impl at src/scan.rs:103:1: 103:13>::new(_1: ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
+    "fn scan::<impl at src/scan.rs:95:1: 95:13>::new(_1: ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
     [
       0
     ],
@@ -554,10 +555,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1199
+      1236
     ],
     [
-      1200
+      1237
     ]
   ],
   [
@@ -579,7 +580,7 @@
   [
     "androidLiveConfig",
     "android",
-    "fn rtl::<impl at src/source.rs:791:5: 791:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:801:5: 801:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -590,7 +591,7 @@
   [
     "desktopLiveConfig",
     "desktop",
-    "fn rtl::<impl at src/source.rs:791:5: 791:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:801:5: 801:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -614,12 +615,12 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1133,
-      1254,
-      1263
+      1170,
+      1291,
+      1300
     ],
     [
-      1344
+      1415
     ]
   ],
   [
@@ -671,7 +672,7 @@
   [
     "usbReadBeforePeriodCheck",
     "android",
-    "fn rtl::<impl at src/source.rs:791:5: 791:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:801:5: 801:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       1
     ],
@@ -682,7 +683,7 @@
   [
     "usbPeriodCheckBeforeSuccess",
     "android",
-    "fn rtl::<impl at src/source.rs:791:5: 791:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:801:5: 801:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       13
     ],
@@ -715,7 +716,7 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:308:1: 308:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:311:1: 311:11>::start(_1: &mut gui::Radio) -> () {",
     [
       33
     ],
@@ -746,14 +747,14 @@
       208,
       213,
       238,
-      302,
-      306,
-      417,
-      608,
-      930,
-      1097,
-      1218,
-      1227
+      305,
+      309,
+      420,
+      611,
+      967,
+      1134,
+      1255,
+      1264
     ]
   ],
   [
@@ -781,7 +782,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:311:1: 311:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:321:1: 321:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -803,7 +804,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:308:1: 308:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:441:23: 441:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:311:1: 311:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:444:23: 444:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -819,25 +820,25 @@
       13
     ],
     [
-      182,
-      198
+      188,
+      204
     ]
   ],
   [
     "spyRate",
     "desktop",
-    "fn spyserver::<impl at src/spyserver.rs:66:1: 66:12>::open(_1: TcpStream, _2: &source::SourceConfig) -> std::result::Result<spyserver::Client, anyhow::Error> {",
+    "fn spyserver::<impl at src/spyserver.rs:91:1: 91:12>::open(_1: TcpStream, _2: &source::SourceConfig) -> std::result::Result<spyserver::Client, anyhow::Error> {",
     [
-      18
+      24
     ],
     [
-      41,
-      44,
-      52,
-      56,
-      65,
-      73,
-      76
+      48,
+      51,
+      59,
+      63,
+      69,
+      76,
+      79
     ]
   ],
   [
@@ -858,14 +859,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      936,
-      951
+      973,
+      988
     ],
     [
-      1097,
-      1218,
-      1227,
-      1308
+      1134,
+      1255,
+      1264,
+      1379
     ]
   ],
   [
@@ -873,13 +874,13 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      302,
-      306,
-      608
+      305,
+      309,
+      611
     ],
     [
-      936,
-      951
+      973,
+      988
     ]
   ],
   [
@@ -899,10 +900,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1104
+      1141
     ],
     [
-      1116
+      1153
     ]
   ],
   [
@@ -988,10 +989,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1140
+      1177
     ],
     [
-      1152
+      1189
     ]
   ],
   [
@@ -1166,18 +1167,18 @@
     "desktop",
     "fn import_source(_1: &serde_json::Value, _2: &mut engine::Settings, _3: impl Fn(&str) -> Result<Value>) -> std::result::Result<(), anyhow::Error> {",
     [
-      308
+      349
     ],
     [
-      319,
-      327,
-      329
+      360,
+      368,
+      370
     ]
   ],
   [
     "desktopLowIfIndex",
     "desktop",
-    "fn source::<impl at src/source.rs:298:1: 298:14>::low_if(_1: &Hardware) -> std::option::Option<(i32, i32, u32, u32)> {",
+    "fn source::<impl at src/source.rs:308:1: 308:14>::low_if(_1: &Hardware) -> std::option::Option<(i32, i32, u32, u32)> {",
     [
       0
     ],
@@ -1334,18 +1335,18 @@
     "android",
     "fn import_source(_1: &serde_json::Value, _2: &mut engine::Settings, _3: impl Fn(&str) -> Result<Value>) -> std::result::Result<(), anyhow::Error> {",
     [
-      312
+      353
     ],
     [
-      323,
-      331,
-      333
+      364,
+      372,
+      374
     ]
   ],
   [
     "androidLowIfIndex",
     "android",
-    "fn source::<impl at src/source.rs:298:1: 298:14>::low_if(_1: &Hardware) -> std::option::Option<(i32, i32, u32, u32)> {",
+    "fn source::<impl at src/source.rs:308:1: 308:14>::low_if(_1: &Hardware) -> std::option::Option<(i32, i32, u32, u32)> {",
     [
       0
     ],
@@ -1656,6 +1657,63 @@
     ]
   ],
   [
+    "desktopImportRate",
+    "desktop",
+    "fn gui::profile::load(_1: &std::path::Path) -> std::result::Result<gui::Preferences, anyhow::Error> {",
+    [
+      72
+    ],
+    [
+      271
+    ]
+  ],
+  [
+    "desktopBookmarkWidth",
+    "desktop",
+    "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
+    [
+      2
+    ],
+    [
+      10
+    ]
+  ],
+  [
+    "desktopScanBounds",
+    "desktop",
+    "fn scan::<impl at src/scan.rs:38:1: 38:15>::validate(_1: ScanRange, _2: &Tuning, _3: usize, _4: u32, _5: bool) -> std::result::Result<(), anyhow::Error> {",
+    [
+      35
+    ],
+    [
+      41,
+      45
+    ]
+  ],
+  [
+    "desktopRecorderCommit",
+    "desktop",
+    "fn sink::<impl at src/sink.rs:139:1: 139:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
+    [
+      11,
+      13
+    ],
+    [
+      72
+    ]
+  ],
+  [
+    "desktopSpyDevice",
+    "desktop",
+    "fn spyserver::<impl at src/spyserver.rs:91:1: 91:12>::open(_1: TcpStream, _2: &source::SourceConfig) -> std::result::Result<spyserver::Client, anyhow::Error> {",
+    [
+      6
+    ],
+    [
+      12
+    ]
+  ],
+  [
     "desktopOccupiedBand",
     "desktop",
     "fn engine::select_frequency(_1: &mut Tuning, _2: usize, _3: u64, _4: u32, _5: bool) -> bool {",
@@ -1683,10 +1741,10 @@
     "desktop",
     "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
     [
-      5
+      12
     ],
     [
-      8
+      15
     ]
   ],
   [
@@ -1705,10 +1763,10 @@
     "desktop",
     "fn parse_dial(_1: &str) -> std::option::Option<u64> {",
     [
-      15
+      40
     ],
     [
-      18
+      42
     ]
   ],
   [
@@ -1822,7 +1880,7 @@
   [
     "desktopSpyGain",
     "desktop",
-    "fn spyserver::<impl at src/spyserver.rs:135:1: 135:23>::configure_hardware(_1: &mut spyserver::Client, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn spyserver::<impl at src/spyserver.rs:159:1: 159:23>::configure_hardware(_1: &mut spyserver::Client, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       7
     ],
@@ -1834,7 +1892,7 @@
   [
     "desktopSpyFinite",
     "desktop",
-    "fn spyserver::<impl at src/spyserver.rs:135:1: 135:23>::configure_hardware(_1: &mut spyserver::Client, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn spyserver::<impl at src/spyserver.rs:159:1: 159:23>::configure_hardware(_1: &mut spyserver::Client, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       1
     ],
@@ -2059,6 +2117,63 @@
     ]
   ],
   [
+    "androidImportRate",
+    "android",
+    "fn gui::profile::load(_1: &std::path::Path) -> std::result::Result<gui::Preferences, anyhow::Error> {",
+    [
+      72
+    ],
+    [
+      271
+    ]
+  ],
+  [
+    "androidBookmarkWidth",
+    "android",
+    "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
+    [
+      2
+    ],
+    [
+      10
+    ]
+  ],
+  [
+    "androidScanBounds",
+    "android",
+    "fn scan::<impl at src/scan.rs:38:1: 38:15>::validate(_1: ScanRange, _2: &Tuning, _3: usize, _4: u32, _5: bool) -> std::result::Result<(), anyhow::Error> {",
+    [
+      35
+    ],
+    [
+      41,
+      45
+    ]
+  ],
+  [
+    "androidRecorderCommit",
+    "android",
+    "fn sink::<impl at src/sink.rs:139:1: 139:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
+    [
+      11,
+      13
+    ],
+    [
+      72
+    ]
+  ],
+  [
+    "androidSpyDevice",
+    "android",
+    "fn spyserver::<impl at src/spyserver.rs:91:1: 91:12>::open(_1: TcpStream, _2: &source::SourceConfig) -> std::result::Result<spyserver::Client, anyhow::Error> {",
+    [
+      6
+    ],
+    [
+      12
+    ]
+  ],
+  [
     "androidOccupiedBand",
     "android",
     "fn engine::select_frequency(_1: &mut Tuning, _2: usize, _3: u64, _4: u32, _5: bool) -> bool {",
@@ -2086,10 +2201,10 @@
     "android",
     "fn tune_bookmark(_1: &mut Tuning, _2: usize, _3: &gui::Bookmark, _4: u32, _5: bool, _6: bool) -> bool {",
     [
-      5
+      12
     ],
     [
-      8
+      15
     ]
   ],
   [
@@ -2108,10 +2223,10 @@
     "android",
     "fn parse_dial(_1: &str) -> std::option::Option<u64> {",
     [
-      15
+      40
     ],
     [
-      18
+      42
     ]
   ],
   [
@@ -2225,7 +2340,7 @@
   [
     "androidSpyGain",
     "android",
-    "fn spyserver::<impl at src/spyserver.rs:135:1: 135:23>::configure_hardware(_1: &mut spyserver::Client, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn spyserver::<impl at src/spyserver.rs:159:1: 159:23>::configure_hardware(_1: &mut spyserver::Client, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       7
     ],
@@ -2237,7 +2352,7 @@
   [
     "androidSpyFinite",
     "android",
-    "fn spyserver::<impl at src/spyserver.rs:135:1: 135:23>::configure_hardware(_1: &mut spyserver::Client, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn spyserver::<impl at src/spyserver.rs:159:1: 159:23>::configure_hardware(_1: &mut spyserver::Client, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       1
     ],
@@ -2462,9 +2577,32 @@
     ]
   ],
   [
+    "ipadCenterCalculation",
+    "ipad",
+    "fn receiver(_1: u32, _2: u32, _3: f32, _4: i32, _5: source::Input) -> std::result::Result<Settings, anyhow::Error> {",
+    [
+      23
+    ],
+    [
+      34
+    ]
+  ],
+  [
+    "ipadRecorderCommit",
+    "ipad",
+    "fn sink::<impl at src/sink.rs:139:1: 139:15>::configure(_1: &mut Recorders, _2: Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
+    [
+      11,
+      13
+    ],
+    [
+      72
+    ]
+  ],
+  [
     "ipadReceiverBeforeStart",
     "ipad",
-    "fn sdr_begin::{closure#0}(_1: {closure@src/ipad/app.rs:49:11: 49:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
+    "fn sdr_begin::{closure#0}(_1: {closure@src/ipad/app.rs:50:11: 50:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
     [
       15
     ],
@@ -2475,7 +2613,7 @@
   [
     "ipadReceiverBeforeAdjustment",
     "ipad",
-    "fn sdr_adjust::{closure#0}(_1: {closure@src/ipad/app.rs:91:11: 91:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
+    "fn sdr_adjust::{closure#0}(_1: {closure@src/ipad/app.rs:92:11: 92:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
     [
       4
     ],
@@ -2597,7 +2735,7 @@
   [
     "ipadCaptureBeforeMix",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:520:1: 520:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:524:1: 524:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
     [
       5
     ],

@@ -1,9 +1,6 @@
 //! Scan against received sample time. Display latency and queued old meters
 //! cannot advance the scanner or hold the next channel open.
-use crate::{
-    dsp::{Mode, Vfo},
-    engine::Tuning,
-};
+use crate::engine::Tuning;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -35,14 +32,8 @@ impl Default for ScanRange {
         }
     }
 }
-// A sideband occupies the full bandwidth on one side of the dial, plus
-// the 150 Hz carrier guard. Keep the complete passband inside the capture.
-fn usable_offset(v: &Vfo, rate: u32) -> Option<u64> {
-    let radius = match v.mode {
-        Mode::USB | Mode::LSB => u64::from(v.bandwidth) + 150,
-        _ => u64::from(v.bandwidth).div_ceil(2),
-    };
-    (u64::from(rate) / 2).checked_sub(radius)
+fn inside(hz: u64, center: u64, limits: (i64, i64)) -> bool {
+    (i128::from(limits.0)..=i128::from(limits.1)).contains(&(i128::from(hz) - i128::from(center)))
 }
 impl ScanRange {
     fn last(self) -> u64 {
@@ -79,10 +70,10 @@ impl ScanRange {
                 "Use at least 550 ms dwell for CTCSS squelch"
             );
         }
-        let edge = usable_offset(v, rate).context("Channel is wider than input")?;
+        let limits = v.dial_limits(rate).context("Channel is wider than input")?;
         if !tunable {
             ensure!(
-                self.start.abs_diff(t.center) <= edge && self.stop.abs_diff(t.center) <= edge,
+                inside(self.start, t.center, limits) && inside(self.last(), t.center, limits),
                 "Scan range exceeds this input's passband"
             );
         }
@@ -92,6 +83,7 @@ impl ScanRange {
 
 pub(crate) struct Scanner {
     range: ScanRange,
+    tunable: bool,
     pub index: usize,
     pub hz: u64,
     pub pending: bool,
@@ -113,6 +105,7 @@ impl Scanner {
         let dwell = samples(range.dwell_ms);
         Ok(Self {
             range,
+            tunable,
             index,
             hz: if range.reverse {
                 range.last()
@@ -126,15 +119,9 @@ impl Scanner {
             until: dwell,
         })
     }
-    pub fn tune(&mut self, t: &mut Tuning, rate: u32) {
-        let v = &mut t.vfos[self.index];
-        if self.hz.abs_diff(t.center) > usable_offset(v, rate).unwrap_or(0) {
-            t.center = self.hz;
-            v.offset = 0;
-        } else {
-            v.offset = (self.hz as i128 - t.center as i128) as i32;
-        }
+    pub fn tune(&mut self, t: &mut Tuning, rate: u32) -> bool {
         self.pending = false;
+        crate::engine::select_frequency(t, self.index, self.hz, rate, self.tunable)
     }
     pub fn direction(&mut self, reverse: bool) {
         self.range.reverse = reverse;
@@ -147,7 +134,7 @@ impl Scanner {
     /// Bound work even for excessively dense grids or very wide channels.
     pub fn search(&mut self, bins: &[f32], t: &Tuning, rate: u32) {
         let v = &t.vfos[self.index];
-        let Some(edge) = usable_offset(v, rate) else {
+        let Some(limits) = v.dial_limits(rate) else {
             return;
         };
         if bins.is_empty() || rate == 0 {
@@ -158,7 +145,7 @@ impl Scanner {
             (v.bandwidth as f64 * self.range.passband_pct as f64 * 0.005 * scale).ceil() as usize;
         let mut budget = bins.len().saturating_mul(3);
         let first = self.hz;
-        while self.hz.abs_diff(t.center) <= edge {
+        while inside(self.hz, t.center, limits) {
             let offset =
                 (self.hz as i128 - t.center as i128) as f64 + v.mode.shift(v.bandwidth) as f64;
             let index = (bins.len() as f64 / 2. + offset * scale).round() as usize;
@@ -269,5 +256,46 @@ mod tests {
         assert_eq!(t.vfos[0].offset, 10000);
         s.observe(4800, -10., false);
         assert_eq!(s.hz, r.start);
+    }
+}
+
+#[test]
+fn sideband_limits_are_shared_by_scan_search_and_tuning() {
+    use crate::dsp::Mode;
+    for (mode, left, right) in [(Mode::USB, -24000, 21150), (Mode::LSB, -21150, 24000)] {
+        let mut t = Tuning::default();
+        t.vfos[0].mode = mode;
+        t.vfos[0].bandwidth = 2700;
+        let center = t.center;
+        for delta in [left - 1, left, left + 1, right - 1, right, right + 1] {
+            let hz = center.checked_add_signed(delta).unwrap();
+            let plan = ScanRange {
+                start: hz,
+                stop: hz,
+                step: 1,
+                ..Default::default()
+            };
+            assert_eq!(
+                plan.validate(&t, 0, 48000, false).is_ok(),
+                (left..=right).contains(&delta)
+            );
+        }
+        let reverse = mode == Mode::LSB;
+        let plan = ScanRange {
+            start: center.checked_add_signed(left).unwrap(),
+            stop: center.checked_add_signed(right).unwrap(),
+            step: 150,
+            fft_search: true,
+            reverse,
+            ..Default::default()
+        };
+        let mut scan = Scanner::new(plan, 0, 48000, &t, false).unwrap();
+        let mut bins = [-100.; 480];
+        bins[240] = -10.;
+        scan.search(&bins, &t, 48000);
+        assert_ne!(scan.hz, if reverse { plan.last() } else { plan.start });
+        assert!(scan.tune(&mut t, 48000));
+        assert_eq!(t.center, center);
+        assert!(t.vfos[0].in_capture(48000));
     }
 }

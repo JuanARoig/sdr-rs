@@ -51,6 +51,10 @@ impl Window {
     }
 }
 
+fn capture_center(hz: u32) -> u32 {
+    hz.saturating_sub(OFFSET).max(24_000_000)
+}
+
 fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<Settings> {
     ensure!(
         (24_000_000..=1_766_000_000).contains(&hz),
@@ -61,7 +65,7 @@ fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<
     let mode = *Mode::ALL
         .get(mode as usize)
         .ok_or_else(|| anyhow::anyhow!("Invalid mode"))?;
-    let offset = OFFSET.min(hz - 24_000_000);
+    let offset = hz - capture_center(hz);
     let center = u64::from(hz - offset);
     let mut settings = Settings {
         fft: FFT,
@@ -154,5 +158,93 @@ mod tests {
         assert!(receiver(99_900_000, 8, 0., 0, Input::Rtl).is_err());
         assert!(receiver(99_900_000, 1, f32::NAN, 0, Input::Rtl).is_err());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod model_comparison {
+    use super::*;
+    use crate::engine::{Tuning, select_frequency};
+
+    #[test]
+    #[ignore = "run via verification/compare.sh with fresh Lean results"]
+    fn lean_vs_rust() {
+        let path = std::path::Path::new("verification/logs/vectors.txt");
+        let (mut rings, mut tunings, mut centers) = (0, 0, 0);
+        for row in std::fs::read_to_string(path).unwrap().lines() {
+            let v = row.split_whitespace().collect::<Vec<_>>();
+            let n = |i: usize| v[i].parse::<u64>().unwrap();
+            match v[0] {
+                "r" => {
+                    let w = Window::plan(n(1), n(2), n(3) as usize).unwrap();
+                    assert_eq!((w.start, w.end), (n(4), n(5)), "{row}");
+                    assert_eq!(
+                        w.spans(),
+                        (n(6) as usize, n(7) as usize, n(8) as usize),
+                        "{row}"
+                    );
+                    rings += 1;
+                }
+                "i" => {
+                    let s = receiver(n(1) as u32, 1, 0.45, -1, Input::Rtl).unwrap();
+                    assert_eq!(
+                        (s.tuning.center, s.tuning.vfos[0].offset),
+                        (n(2), n(3) as i32),
+                        "{row}"
+                    );
+                    centers += 1;
+                }
+                "t" => {
+                    let mut t = Tuning {
+                        center: n(4),
+                        ..Default::default()
+                    };
+                    let vfo = &mut t.vfos[0];
+                    vfo.mode = Mode::ALL[n(1) as usize];
+                    vfo.bandwidth = n(2) as u32;
+                    vfo.offset = -13;
+                    let ok = select_frequency(&mut t, 0, n(5), n(3) as u32, v[6] == "true");
+                    if v[6] == "false" {
+                        let range = crate::scan::ScanRange {
+                            start: n(5),
+                            stop: n(5),
+                            ..Default::default()
+                        };
+                        assert_eq!(
+                            range.validate(&t, 0, n(3) as u32, false).is_ok(),
+                            v[7] == "true",
+                            "scan: {row}"
+                        );
+                    }
+                    assert_eq!(
+                        (ok, t.center, t.vfos[0].offset),
+                        (v[7] == "true", n(8), v[9].parse::<i32>().unwrap()),
+                        "{row}"
+                    );
+                    tunings += 1;
+                }
+                _ => panic!("unknown reference {row}"),
+            }
+        }
+        println!("matched Lean: {rings} ring windows, {tunings} tunings, {centers} iPad centers");
+        assert_eq!((rings, tunings, centers), (900, 5280, 8));
+    }
+
+    #[test]
+    fn ipad_iq_name_should_preserve_capture_center() {
+        for hz in [
+            24_000_000,
+            24_000_001,
+            24_245_000,
+            99_900_000,
+            1_766_000_000,
+        ] {
+            let s = receiver(hz, 1, 0.45, -1, Input::Rtl).unwrap();
+            let name = format!("IQ_{}_WFM_1781000000000.wav", capture_center(hz));
+            assert_eq!(
+                crate::source::recording_center(&name),
+                Some(s.source.center)
+            );
+        }
     }
 }

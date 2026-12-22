@@ -281,7 +281,7 @@ fn answer(request: &str, t: &mut Tuning, rate: u32, can_tune: bool, index: usize
                 let hz = t.center.saturating_add_signed(old.offset.into());
                 t.vfos[index].set_mode(found);
                 if let Some(bw) = args.next().and_then(|s| s.parse::<u32>().ok())
-                    && (100..=350000).contains(&bw)
+                    && (found.min_bandwidth()..=350000).contains(&bw)
                 {
                     t.vfos[index].bandwidth = bw;
                 }
