@@ -16,6 +16,38 @@ const LABELS: [&str; 9] = [
     "Decoders",
     "Setup and plugins",
 ];
+fn recorder_template_controls(
+    ui: &mut Ui,
+    job: &mut crate::options::RecorderProfile,
+    tuning: &crate::engine::Tuning,
+    dir: &str,
+    note: &mut String,
+) {
+    field(ui, "WAV template", &mut job.template);
+    ui.checkbox(&mut job.utc, "UTC time");
+    ui.checkbox(&mut job.baseband, "Baseband file");
+    if ui.button("Generate file name").clicked() {
+        match crate::sink::recording_name_for(
+            &job.template,
+            job.utc,
+            !job.baseband,
+            tuning,
+            job.options.vfo,
+            SystemTime::now(),
+        ) {
+            Ok(name) => {
+                let path = PathBuf::from(dir).join(name).to_string_lossy().into_owned();
+                if job.baseband {
+                    job.iq = path;
+                } else {
+                    job.audio = path;
+                }
+            }
+            Err(e) => *note = e.to_string(),
+        }
+    }
+}
+
 fn field(ui: &mut Ui, label: &str, text: &mut String) {
     ui.label(label);
     ui.add(TextEdit::singleline(text).desired_width(ui.available_width()));
@@ -81,21 +113,21 @@ impl Radio {
             let t = &mut s.tuning;
             if t.vfos.len() > 5 {
                 ComboBox::from_id_salt("receiver_selector")
-                    .selected_text(format!("VFO {}", self.active + 1))
+                    .selected_text(t.vfos[self.active].label(self.active))
                     .show_ui(ui, |ui| {
                         ui.set_width(112.);
                         ui.spacing_mut().item_spacing.y = 3.;
-                        for i in 0..t.vfos.len() {
-                            ui.selectable_value(&mut self.active, i, format!("VFO {}", i + 1));
+                        for (i, receiver) in t.vfos.iter().enumerate() {
+                            ui.selectable_value(&mut self.active, i, receiver.label(i));
                         }
                     });
             } else {
-                for i in 0..t.vfos.len() {
+                for (i, receiver) in t.vfos.iter().enumerate() {
                     let [r, g, b] = self.prefs.colors[i];
                     ui.selectable_value(
                         &mut self.active,
                         i,
-                        RichText::new(format!("VFO {}", i + 1)).color(Color32::from_rgb(r, g, b)),
+                        RichText::new(receiver.label(i)).color(Color32::from_rgb(r, g, b)),
                     );
                 }
             }
@@ -406,6 +438,24 @@ impl Radio {
                 for (i, r) in routes.iter_mut().enumerate() {
                     ui.push_id(("stream", i), |ui| {
                         ui.horizontal_wrapped(|ui| {
+                            ui.label(if live {
+                                self.stream_status.get(&i).copied().unwrap_or("Idle")
+                            } else {
+                                "Idle"
+                            });
+                            let mut custom = r.packet != 0;
+                            if ui.checkbox(&mut custom, "Packet size").changed() {
+                                r.packet = if custom { x.udp_packet } else { 0 };
+                            }
+                            if custom {
+                                ui.add(
+                                    DragValue::new(&mut r.packet)
+                                        .range(8..=65507)
+                                        .suffix(" bytes"),
+                                );
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
                             if r.vfo != 0 {
                                 ui.add(
                                     DragValue::new(&mut r.vfo)
@@ -540,18 +590,53 @@ impl Radio {
                 "Remote recording folder (optional)",
                 &mut x.rig_record_dir,
             );
-            ComboBox::from_label("Rigctl recorder")
-                .selected_text(if x.rig_recorder == 0 {
-                    "Main".into()
-                } else {
-                    format!("Recorder {}", x.rig_recorder)
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut x.rig_recorder, 0, "Main");
-                    for i in 1..=x.recorders.len() {
-                        ui.selectable_value(&mut x.rig_recorder, i, format!("Recorder {i}"));
+            let mut meteor = vec![];
+            if x.decoder == crate::decoder::Kind::Meteor {
+                meteor.push((0, &x.decoder_name));
+            }
+            for (idx, job) in x.decoders.iter().enumerate() {
+                if job.enabled && job.decoder == crate::decoder::Kind::Meteor {
+                    meteor.push((idx + 1, &job.name));
+                }
+            }
+            if !meteor.is_empty() || x.rig_meteor.is_some() {
+                ComboBox::from_label("Satellite pass recording")
+                    .selected_text(
+                        x.rig_meteor
+                            .map_or_else(|| "WAV".into(), |id| format!("Meteor {id}")),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut x.rig_meteor, None, "WAV");
+                        for (id, name) in meteor {
+                            ui.selectable_value(
+                                &mut x.rig_meteor,
+                                Some(id),
+                                format!("Meteor {id} {name}"),
+                            );
+                        }
+                    });
+            }
+            if x.rig_meteor.is_none() {
+                let label = |i: usize| {
+                    if i == 0 {
+                        format!("Main {}", x.recorder_name)
+                    } else {
+                        format!(
+                            "Recorder {i} {}",
+                            x.recorders.get(i - 1).map_or("", |job| job.name.as_str())
+                        )
                     }
-                });
+                };
+                ComboBox::from_label("Rigctl recorder")
+                    .selected_text(label(x.rig_recorder))
+                    .show_ui(ui, |ui| {
+                        for i in 0..=x.recorders.len() {
+                            ui.selectable_value(&mut x.rig_recorder, i, label(i));
+                        }
+                    });
+            } else {
+                ui.small("AOS starts a new symbol file. LOS stops recording.");
+            }
             field(ui, "Rigctl bind address", &mut s.rigctl);
             ui.collapsing("Rigctl permissions", |ui| {
                 ui.checkbox(&mut x.rig_lock_frequency, "Lock VFO frequency");
@@ -569,7 +654,7 @@ impl Radio {
             if i == 0 {
                 "Server VFO 1, client center".into()
             } else {
-                format!("VFO {i}")
+                s.tuning.vfos[i - 1].label(i - 1)
             }
         };
         ComboBox::from_label("Rig target")
@@ -1145,6 +1230,7 @@ impl Radio {
     }
     fn channel_controls(&mut self, ui: &mut Ui) {
         let v = &mut self.prefs.settings.tuning.vfos[self.active];
+        field(ui, "Receiver name", &mut v.name);
         ui.horizontal(|ui| {
             ui.label("Offset");
             let step = match v.snap_hz {
@@ -1367,14 +1453,22 @@ impl Radio {
         }
     }
     fn record_controls(&mut self, ui: &mut Ui) {
+        field(
+            ui,
+            "Recorder name",
+            &mut self.prefs.settings.extra.recorder_name,
+        );
         if let Some(session) = &self.session {
             let s = &mut self.prefs.settings;
             for (i, m) in self.meters.iter().enumerate() {
                 ui.push_id(("meter", i), |ui| {
                     let name = if i == 0 {
-                        "Main recorder".into()
+                        format!("Main recorder {}", s.extra.recorder_name)
                     } else {
-                        format!("Recorder {i}")
+                        format!(
+                            "Recorder {i} {}",
+                            s.extra.recorders.get(i - 1).map_or("", |j| j.name.as_str())
+                        )
                     };
                     if m.recording {
                         let t = m.seconds as u64;
@@ -1395,7 +1489,8 @@ impl Radio {
                     if i == 0 {
                         return;
                     }
-                    if s.extra.rig_recorder == i
+                    if s.extra.rig_meteor.is_none()
+                        && s.extra.rig_recorder == i
                         && !s.rigctl.is_empty()
                         && !s.extra.rig_record_dir.is_empty()
                     {
@@ -1428,13 +1523,19 @@ impl Radio {
                 }
                 s.extra.recorders.push(crate::options::RecorderProfile {
                     options: s.recording,
+                    template: self.prefs.record_template.clone(),
+                    utc: self.prefs.record_utc,
+                    baseband: self.prefs.record_baseband,
                     ..Default::default()
                 });
             }
             let mut remove = None;
             for (i, job) in s.extra.recorders.iter_mut().enumerate() {
-                ui.collapsing(format!("Recorder {}", i + 1), |ui| {
-                    if s.extra.rig_recorder == i + 1
+                let header = egui::CollapsingHeader::new(format!("Recorder {} {}", i + 1, job.name))
+                    .id_salt(("recorder", i));
+                header.show(ui, |ui| {
+                    field(ui, "Recorder name", &mut job.name);
+                    if s.extra.rig_meteor.is_none() && s.extra.rig_recorder == i + 1
                         && !s.rigctl.is_empty()
                         && !s.extra.rig_record_dir.is_empty()
                     {
@@ -1456,14 +1557,15 @@ impl Radio {
                         ui.checkbox(&mut job.enabled, "Record on Start");
                         field(ui, "New audio WAV", &mut job.audio);
                         field(ui, "New I/Q WAV", &mut job.iq);
+                        recorder_template_controls(ui, job, &s.tuning, &self.prefs.record_dir, &mut self.note);
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut job.options.vfo, None, "Mix");
-                        for j in 0..s.tuning.vfos.len() {
+                        for (j,receiver) in s.tuning.vfos.iter().enumerate() {
                             ui.selectable_value(
                                 &mut job.options.vfo,
                                 Some(j),
-                                format!("VFO {}", j + 1),
+                                receiver.label(j),
                             );
                         }
                     });
@@ -1478,8 +1580,9 @@ impl Radio {
                             }
                         });
                     }
+                    ui.checkbox(&mut job.options.muted, "Mute recording");
                     ui.checkbox(&mut job.options.mono, "Mono");
-                    ui.add(Slider::new(&mut job.options.gain_db, -60.0..=24.).text("Gain (dB)"));
+                    ui.add(Slider::new(&mut job.options.gain_db, -120.0..=24.).text("Gain (dB)"));
                     let removable = self.session.is_none() || i >= s.extra.rig_recorder;
                     if ui.add_enabled(removable, Button::new("Remove recorder")).clicked() {
                         remove = Some(i);
@@ -1503,15 +1606,18 @@ impl Radio {
         ui.add_enabled_ui(self.recording == Paths::default(), |ui| {
             let options = &mut self.prefs.settings.recording;
             ComboBox::from_label("Record audio")
-                .selected_text(
-                    options
-                        .vfo
-                        .map_or("Mix".to_owned(), |i| format!("VFO {}", i.saturating_add(1))),
-                )
+                .selected_text(options.vfo.map_or("Mix".to_owned(), |i| {
+                    self.prefs
+                        .settings
+                        .tuning
+                        .vfos
+                        .get(i)
+                        .map_or_else(|| "Unavailable".to_string(), |v| v.label(i))
+                }))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut options.vfo, None, "Mix");
-                    for i in 0..self.prefs.settings.tuning.vfos.len() {
-                        ui.selectable_value(&mut options.vfo, Some(i), format!("VFO {}", i + 1));
+                    for (i, receiver) in self.prefs.settings.tuning.vfos.iter().enumerate() {
+                        ui.selectable_value(&mut options.vfo, Some(i), receiver.label(i));
                     }
                 });
             for (label, enc) in [
@@ -1527,10 +1633,11 @@ impl Radio {
                     });
             }
             ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut options.muted, "Mute recording");
                 ui.checkbox(&mut options.mono, "Mono audio");
                 ui.checkbox(&mut options.skip_silence, "Skip silence");
             });
-            ui.add(Slider::new(&mut options.gain_db, -60.0..=24.).text("Audio gain · dB"));
+            ui.add(Slider::new(&mut options.gain_db, -120.0..=24.).text("Audio gain · dB"));
             if options.skip_silence {
                 ui.add(Slider::new(&mut options.threshold_db, -110.0..=0.).text("Gate dBFS"));
                 ui.add(
@@ -1545,10 +1652,15 @@ impl Radio {
         field(ui, "WAV file name", &mut self.prefs.record_template);
         ui.small("{kind}  {date}  {time}  {ms}  {hz}  {vfo}  {mode}");
         ui.checkbox(&mut self.prefs.record_utc, "UTC time");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Default recording");
+            ui.selectable_value(&mut self.prefs.record_baseband, false, "Audio");
+            ui.selectable_value(&mut self.prefs.record_baseband, true, "Baseband");
+        });
         match crate::sink::recording_name(
             &self.prefs.record_template,
             self.prefs.record_utc,
-            true,
+            !self.prefs.record_baseband,
             &self.prefs.settings,
             SystemTime::now(),
         ) {
@@ -1563,14 +1675,27 @@ impl Radio {
             self.session.is_some() && !self.stopping && !self.preparing,
             |ui| {
                 ui.horizontal(|ui| {
-                    for (audio, label) in [(true, "Audio"), (false, "Baseband")] {
+                    let mut choices = [(true, "Audio"), (false, "Baseband")];
+                    if self.prefs.record_baseband {
+                        choices.reverse();
+                    }
+                    for (audio, label) in choices {
                         let file = if audio {
                             &mut self.recording.audio
                         } else {
                             &mut self.recording.iq
                         };
                         if ui
-                            .selectable_label(file.is_some(), format!("● {label}"))
+                            .selectable_label(
+                                file.is_some(),
+                                if file.is_some() {
+                                    format!("Stop {label}")
+                                } else if audio != self.prefs.record_baseband {
+                                    format!("Record {label}")
+                                } else {
+                                    label.to_owned()
+                                },
+                            )
                             .clicked()
                         {
                             *file = if file.is_some() {
@@ -1808,6 +1933,7 @@ impl Radio {
             let t = &mut self.prefs.settings.tuning;
             let colors = &mut self.prefs.colors;
             let x = &mut self.prefs.settings.extra;
+            field(ui, "Decoder name", &mut x.decoder_name);
             Self::decoder_settings(ui, x, t, colors);
             if let Some(session) = &self.session
                 && ui.button("Apply main decoder").clicked()
@@ -1821,6 +1947,7 @@ impl Radio {
             }
             if x.decoders.len() < 16 && ui.button("Add decoder").clicked() {
                 let mut job = crate::options::DecoderProfile::capture(x);
+                job.name.clear();
                 job.decoder_out.clear();
                 job.falcon_log.clear();
                 job.falcon_live = false;
@@ -1831,40 +1958,48 @@ impl Radio {
             }
             let mut remove = None;
             for (i, job) in x.decoders.iter_mut().enumerate() {
-                ui.collapsing(
-                    format!(
-                        "Decoder {} · {:?} · VFO {}",
-                        i + 1,
-                        job.decoder,
-                        job.decoder_vfo
-                    ),
-                    |ui| {
-                        ui.checkbox(&mut job.enabled, "Enabled");
-                        let mut opt = job.options();
-                        Self::decoder_settings(ui, &mut opt, t, colors);
-                        let enabled = job.enabled;
-                        *job = crate::options::DecoderProfile::capture(&opt);
-                        job.enabled = enabled;
-                        if let Some(session) = &self.session
-                            && ui
-                                .button(if job.enabled {
-                                    "Start or apply decoder"
-                                } else {
-                                    "Stop decoder"
-                                })
-                                .clicked()
-                        {
-                            let _ = session
-                                .commands
-                                .send(Control::SetDecoder(i + 1, Box::new(job.clone())));
-                            self.decoded.remove(&(i + 1));
-                            self.preview.remove(&(i + 1));
-                        }
-                        if ui.button("Remove decoder").clicked() {
-                            remove = Some(i);
-                        }
-                    },
-                );
+                egui::CollapsingHeader::new(format!(
+                    "Decoder {} {} {:?} VFO {}",
+                    i + 1,
+                    job.name,
+                    job.decoder,
+                    job.decoder_vfo
+                ))
+                .id_salt(("decoder", i))
+                .show(ui, |ui| {
+                    ui.checkbox(&mut job.enabled, "Enabled");
+                    let mut opt = job.options();
+                    field(ui, "Decoder name", &mut opt.decoder_name);
+                    Self::decoder_settings(ui, &mut opt, t, colors);
+                    let enabled = job.enabled;
+                    *job = crate::options::DecoderProfile::capture(&opt);
+                    job.enabled = enabled;
+                    if let Some(session) = &self.session
+                        && ui
+                            .button(if job.enabled {
+                                "Start or apply decoder"
+                            } else {
+                                "Stop decoder"
+                            })
+                            .clicked()
+                    {
+                        let _ = session
+                            .commands
+                            .send(Control::SetDecoder(i + 1, Box::new(job.clone())));
+                        self.decoded.remove(&(i + 1));
+                        self.preview.remove(&(i + 1));
+                    }
+                    if ui
+                        .add_enabled(
+                            self.session.is_none()
+                                || x.rig_meteor.is_none_or(|target| target < i + 1),
+                            Button::new("Remove decoder"),
+                        )
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                });
             }
             if let Some(i) = remove {
                 if let Some(session) = &self.session {
@@ -1873,6 +2008,13 @@ impl Radio {
                     self.decoded.retain(|id, _| *id <= i);
                     self.preview.retain(|id, _| *id <= i);
                 }
+                x.rig_meteor = x.rig_meteor.and_then(|id| {
+                    if id == i + 1 {
+                        None
+                    } else {
+                        Some(id - usize::from(id > i + 1))
+                    }
+                });
                 x.decoders.remove(i);
             }
         });
@@ -1885,11 +2027,81 @@ impl Radio {
                     continue;
                 }
                 ui.push_id(("decoder-live", i), |ui| {
-                    ui.label(format!("Decoder {i}"));
+                    let name = if i == 0 {
+                        &x.decoder_name
+                    } else {
+                        &x.decoders[i - 1].name
+                    };
+                    ui.label(format!("Decoder {i} {name}"));
                     let send = |cmd| {
                         let _ = session.commands.send(Control::Decoder(i, cmd));
                     };
                     match live.state {
+                        Monitor::Symbols {
+                            ref values,
+                            speech,
+                            count,
+                            missed,
+                            ref history,
+                        } => {
+                            if speech {
+                                ui.label(format!("M17   {count} frames   {missed} missed"));
+                            } else {
+                                ui.label(format!(
+                                    "Falcon 9   {count} packets   {missed} skipped in preview"
+                                ));
+                            }
+                            let mut lines =
+                                ui.data_mut(|d| d.get_temp::<bool>(ui.id()).unwrap_or(true));
+                            if ui.checkbox(&mut lines, "Reference lines").changed() {
+                                ui.data_mut(|d| d.insert_temp(ui.id(), lines));
+                            }
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 102.),
+                                egui::Sense::hover(),
+                            );
+                            let paint = ui.painter_at(rect);
+                            paint.rect_filled(rect, 2., BG);
+                            let y = |v: f32| {
+                                rect.center().y - v * rect.height() / if speech { 8. } else { 3. }
+                            };
+                            if lines {
+                                for &v in if speech {
+                                    &[-3., -1., 1., 3.][..]
+                                } else {
+                                    &[-1., 1.][..]
+                                } {
+                                    paint.hline(rect.x_range(), y(v), (1., Color32::GRAY));
+                                }
+                            }
+                            for (j, &v) in values.iter().enumerate() {
+                                if v.is_finite() {
+                                    paint.circle_filled(
+                                        egui::pos2(
+                                            rect.left()
+                                                + j as f32 * rect.width() / values.len() as f32,
+                                            y(v),
+                                        ),
+                                        1.6,
+                                        MINT,
+                                    );
+                                }
+                            }
+                            if !speech {
+                                if ui.button("Clear GPS history").clicked() {
+                                    send(LiveControl::ClearHistory);
+                                    self.decoded.remove(&i);
+                                }
+                                egui::ScrollArea::vertical()
+                                    .max_height(150.)
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        for msg in history {
+                                            ui.monospace(msg);
+                                        }
+                                    });
+                            }
+                        }
                         Monitor::Atv {
                             horizontal,
                             vertical,
@@ -1907,6 +2119,14 @@ impl Radio {
                         }
                         Monitor::Meteor { active, bytes } => {
                             ui.label(format!("Meteor  {:.2} MB", bytes as f64 / 1e6));
+                            if x.rig_meteor == Some(i) {
+                                ui.label(if active {
+                                    "Recording satellite pass"
+                                } else {
+                                    "Waiting for AOS"
+                                });
+                                return;
+                            }
                             let path = if i == 0 {
                                 &mut x.decoder_out
                             } else {
@@ -2237,8 +2457,10 @@ impl Radio {
                         .remember(&self.prefs.settings.source, &self.devices);
                     p.receivers = std::mem::take(&mut self.prefs.receivers);
                     p.instances = std::mem::take(&mut self.prefs.instances);
-                    p.settings.extra.speaker_rates =
-                        std::mem::take(&mut self.prefs.settings.extra.speaker_rates);
+                    for (key, rate) in std::mem::take(&mut self.prefs.settings.extra.speaker_rates)
+                    {
+                        p.settings.extra.speaker_rates.entry(key).or_insert(rate);
+                    }
                     self.prefs = p;
                 }
                 Err(e) => self.note = format!("{e:#}"),
@@ -2405,6 +2627,37 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
         }
     }
     if key == "harogic" {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("RX port");
+            ui.selectable_value(&mut h.htra_port, None, "Default");
+            for (id, text) in ["External", "Internal", "ANT", "T/R", "SWR", "INT"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut h.htra_port, Some(id as u8), text);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("LO mode");
+            ui.selectable_value(&mut h.htra_lo, None, "Default");
+            for (id, text) in ["Auto", "Speed", "Spurs", "Phase noise"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut h.htra_lo, Some(id as u8), text);
+            }
+        });
+        for (label, v, on) in [
+            ("Preamp", &mut h.htra_preamp, "Auto"),
+            ("IF AGC", &mut h.htra_if_agc, "On"),
+        ] {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label);
+                ui.selectable_value(v, None, "Default");
+                ui.selectable_value(v, Some(true), on);
+                ui.selectable_value(v, Some(false), "Off");
+            });
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut h.high_linearity, false, "Low noise");
             ui.selectable_value(&mut h.high_linearity, true, "High linearity");

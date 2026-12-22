@@ -26,6 +26,29 @@ impl Locks {
         }
     }
 }
+pub(crate) enum Target<'a> {
+    Wave(&'a mut crate::sink::Recorders),
+    Meteor(Option<&'a mut crate::decoder::Decoder>),
+}
+impl<'a> Target<'a> {
+    pub fn select(
+        rec: &'a mut crate::sink::Recorders,
+        index: Option<usize>,
+        decoders: &'a mut [(usize, crate::decoder::Decoder)],
+    ) -> Self {
+        match index {
+            None => Self::Wave(rec),
+            Some(id) => Self::Meteor(decoders.iter_mut().find(|(i, _)| *i == id).map(|(_, d)| d)),
+        }
+    }
+    fn stop(&mut self, rate: u32) -> Result<()> {
+        match self {
+            Self::Wave(rec) => rec.set(Default::default(), rate),
+            Self::Meteor(Some(d)) => d.control(crate::decoder::LiveControl::Meteor(None)),
+            Self::Meteor(None) => anyhow::bail!("Meteor decoder unavailable"),
+        }
+    }
+}
 pub struct Rig {
     record_iq: bool,
     record_audio: bool,
@@ -80,7 +103,7 @@ impl Rig {
         t: &mut Tuning,
         rate: u32,
         can_tune: bool,
-        recorder: &mut crate::sink::Recorders,
+        mut recorder: Target<'_>,
         dir: &str,
         paused: &mut bool,
     ) -> bool {
@@ -160,7 +183,7 @@ impl Rig {
                     report(true)
                 }
                 "\\chk_vfo" => "0\n".into(),
-                "AOS" | "\\recorder_start" if !dir.is_empty() && !recorder.active() => {
+                "AOS" | "\\recorder_start" if !dir.is_empty() && !self.remote_file => {
                     let now = chrono::Utc::now().format("%Y%m%d-%H%M%S-%f").to_string();
                     let folder = std::path::Path::new(dir);
                     let paths = crate::sink::Paths {
@@ -171,12 +194,20 @@ impl Rig {
                             .record_iq
                             .then(|| folder.join(format!("rig-iq-{now}.wav"))),
                     };
-                    self.remote_file = recorder.set(paths, rate).is_ok();
+                    self.remote_file = match &mut recorder {
+                        Target::Wave(r) => !r.active() && r.set(paths, rate).is_ok(),
+                        Target::Meteor(Some(d)) => d
+                            .control(crate::decoder::LiveControl::Meteor(Some(
+                                folder.join(format!("meteor-{now}.s")),
+                            )))
+                            .is_ok(),
+                        Target::Meteor(None) => false,
+                    };
                     report(self.remote_file)
                 }
                 "LOS" | "\\recorder_stop" if self.remote_file => {
                     self.remote_file = false;
-                    report(recorder.set(Default::default(), rate).is_ok())
+                    report(recorder.stop(rate).is_ok())
                 }
                 _ if cmd.starts_with("V ") || cmd.starts_with("\\set_vfo ") => {
                     let idx = match cmd.split_whitespace().nth(1).unwrap_or("") {
@@ -198,7 +229,7 @@ impl Rig {
             };
             if matches!(cmd, "q" | "\\quit") || c.write_all(reply.as_bytes()).is_err() {
                 self.disconnect(recorder, rate, paused);
-                break;
+                return before != *t;
             }
         }
         if self.input.len() > 1024 {
@@ -206,17 +237,12 @@ impl Rig {
         }
         before != *t
     }
-    pub(crate) fn disconnect(
-        &mut self,
-        recorder: &mut crate::sink::Recorders,
-        rate: u32,
-        paused: &mut bool,
-    ) {
+    pub(crate) fn disconnect(&mut self, mut recorder: Target<'_>, rate: u32, paused: &mut bool) {
         self.client = None;
         self.input.clear();
         *paused = false;
         if std::mem::take(&mut self.remote_file) {
-            let _ = recorder.set(Default::default(), rate);
+            let _ = recorder.stop(rate);
         }
     }
 }
@@ -424,7 +450,7 @@ fn remote_selection_and_recording() -> Result<()> {
                 &mut t,
                 48000,
                 false,
-                &mut rec,
+                Target::Wave(&mut rec),
                 if enabled { dir.to_str().unwrap() } else { "" },
                 &mut paused,
             );
@@ -441,7 +467,7 @@ fn remote_selection_and_recording() -> Result<()> {
     }
     assert_eq!((t.vfos[0].offset, t.vfos[1].offset), (0, 5000));
     paused = true;
-    r.disconnect(&mut rec, 48000, &mut paused);
+    r.disconnect(Target::Wave(&mut rec), 48000, &mut paused);
     assert!(!paused && r.client.is_none());
     let paths = std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
     assert_eq!(paths.len(), 1);

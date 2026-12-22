@@ -186,9 +186,52 @@ fn pluto_list() -> Result<Vec<String>> {
         Ok(found)
     }
 }
+#[cfg(any(not(target_os = "android"), test))]
+fn rfnm_row(row: &[u8; 100]) -> Result<String> {
+    let decode = |b: &[u8]| -> Result<String> {
+        Ok(std::ffi::CStr::from_bytes_until_nul(b)?
+            .to_str()?
+            .to_owned())
+    };
+    let id = decode(&row[..64])?;
+    let board = decode(&row[64..96])?;
+    let (slot, ch, path) = (row[96], row[97], row[98]);
+    ensure!(
+        slot <= 1
+            && ch < 8
+            && !id.is_empty()
+            && !id.chars().chain(board.chars()).any(char::is_control),
+        "Invalid RFNM path"
+    );
+    ensure!(path <= 8, "Invalid RFNM antenna");
+    let port = [
+        "SMA A", "SMA B", "SMA C", "SMA D", "SMA E", "SMA F", "SMA G", "SMA H", "Embedded",
+    ][path as usize];
+    let slot = if slot == 0 { "Primary" } else { "Secondary" };
+    let preferred = if row[99] == 1 { " (preferred)" } else { "" };
+    Ok(format!(
+        "{id}\t{ch}\t{path}\t{slot} {board}  {port}{preferred}"
+    ))
+}
+#[cfg(not(target_os = "android"))]
+fn rfnm_paths() -> Result<Vec<String>> {
+    let lib = load(&[
+        "libsdr_rs_rfnm.so",
+        "libsdr_rs_rfnm.dylib",
+        "sdr_rs_rfnm.dll",
+    ])?;
+    let mut data = vec![[0u8; 100]; 512];
+    // SAFETY: each row is exactly 100 bytes with byte alignment in drivers/rfnm.cpp.
+    let n = unsafe {
+        api!(lib,"sdr_rfnm_list_v1",(*mut u8,u32)->i32)(data.as_mut_ptr().cast(), data.len() as u32)
+    };
+    ensure!((0..=512).contains(&n), "RFNM discovery failed");
+    data[..n as usize].iter().map(rfnm_row).collect()
+}
 #[cfg(not(target_os = "android"))]
 fn desktop(name: &str) -> Result<Vec<String>> {
     match name {
+        "rfnm" => return rfnm_paths(),
         "sdrplay" => return super::sdrplay::enumerate(),
         "perseus" => return perseus_list(),
         "plutosdr" => return pluto_list(),
@@ -314,6 +357,7 @@ impl Picker {
                         | "usrp"
                         | "bladerf"
                         | "limesdr"
+                        | "rfnm"
                         | "sdrplay"
                         | "plutosdr"
                         | "perseus"
@@ -377,7 +421,28 @@ impl Picker {
                 ui.selectable_value(selected, String::new(), "Default receiver");
             }
             for (id, dev) in self.devices.iter().enumerate() {
-                if matches!(name, "fobossdr" | "rtlsdr" | "perseus") {
+                if name == "rfnm" {
+                    let mut fields = dev.splitn(4, '\t');
+                    let (Some(serial), Some(channel), Some(path), Some(board)) = (
+                        fields.next(),
+                        fields.next().and_then(|s| s.parse::<u8>().ok()),
+                        fields.next().and_then(|s| s.parse::<u8>().ok()),
+                        fields.next(),
+                    ) else {
+                        continue;
+                    };
+                    let active = *selected == serial
+                        && c.hardware.channel == channel
+                        && c.hardware.rf_path == Some(path);
+                    if ui
+                        .selectable_label(active, format!("{serial}  {board}  CH {channel}"))
+                        .clicked()
+                    {
+                        *selected = serial.to_string();
+                        c.hardware.channel = channel;
+                        c.hardware.rf_path = Some(path);
+                    }
+                } else if matches!(name, "fobossdr" | "rtlsdr" | "perseus") {
                     ui.selectable_value(&mut c.device, id, dev);
                 } else {
                     ui.selectable_value(selected, dev.clone(), dev);
@@ -394,4 +459,21 @@ fn discovery_reply_has_device_status() {
     assert!(!metis_reply(&b[..59]));
     b[2] = 1;
     assert!(!metis_reply(&b));
+}
+
+#[test]
+fn rfnm_checks_paths_and_bounded_text() {
+    let mut row = [0u8; 100];
+    row[..3].copy_from_slice(b"ABC");
+    row[64..68].copy_from_slice(b"Test");
+    row[96..].copy_from_slice(&[1, 3, 2, 1]);
+    assert_eq!(
+        rfnm_row(&row).unwrap(),
+        "ABC\t3\t2\tSecondary Test  SMA C (preferred)"
+    );
+    row[98] = 10;
+    assert!(rfnm_row(&row).is_err());
+    row[98] = 0;
+    row[3..64].fill(1);
+    assert!(rfnm_row(&row).is_err());
 }

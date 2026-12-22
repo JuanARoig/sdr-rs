@@ -73,7 +73,29 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
         let close = api!(lib,if harogic{"sdr_htra_close"}else{"kcsdr_close"},(Handle)->());
         let read = api!(lib,if harogic{"sdr_htra_read"}else{"kcsdr_rx"},(Handle,*mut i16,i32)->i32);
         let mut dev = null_mut();
-        if harogic && c.hardware.high_linearity {
+        let h = &c.hardware;
+        if harogic
+            && (h.htra_port.is_some()
+                || h.htra_lo.is_some()
+                || h.htra_preamp.is_some()
+                || h.htra_if_agc.is_some())
+        {
+            ensure!(
+                h.htra_port.is_none_or(|p| p <= 5) && h.htra_lo.is_none_or(|m| m <= 3),
+                "Invalid HTRA port or LO mode"
+            );
+            dev = api!(lib,"sdr_htra_open_v3",(i32,u32,u64,i32,i32,i32,i32,i32,i32)->Handle)(
+                c.device.try_into()?,
+                c.rate,
+                c.center,
+                level,
+                h.high_linearity.into(),
+                h.htra_port.map_or(-1, i32::from),
+                h.htra_lo.map_or(-1, i32::from),
+                h.htra_preamp.map_or(-1, i32::from),
+                h.htra_if_agc.map_or(-1, i32::from),
+            );
+        } else if harogic && c.hardware.high_linearity {
             dev = api!(lib,"sdr_htra_open_v2",(i32,u32,u64,i32,i32)->Handle)(
                 c.device.try_into()?,
                 c.rate,

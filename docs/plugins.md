@@ -41,6 +41,32 @@ Processing and sink functions return zero on success. A nonzero result or invali
 
 A panel can have up to 64 controls. Use a UTF-8 label of up to 48 bytes, zero-padded if shorter. Supply finite minimum, maximum and initial values. Set `toggle` to 0 for a slider or 1 for a switch with limits 0 and 1. Sinks run before the matching processor in each instance. Source instances only provide input and controls.
 
+## Messages and waterfall overlays
+
+The [receiver example](../examples/receiver.rs) shows the C layouts and callbacks. These optional exports use the same state pointer as the sample callbacks. The source, if present, precedes the DSP instances. The host polls once per display interval.
+
+| Export | Arguments after state | Result |
+| --- | --- | --- |
+| `sdr_rs_publish_v1` | `uint32_t index, Message *out` | 1 for a message, 0 to finish |
+| `sdr_rs_receive_v1` | `uint32_t sender, const Message *message` | 0 on success |
+| `sdr_rs_overlay_v1` | `uint32_t index, Overlay *out` | 1 for a marker, 0 to finish |
+
+```c
+typedef struct { uint32_t topic; uint8_t body[32]; } Message;
+typedef struct {
+    int32_t offset;
+    uint32_t width;
+    uint8_t rgb[3];
+    uint8_t label[32];
+} Overlay;
+```
+
+Indices start at zero. Each instance may publish eight messages per poll. The host collects all messages before delivering them to every other receiver callback. The sender number is the current chain position and can change when plugins reload. Ignore unknown topics. Plugins agree on their own payload format.
+
+After delivery each plugin may supply up to 16 markers. Offset is relative to the receiver center in hertz. A positive width shades a band around the marker. Use UTF-8 labels with zero padding and no control characters. Retain no pointers and return promptly. Invalid results stop reception.
+
+To try the example, load the receiver as both source and sink. The sink displays the amplitude sent by the source.
+
 ## SDR++ C++ modules
 
 Under **Setup and plugins**, click **Find SDR++ modules** and then **Add SDR++ module**. Choose an installed module or enter its ID. From the command line use `--sdrpp-plugin meteor_demodulator=Meteor`. Use the module ID without the file extension and a unique instance name. Repeat for additional instances.

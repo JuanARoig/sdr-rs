@@ -350,12 +350,59 @@ impl Radio {
                 }
             }
         }
+        let mut tip = None;
+        for mark in &self.overlays {
+            let [r, g, b] = mark.rgb;
+            let tint = Color32::from_rgb(r, g, b);
+            let mid = x(mark.offset as f32);
+            let half = mark.width as f32 * 0.5;
+            let left = x(mark.offset as f32 - half);
+            let right = x(mark.offset as f32 + half);
+            if right < rect.left() || left > rect.right() {
+                continue;
+            }
+            for area in [chart, wf] {
+                if half > 0. {
+                    paint.rect_filled(
+                        Rect::from_min_max(pos2(left, area.top()), pos2(right, area.bottom()))
+                            .intersect(area),
+                        0,
+                        tint.gamma_multiply(0.16),
+                    );
+                }
+                line(pos2(mid, area.top()), pos2(mid, area.bottom()), tint);
+            }
+            label(
+                pos2(mid, chart.bottom() - 6.),
+                Align2::CENTER_BOTTOM,
+                mark.text().unwrap_or_default().to_owned(),
+                tint,
+            );
+        }
         for (i, v) in tuning.vfos.iter().enumerate() {
             let (l, r) = v.limits();
             let [r0, g0, b0] = p.colors[i];
             let c = Color32::from_rgb(r0, g0, b0);
             for area in [chart, wf] {
                 let region = Rect::from_min_max(pos2(x(l), area.top()), pos2(x(r), area.bottom()));
+                if response.hover_pos().is_some_and(|p| region.contains(p))
+                    && (tip.is_none() || i == self.active)
+                {
+                    let mut info = format!(
+                        "{}  {} Hz  {:?}  {} Hz wide",
+                        v.label(i),
+                        tuning.center.saturating_add_signed(i64::from(v.offset)),
+                        v.mode,
+                        v.bandwidth
+                    );
+                    if self.session.is_some()
+                        && let (Some(level), Some(snr)) =
+                            (self.levels.get(i), self.scope.snr.get(i))
+                    {
+                        info.push_str(&format!("\n{level:.1} dBFS  SNR {snr:.1} dB"));
+                    }
+                    tip = Some(info);
+                }
                 if i == self.active {
                     for xx in [x(l), x(r)] {
                         line(
@@ -380,7 +427,7 @@ impl Radio {
             label(
                 pos2(x(v.offset as f32) + 5., chart.top() + 9.),
                 Align2::LEFT_TOP,
-                format!("{} · {:?}", i + 1, v.mode),
+                format!("{} {:?}", v.label(i), v.mode),
                 c,
             );
         }
@@ -391,16 +438,16 @@ impl Radio {
                 .lists
                 .iter()
                 .filter(|l| l.visible)
-                .flat_map(|l| &l.items)
-                .filter_map(|b| {
+                .flat_map(|l| l.items.iter().map(move |b| (&l.name, b)))
+                .filter_map(|(list, b)| {
                     let xx = x((b.hz as i128 - tuning.center as i128) as f32);
                     (rect.left()..=rect.right())
                         .contains(&xx)
-                        .then_some((xx, b))
+                        .then_some((xx, b, list))
                 })
                 .collect();
-            marks.sort_by_key(|(_, b)| b.hz);
-            for (xx, b) in marks {
+            marks.sort_by_key(|(_, b, _)| b.hz);
+            for (xx, b, list) in marks {
                 let Some((lane, end)) = lanes.iter_mut().enumerate().find(|(_, end)| xx >= **end)
                 else {
                     continue;
@@ -429,6 +476,10 @@ impl Radio {
                 );
                 *end = area.right() + 5.;
                 if response.hover_pos().is_some_and(|pos| area.contains(pos)) {
+                    tip = Some(format!(
+                        "{list}: {}\n{} Hz  {:?}  {} Hz wide",
+                        b.name, b.hz, b.mode, b.bw
+                    ));
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if response.clicked() {
                         let can = tunable(p.settings.source.kind)
@@ -462,6 +513,11 @@ impl Radio {
                 })
                 .collect()
         };
+        if let Some(tip) = tip
+            && !response.dragged()
+        {
+            response.clone().on_hover_text_at_pointer(tip);
+        }
         if !self.scope.bins.is_empty() {
             if p.hold {
                 paint.add(Shape::line(

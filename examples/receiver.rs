@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 
 struct Receiver {
+    received: Option<f32>,
     phase: f64,
     step: f64,
     level: f32,
@@ -24,6 +25,7 @@ pub extern "C" fn sdr_rs_create_v1(rate: u32) -> *mut c_void {
         return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(Receiver {
+        received: None,
         phase: 0.,
         step: std::f64::consts::TAU * 1000. / f64::from(rate),
         level: 0.5,
@@ -139,4 +141,89 @@ pub unsafe extern "C" fn sdr_rs_audio_sink_v1(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sdr_rs_destroy_v1(state: *mut c_void) {
     drop(unsafe { Box::from_raw(state.cast::<Receiver>()) });
+}
+
+#[repr(C)]
+pub struct Message {
+    topic: u32,
+    body: [u8; 32],
+}
+#[repr(C)]
+pub struct Overlay {
+    offset: i32,
+    width: u32,
+    rgb: [u8; 3],
+    label: [u8; 32],
+}
+
+/// # Safety
+/// Both pointers must be valid for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sdr_rs_publish_v1(
+    state: *mut c_void,
+    index: u32,
+    out: *mut Message,
+) -> i32 {
+    if index != 0 {
+        return 0;
+    }
+    let mut item = Message {
+        topic: 1,
+        body: [0; 32],
+    };
+    let level = unsafe { (*state.cast::<Receiver>()).level };
+    item.body[..4].copy_from_slice(&level.to_le_bytes());
+    unsafe {
+        out.write(item);
+    }
+    1
+}
+
+/// # Safety
+/// State and the borrowed message must be valid for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sdr_rs_receive_v1(
+    state: *mut c_void,
+    _sender: u32,
+    item: *const Message,
+) -> i32 {
+    let msg = unsafe { &*item };
+    if msg.topic == 1 {
+        let mut bytes = [0; 4];
+        bytes.copy_from_slice(&msg.body[..4]);
+        unsafe {
+            (*state.cast::<Receiver>()).received = Some(f32::from_le_bytes(bytes));
+        }
+    }
+    0
+}
+
+/// # Safety
+/// State and output must be valid for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sdr_rs_overlay_v1(
+    state: *mut c_void,
+    index: u32,
+    out: *mut Overlay,
+) -> i32 {
+    if index != 0 {
+        return 0;
+    }
+    let rx = unsafe { &*state.cast::<Receiver>() };
+    let mut mark = Overlay {
+        offset: 1000,
+        width: 200,
+        rgb: [0, 210, 240],
+        label: [0; 32],
+    };
+    let text = match rx.received {
+        Some(x) => format!("Peer {x:.2}"),
+        None => "Carrier".into(),
+    };
+    let n = text.len().min(32);
+    mark.label[..n].copy_from_slice(&text.as_bytes()[..n]);
+    unsafe {
+        out.write(mark);
+    }
+    1
 }

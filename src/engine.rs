@@ -99,6 +99,16 @@ impl Settings {
         );
         let x = &self.extra;
         ensure!(x.rig_vfo <= self.tuning.vfos.len(), "Missing rig VFO");
+        if let Some(id) = x.rig_meteor {
+            let valid = if id == 0 {
+                x.decoder == crate::decoder::Kind::Meteor
+            } else {
+                x.decoders
+                    .get(id - 1)
+                    .is_some_and(|p| p.enabled && p.decoder == crate::decoder::Kind::Meteor)
+            };
+            ensure!(valid, "Select an enabled Meteor decoder for rigctl");
+        }
         ensure!(x.rig_recorder <= x.recorders.len(), "Missing rig recorder");
         for route in &x.streams {
             route.validate(self.tuning.vfos.len())?;
@@ -244,6 +254,8 @@ pub enum Event {
     Ended(Result<Report>),
 }
 pub struct Display {
+    pub stream_status: std::collections::BTreeMap<usize, &'static str>,
+    pub overlays: Vec<crate::plugins::Overlay>,
     pub meters: Vec<crate::sink::Meter>,
     pub monitors: Vec<crate::decoder::Live>,
     pub throughput: f64,
@@ -403,20 +415,24 @@ fn run(
     }
 
     let mut decoders = Vec::new();
-    for (id, options) in std::iter::once((0, x.clone())).chain(
+    for (id, mut options) in std::iter::once((0, x.clone())).chain(
         x.decoders
             .iter()
             .enumerate()
             .filter(|(_, p)| p.enabled)
             .map(|(i, p)| (i + 1, p.options())),
     ) {
+        if x.rig_meteor == Some(id) {
+            options.decoder_out.clear();
+        }
         if let Some(d) = crate::decoder::Decoder::new(&options, rate, &tuning)? {
             decoders.push((id, d));
         }
     }
     let mut recorders = vec![];
     for (index, job) in x.recorders.iter().enumerate() {
-        let remote = x.rig_recorder == index + 1
+        let remote = x.rig_meteor.is_none()
+            && x.rig_recorder == index + 1
             && !settings.rigctl.is_empty()
             && !x.rig_record_dir.is_empty();
         let mut writer = Recorders::default();
@@ -637,7 +653,11 @@ fn run(
                             Some(i) => recorders.get_mut(i).context("Missing rig recorder")?,
                             None => &mut recorder,
                         };
-                        r.disconnect(rec, rate, &mut paused);
+                        r.disconnect(
+                            crate::rig::Target::select(rec, x.rig_meteor, &mut decoders),
+                            rate,
+                            &mut paused,
+                        );
                     }
                     events.send(Event::Rig(
                         rig.is_some(),
@@ -692,6 +712,10 @@ fn run(
                 }
                 Control::SetDecoder(id, profile) => {
                     let result = (|| -> Result<()> {
+                        ensure!(
+                            x.rig_meteor != Some(id),
+                            "Stop before replacing the rigctl decoder"
+                        );
                         ensure!(id <= 16, "Invalid decoder slot");
                         let next = if profile.enabled {
                             crate::decoder::Decoder::new(&profile.options(), rate, &tuning)?
@@ -711,7 +735,7 @@ fn run(
                     }
                 }
                 Control::RemoveDecoder(id) => {
-                    if (1..=16).contains(&id) {
+                    if (1..=16).contains(&id) && x.rig_meteor.is_none_or(|target| id > target) {
                         decoders.retain(|(i, _)| *i != id);
                         for (i, _) in &mut decoders {
                             if *i > id {
@@ -724,7 +748,8 @@ fn run(
                     let result = (|| -> Result<()> {
                         ensure!(
                             id > 0
-                                && !(x.rig_recorder == id
+                                && !(x.rig_meteor.is_none()
+                                    && x.rig_recorder == id
                                     && !settings.rigctl.is_empty()
                                     && !x.rig_record_dir.is_empty()),
                             "Recorder unavailable or controlled by rigctl"
@@ -739,6 +764,10 @@ fn run(
                     }
                 }
                 Control::Decoder(id, cmd) => {
+                    if x.rig_meteor == Some(id) {
+                        events.send(Event::Warning("Rigctl controls this decoder".into()))?;
+                        continue;
+                    }
                     let result = decoders
                         .iter_mut()
                         .find(|(i, _)| *i == id)
@@ -827,7 +856,8 @@ fn run(
                 }
                 Control::Record(paths, opts) => {
                     recorder.configure(paths, rate, opts)?;
-                    if x.rig_recorder == 0
+                    if x.rig_meteor.is_none()
+                        && x.rig_recorder == 0
                         && let Some(r) = &mut rig
                     {
                         r.detach_recorder();
@@ -899,10 +929,14 @@ fn run(
                 &mut tuning,
                 rate,
                 can_tune,
-                match x.rig_recorder.checked_sub(1) {
-                    Some(i) => recorders.get_mut(i).context("Missing rig recorder")?,
-                    None => &mut recorder,
-                },
+                crate::rig::Target::select(
+                    match x.rig_recorder.checked_sub(1) {
+                        Some(i) => recorders.get_mut(i).context("Missing rig recorder")?,
+                        None => &mut recorder,
+                    },
+                    x.rig_meteor,
+                    &mut decoders,
+                ),
                 &x.rig_record_dir,
                 &mut paused,
             )
@@ -1283,6 +1317,8 @@ fn run(
         }
         if Instant::now() >= screen {
             let _ = display.try_send(Display {
+                stream_status: streams.statuses(),
+                overlays: filters.exchange(src.plugin_chain())?,
                 monitors: decoders
                     .iter()
                     .filter_map(|(id, d)| d.status(*id))

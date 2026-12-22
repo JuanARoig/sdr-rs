@@ -7,6 +7,10 @@ use std::{
     io::Write,
     net::{TcpListener, TcpStream},
     sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -43,6 +47,8 @@ pub struct Config {
 }
 const TCP_QUEUE: usize = 8;
 pub struct Sink {
+    connected: Arc<AtomicBool>,
+    chunk: Arc<AtomicUsize>,
     pub(crate) port: Option<u16>,
     sample: Sample,
     mono: bool,
@@ -75,6 +81,10 @@ impl Sink {
             .map(|a| a.port());
         let addr = cfg.address.clone();
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(TCP_QUEUE);
+        let connected = Arc::new(AtomicBool::new(client.is_some()));
+        let chunk = Arc::new(AtomicUsize::new(0));
+        let state = connected.clone();
+        let limit = chunk.clone();
         let worker = thread::spawn(move || {
             let mut retry = std::time::Instant::now();
             for mut data in &rx {
@@ -119,16 +129,25 @@ impl Sink {
                         retry = std::time::Instant::now() + Duration::from_secs(2);
                     }
                 }
+                let size = match limit.load(Ordering::Relaxed) {
+                    0 => data.len(),
+                    n => n,
+                };
                 if let Some(socket) = &mut client
-                    && socket.write_all(&data).is_err()
+                    && data
+                        .chunks(size)
+                        .any(|block| socket.write_all(block).is_err())
                 {
                     // Never resume a partial frame on a different connection.
                     client = None;
                 }
+                state.store(client.is_some(), Ordering::Relaxed);
             }
         });
         Ok(Some(Self {
             port,
+            connected,
+            chunk,
             sample: cfg.sample,
             mono: cfg.mono,
             tx: Some(tx),
@@ -229,6 +248,8 @@ mod tests {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Route {
+    /// Byte limit per UDP datagram or TCP write. Zero inherits the default.
+    pub packet: usize,
     pub paused: bool,
     pub vfo: usize,
     pub iq: bool,
@@ -240,6 +261,7 @@ pub struct Route {
 impl Default for Route {
     fn default() -> Self {
         Self {
+            packet: 0,
             paused: false,
             vfo: 1,
             iq: false,
@@ -251,6 +273,10 @@ impl Default for Route {
 }
 impl Route {
     pub fn validate(&self, count: usize) -> Result<()> {
+        anyhow::ensure!(
+            self.packet == 0 || (8..=65507).contains(&self.packet),
+            "Packet size must be 8 to 65507 bytes"
+        );
         anyhow::ensure!(
             (1..=count).contains(&self.vfo) || (self.vfo == 0 && self.iq),
             "Stream VFO {} unavailable",
@@ -314,6 +340,9 @@ impl ChannelOutput {
             (None, Sink::open(&route.output)?)
         };
         anyhow::ensure!(udp.is_some() || tcp.is_some(), "Stream needs an address");
+        if let Some(s) = &tcp {
+            s.chunk.store(route.packet, Ordering::Relaxed);
+        }
         Ok(Self {
             index,
             route: route.clone(),
@@ -332,6 +361,11 @@ impl ChannelOutput {
         Ok(())
     }
     pub fn send(&mut self, iq: &[C], audio: &[Frame], packet: usize) -> Result<bool> {
+        let packet = if self.route.packet == 0 {
+            packet
+        } else {
+            self.route.packet
+        };
         let cfg = &self.route.output;
         Ok(match &mut self.conv {
             Conversion::Baseband => {
@@ -371,6 +405,27 @@ pub(crate) struct Streams {
     pending: std::collections::BTreeMap<usize, thread::JoinHandle<Result<ChannelOutput>>>,
 }
 impl Streams {
+    pub fn statuses(&self) -> std::collections::BTreeMap<usize, &'static str> {
+        let mut result: std::collections::BTreeMap<_, _> = self
+            .active
+            .iter()
+            .map(|(&id, ch)| {
+                let label = match &ch.tcp {
+                    None => "Sending",
+                    Some(s) if s.worker.as_ref().is_some_and(|w| w.is_finished()) => "Closed",
+                    Some(s) if s.connected.load(Ordering::Relaxed) => "Connected",
+                    Some(s) if s.port.is_some() => "Listening",
+                    _ => "Reconnecting",
+                };
+                (id, label)
+            })
+            .collect();
+        for id in self.pending.keys() {
+            result.insert(*id, "Opening");
+        }
+        result
+    }
+
     pub fn start(routes: &[Route], rate: u32, channels: &[crate::dsp::Vfo]) -> Result<Self> {
         let mut streams = Self::default();
         for (id, r) in routes.iter().enumerate() {
@@ -414,6 +469,7 @@ impl Streams {
             if let Some(tcp) = &mut old.tcp {
                 tcp.sample = route.output.sample;
                 tcp.mono = route.output.mono;
+                tcp.chunk.store(route.packet, Ordering::Relaxed);
             }
             old.index = index;
             old.conv = conv;
@@ -453,4 +509,55 @@ impl ChannelOutput {
             tcp.worker.take();
         }
     }
+}
+
+#[test]
+fn custom_packet_limits_and_stream_states() -> Result<()> {
+    use std::net::UdpSocket;
+    let vfos = [crate::dsp::Vfo::default()];
+    let receiver = UdpSocket::bind("127.0.0.1:0")?;
+    receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut r = Route {
+        packet: 17,
+        iq: true,
+        vfo: 0,
+        ..Default::default()
+    };
+    r.output.address = receiver.local_addr()?.to_string();
+    let mut outputs = Streams::start(&[r.clone()], 1024000, &vfos)?;
+    assert_eq!(outputs.statuses()[&0], "Sending");
+    outputs
+        .active
+        .get_mut(&0)
+        .unwrap()
+        .send(&[C::ZERO; 9], &[], 1280)?;
+    let mut buf = [0; 64];
+    for n in [16, 16, 4] {
+        assert_eq!(receiver.recv(&mut buf)?, n);
+    }
+    r.packet = 7;
+    assert!(r.validate(1).is_err());
+    r.packet = 65508;
+    assert!(r.validate(1).is_err());
+    r.packet = 0;
+    r.udp = false;
+    r.output.address = "127.0.0.1:0".into();
+    let mut tcp = Streams::start(&[r], 1024000, &vfos)?;
+    assert_eq!(tcp.statuses()[&0], "Listening");
+    let port = tcp.active[&0].tcp.as_ref().unwrap().port.unwrap();
+    let _client = TcpStream::connect(("127.0.0.1", port))?;
+    for _ in 0..100 {
+        tcp.active
+            .get_mut(&0)
+            .unwrap()
+            .send(&[C::ZERO; 4], &[], 1280)?;
+        if tcp.statuses()[&0] == "Connected" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(tcp.statuses()[&0], "Connected");
+    tcp.stop(0);
+    assert!(tcp.statuses().is_empty());
+    Ok(())
 }

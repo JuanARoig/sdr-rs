@@ -162,6 +162,16 @@ pub struct Hardware {
     /// Prefer high linearity to low noise on Harogic receivers.
     #[arg(long)]
     pub high_linearity: bool,
+    /// HTRA input port, external, internal, ANT, TR, SWR or INT (0 to 5).
+    #[arg(long,value_parser=clap::value_parser!(u8).range(0..=5))]
+    pub htra_port: Option<u8>,
+    /// HTRA local oscillator optimization, auto, speed, spurs or phase noise.
+    #[arg(long,value_parser=clap::value_parser!(u8).range(0..=3))]
+    pub htra_lo: Option<u8>,
+    #[arg(long,action=clap::ArgAction::Set)]
+    pub htra_preamp: Option<bool>,
+    #[arg(long,action=clap::ArgAction::Set)]
+    pub htra_if_agc: Option<bool>,
     /// Antenna path on RFNM (0-7 SMA A-H, 8 embedded).
     #[arg(long,value_parser=clap::value_parser!(u8).range(0..=8))]
     pub rf_path: Option<u8>,

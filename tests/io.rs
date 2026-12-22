@@ -1066,3 +1066,65 @@ fn live_module_add_replace_and_remove() -> Result<()> {
     fs::remove_file(path)?;
     Ok(())
 }
+
+#[test]
+fn remote_meteor_pass_uses_selected_decoder_and_releases_on_disconnect() -> Result<()> {
+    use sdr_rs::{decoder::Kind, engine::Control, options::DecoderProfile};
+    let dir = std::env::temp_dir().join(format!("sdr-rs-meteor-pass-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let mut s = Settings {
+        audio: false,
+        rigctl: addr.to_string(),
+        ..Default::default()
+    };
+    s.extra.rig_record_dir = dir.to_string_lossy().into_owned();
+    s.extra.rig_meteor = Some(1);
+    assert!(s.validate().is_err());
+    s.extra.decoders.push(DecoderProfile {
+        decoder: Kind::Meteor,
+        ..Default::default()
+    });
+    let session = Session::start(
+        s,
+        RunOptions {
+            seconds: Some(8.),
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        session.events.recv_timeout(Duration::from_secs(3))?,
+        Event::Started(_)
+    ));
+    for pass in 0..2 {
+        let mut socket = std::net::TcpStream::connect(addr)?;
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        for cmd in ["AOS\n", "LOS\n"] {
+            if pass == 0 && cmd == "LOS\n" {
+                break;
+            }
+            socket.write_all(cmd.as_bytes())?;
+            let mut reply = [0; 7];
+            socket.read_exact(&mut reply)?;
+            assert_eq!(&reply, b"RPRT 0\n");
+            thread::sleep(Duration::from_millis(55));
+        }
+    }
+    session.commands.send(Control::Stop)?;
+    loop {
+        if let Event::Ended(r) = session.events.recv_timeout(Duration::from_secs(3))? {
+            r?;
+            break;
+        }
+    }
+    let files = fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    assert_eq!(files.len(), 2);
+    for f in files {
+        assert_eq!(f.path().extension().unwrap(), "s");
+        assert!(f.metadata()?.len() > 0);
+        fs::remove_file(f.path())?;
+    }
+    fs::remove_dir(dir)?;
+    Ok(())
+}

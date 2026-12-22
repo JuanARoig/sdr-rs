@@ -40,7 +40,10 @@ struct HtraReceiver {
         return 0;
     }
 };
-EXPORT_API HtraReceiver* sdr_htra_open_v2(int index, uint32_t rate, uint64_t hz, int level, int linear) noexcept {
+EXPORT_API HtraReceiver* sdr_htra_open_v3(int index, uint32_t rate, uint64_t hz, int level,
+        int linear, int port, int lo, int preamp, int agc) noexcept {
+    if (port < -1 || port > 5 || lo < -1 || lo > 3 || preamp < -1 || preamp > 1
+        || agc < -1 || agc > 1) return nullptr;
     try {
         auto r = std::make_unique<HtraReceiver>();
         BootProfile_TypeDef boot{};
@@ -55,6 +58,12 @@ EXPORT_API HtraReceiver* sdr_htra_open_v2(int index, uint32_t rate, uint64_t hz,
         p.DecimateFactor = dec;
         p.Atten = -1;
         p.GainStrategy = linear ? HighLinearityPreferred : LowNoisePreferred;
+        static constexpr RxPort_TypeDef ports[] = {ExternalPort, InternalPort, ANT_Port, TR_Port, SWR_Port, INT_Port};
+        static constexpr LOOptimization_TypeDef modes[] = {LOOpt_Auto, LOOpt_Speed, LOOpt_Spur, LOOpt_PhaseNoise};
+        if (port >= 0) p.RxPort = ports[port];
+        if (lo >= 0) p.LOOptimization = modes[lo];
+        if (preamp >= 0) p.Preamplifier = preamp ? AutoOn : ForcedOff;
+        if (agc >= 0) p.EnableIFAGC = agc;
         p.BusTimeout_ms = 250;
         p.TriggerSource = Bus;
         p.TriggerMode = Adaptive;
@@ -62,6 +71,9 @@ EXPORT_API HtraReceiver* sdr_htra_open_v2(int index, uint32_t rate, uint64_t hz,
         r->rate = rate;
         return r->configure(hz,level) == 0 ? r.release() : nullptr;
     } catch (...) { return nullptr; }
+}
+EXPORT_API HtraReceiver* sdr_htra_open_v2(int index, uint32_t rate, uint64_t hz, int level, int linear) noexcept {
+    return sdr_htra_open_v3(index, rate, hz, level, linear, -1, -1, -1, -1);
 }
 EXPORT_API HtraReceiver* sdr_htra_open(int index, uint32_t rate, uint64_t hz, int level) noexcept {
     return sdr_htra_open_v2(index, rate, hz, level, 0);

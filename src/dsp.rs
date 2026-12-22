@@ -74,6 +74,7 @@ impl Route {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vfo {
+    pub name: String,
     /// Decoder and I/Q-only receivers stay out of the mixed audio bus.
     #[serde(default)]
     pub auxiliary: bool,
@@ -205,11 +206,20 @@ impl Default for Vfo {
             rds_region: Default::default(),
             ctcss: None,
             route: Route::Stereo,
+            name: String::new(),
             output: String::new(),
         }
     }
 }
 impl Vfo {
+    pub fn label(&self, index: usize) -> String {
+        if self.name.trim().is_empty() {
+            format!("VFO {}", index + 1)
+        } else {
+            format!("{} ({})", self.name, index + 1)
+        }
+    }
+
     // Integer dial limits, rounded inward. SSB includes the 150 Hz carrier guard.
     pub fn dial_limits(&self, rate: u32) -> Option<(i64, i64)> {
         let half = i64::from(rate / 2);

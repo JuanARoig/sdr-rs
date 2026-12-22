@@ -579,11 +579,22 @@ for profile in ["desktop", "android"]:
         ("BridgeLevel", r"(?:native::)?bridge::.*::parse\(_1: &mut Bridge\)", r" = Le\(.*const 16f32", r"VecDeque.*::push_back\("),
         ("FicGroup", r"fibs\(", r"::as_chunks::<2304>", r" = viterbi\("),
         ("FibCrc", r"fibs\(", r" = crc\(", r"Vec::<\[u8; 32\]>::push\("),
+        ("OverlayLabel", r"plugins::.*::exchange\(", r"Overlay::text\(", r"Vec::<Overlay>::push\("),
+        ("MessageResult", r"plugins::.*::exchange\(", r" = Eq\(.*const 1_i32", r"Vec::<\(usize, Message\)>::push\("),
+        ("LabelEncoding", r"plugins::.*::text\(_1: &Overlay\)", r"from_utf8\(", r"::chars\("),
+        ("UdpRoute", r"stream::.*::open\(_1: &stream::Route,", r"Route::validate\(", r"UdpSink::open\("),
+        ("TcpRoute", r"stream::.*::open\(_1: &stream::Route,", r"Route::validate\(", r"stream::Sink::open\("),
+        ("TemplateSize", r"recorder_template\(", r" = Le\(.*const 255_usize", r"recording_name\("),
+        ("SpeechPhase", r"decoder::.*::trace\(_1: &Speech\)", r"::skip\(", r"::step_by\("),
         ("BurstSync", r"digital::.*::push\(_1: &mut Symbols,", r"Framer::feed\(", r"Write>::write_all|Packets::accept\("),
     ]:
         checks.append((profile + name, profile, "^fn " + fn, gate, op))
 
 checks += [
+    ("rfnmRowCount", "desktop", r"^fn rfnm_paths\(",
+     r"RangeInclusive::<i32>::contains", r"Index<RangeTo<usize>>>::index\("),
+    ("rfnmPort", "desktop", r"^fn rfnm_row\(",
+     r" = Le\(.*const 8_u8", r" = Lt\(.*const 9_usize"),
     ("rspDiscoveryVersion", "desktop", r"^fn sdrplay::enumerate::\{closure#0\}\(",
      r"sdrplay::compatible\(", r"zeroed::<\[sdrplay::Descriptor; 16\]>"),
     ("rspDiscoveryCount", "desktop", r"^fn sdrplay::enumerate::\{closure#0\}\(",

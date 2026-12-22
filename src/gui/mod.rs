@@ -136,6 +136,7 @@ struct Preferences {
     scan_range: ScanRange,
     record_dir: String,
     record_template: String,
+    record_baseband: bool,
     record_utc: bool,
 }
 impl Default for Preferences {
@@ -176,11 +177,14 @@ impl Default for Preferences {
             scan_range: ScanRange::default(),
             record_dir: ".".into(),
             record_template: "{kind}_{hz}_{date}_{time}_{ms}.wav".into(),
+            record_baseband: false,
             record_utc: false,
         }
     }
 }
 struct Radio {
+    stream_status: std::collections::BTreeMap<usize, &'static str>,
+    overlays: Vec<crate::plugins::Overlay>,
     rigs: (bool, bool),
     spy: Option<(String, crate::spyserver::Capabilities)>,
     spy_probe: Option<(
@@ -373,6 +377,8 @@ impl Radio {
             #[cfg(all(feature = "audio", not(target_os = "android")))]
             inputs: None,
             devices: vec![],
+            stream_status: Default::default(),
+            overlays: vec![],
             live_streams: Default::default(),
             stream_drafts: Vec::new(),
             #[cfg(feature = "soapy")]
@@ -633,6 +639,8 @@ impl Radio {
                 }
                 Event::Ended(res) => {
                     self.live_streams.clear();
+                    self.stream_status.clear();
+                    self.overlays.clear();
                     self.stream_drafts.clear();
                     self.rsp_model = None;
                     self.note = match res {
@@ -650,6 +658,8 @@ impl Radio {
             self.stations = frame.stations;
             self.samples = frame.samples;
             self.scope.push(&frame.bins, &self.prefs);
+            self.stream_status = frame.stream_status;
+            self.overlays = frame.overlays;
             self.monitors = frame.monitors;
             self.meters = frame.meters;
             self.throughput = frame.throughput;

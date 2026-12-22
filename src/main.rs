@@ -369,6 +369,7 @@ fn main() -> Result<()> {
         fft_fps: a.fft_fps,
         window: a.window,
         recording: RecordOptions {
+            muted: false,
             gain_db: a.record_gain_db,
             audio: a.audio_format,
             iq: a.iq_format,

@@ -61,6 +61,8 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
     }
     import_source(&config, &mut p.settings, sibling)?;
     let meteor = sibling("meteor_demodulator_config.json")?;
+    let speakers = sibling("audio_sink_config.json")?;
+    let new_speakers = sibling("new_audio_sink_config.json")?;
     let net = sibling("network_sink_config.json")?;
     let iq = sibling("iq_exporter_config.json")?;
     let mut channel = 0;
@@ -76,6 +78,23 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
             match id {
                 "radio" => {
                     channel += 1;
+                    let device = match config["streams"][name]["sink"].as_str() {
+                        Some("New Audio") => &new_speakers[name],
+                        Some("Audio") => &speakers[name],
+                        Some(_) => &Value::Null,
+                        None if speakers[name].is_null() => &new_speakers[name],
+                        None => &speakers[name],
+                    };
+                    if let Some(d) = device["device"].as_str().filter(|s| !s.is_empty()) {
+                        let output = &mut p.settings.tuning.vfos[channel - 1].output;
+                        *output = d.into();
+                        if let Some(rate) = device["devices"][d]
+                            .as_f64()
+                            .filter(|r| r.fract() == 0. && (8000.0..=384000.).contains(r))
+                        {
+                            x.speaker_rates.insert(d.to_owned(), rate as u32);
+                        }
+                    }
                     let r = &net[name];
                     if r.is_object() {
                         let mut route = crate::stream::Route {
@@ -101,6 +120,10 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                         udp: r["protocol"] == "UDP",
                         ..Default::default()
                     };
+                    route.packet = r["packetSize"]
+                        .as_u64()
+                        .filter(|n| (8..=65507).contains(n))
+                        .unwrap_or(0) as usize;
                     route.output.connect = r["protocol"] == "TCP (Client)";
                     use crate::stream::Sample;
                     route.output.sample = match r["sampleType"].as_str() {
@@ -125,8 +148,10 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                     let vfo = p.settings.tuning.auxiliary(offset);
                     if decoder == 0 {
                         x.decoder_vfo = vfo;
+                        x.decoder_name = name.clone();
                     } else if let Some(job) = x.decoders.get_mut(decoder - 1) {
                         job.decoder_vfo = vfo;
+                        job.name = name.clone();
                     }
                     if id == "meteor_demodulator" {
                         let oq = flag(&meteor[name]["oqpsk"], false);
@@ -734,7 +759,11 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 ..Default::default()
             };
             v.offset = num(&c["vfoOffsets"][name], 0.).round() as i32;
-            v.volume = num(&stream["volume"], 0.45).clamp(0., 1.) as f32;
+            v.name = name.into();
+            v.volume = stream["volume"]
+                .as_f64()
+                .map(|a| a.clamp(0., 1.).powi(2) as f32)
+                .unwrap_or(v.volume);
             v.muted = flag(&stream["muted"], false);
             v.bandwidth = num(&m["bandwidth"], mode.bandwidth() as f64).clamp(100., 350000.) as u32;
             v.snap_hz = num(&m["snapInterval"], 0.).clamp(0., 1e6) as u32;
@@ -819,6 +848,11 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
         s.tuning.vfos.push(v);
     }
     let r = &rec[recorder];
+    s.extra.recorder_name = recorder.into();
+    p.record_baseband = r["mode"] == 0;
+    if let Some(pattern) = recorder_template(r)? {
+        p.record_template = pattern;
+    }
     p.record_utc = r["timezone"] == "utc";
     let options_for = |r: &Value| {
         use crate::sink::Encoding;
@@ -828,8 +862,12 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
             skip_silence: flag(&r["ignoreSilence"], false),
             ..Default::default()
         };
-        if let Some(vol) = r["audioVolume"].as_f64().filter(|x| *x > 0.) {
-            opt.gain_db = (20. * vol.log10()).clamp(-60., 24.) as f32;
+        if let Some(vol) = r["audioVolume"].as_f64() {
+            opt.muted = vol <= 0.;
+            if !opt.muted {
+                let amplitude = vol.min(1.).powi(2);
+                opt.gain_db = (20. * amplitude.log10()).max(-120.) as f32;
+            }
         }
         let encoding = match r["sampleType"].as_u64() {
             Some(0) => Some(Encoding::Pcm8),
@@ -846,13 +884,52 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     };
     s.recording = options_for(r);
     for name in recorders.into_iter().skip(1) {
-        let options = options_for(&rec[name]);
+        let r = &rec[name];
+        let options = options_for(r);
         s.extra.recorders.push(crate::options::RecorderProfile {
+            name: name.into(),
+            template: recorder_template(r)?.unwrap_or_else(|| p.record_template.clone()),
+            utc: r["timezone"] == "utc",
+            baseband: r["mode"] == 0,
             options,
             ..Default::default()
         });
     }
     Ok(p)
+}
+fn recorder_template(r: &Value) -> Result<Option<String>> {
+    let Some(pattern) = r["nameTemplate"].as_str().filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    ensure!(
+        pattern.len() <= 255 && !pattern.contains(['{', '}']),
+        "Invalid recorder template"
+    );
+    let mut name = pattern.to_owned();
+    for (token, field) in [
+        ("$t", "{type}"),
+        ("$f", "{hz}Hz"),
+        ("$h", "{hour}"),
+        ("$m", "{minute}"),
+        ("$s", "{second}"),
+        ("$d", "{day}"),
+        ("$M", "{month}"),
+        ("$y", "{year}"),
+        ("$r", "{mode}"),
+    ] {
+        name = name.replace(token, field);
+    }
+    if !name.to_lowercase().ends_with(".wav") {
+        name.push_str(".wav");
+    }
+    crate::sink::recording_name(
+        &name,
+        true,
+        false,
+        &Default::default(),
+        std::time::UNIX_EPOCH,
+    )?;
+    Ok(Some(name))
 }
 pub(super) fn normalize(order: &mut Vec<usize>) {
     let mut seen = [false; 9];
@@ -929,7 +1006,16 @@ fn real_profile_names_and_more_than_eight_channels() -> Result<()> {
     c["moduleInstances"]["Wide"] = json!({"module":"iq_exporter"});
     write(
         "iq_exporter_config.json",
-        json!({"Wide":{"mode":"VFO","samplerate":48000}}),
+        json!({"Wide":{"mode":"VFO","samplerate":48000,"packetSize":1024}}),
+    )?;
+    c["streams"] = json!({"Radio00":{"volume":0.5,"sink":"New Audio"},"Radio01":{"volume":0.0,"sink":"Audio"}});
+    write(
+        "new_audio_sink_config.json",
+        json!({"Radio00":{"device":"USB","devices":{"USB":96000.0}}}),
+    )?;
+    write(
+        "audio_sink_config.json",
+        json!({"Radio01":{"device":"Desk","devices":{"Desk":44100}}}),
     )?;
     write("config.json", c)?;
     write(
@@ -949,6 +1035,14 @@ fn real_profile_names_and_more_than_eight_channels() -> Result<()> {
     write("frequency_manager.json", list(95000000))?;
     let p = load(&folder)?;
     assert_eq!(p.library.current().items[0].hz, 99900000);
+    assert_eq!(p.settings.tuning.vfos[0].volume, 0.25);
+    assert_eq!(p.settings.tuning.vfos[1].volume, 0.);
+    assert_eq!(p.settings.tuning.vfos[0].output, "USB");
+    assert_eq!(p.settings.tuning.vfos[1].output, "Desk");
+    assert_eq!(p.settings.extra.speaker_rates["USB"], 96000);
+    assert_eq!(p.settings.extra.speaker_rates["Desk"], 44100);
+    assert_eq!(p.settings.extra.decoder_name, "Weather");
+    assert_eq!(p.settings.extra.streams[1].packet, 1024);
     assert_eq!(p.settings.tuning.vfos.len(), 14);
     assert_eq!(p.colors.len(), 14);
     assert_eq!(p.settings.extra.decoder_vfo, 13);
@@ -1125,5 +1219,49 @@ fn restores_inactive_fm_and_recorders() -> Result<()> {
     })?;
     assert_eq!(s.source.kind, Input::Soundcard);
     assert_eq!((s.source.address.as_str(), s.source.rate), ("Line", 96000));
+    Ok(())
+}
+
+#[test]
+fn recorder_import_preserves_names_levels_mode_and_template() -> Result<()> {
+    use serde_json::json;
+    let c = json!({"frequency":99900000,"moduleInstances":{"FM":{"module":"radio"},"A":{"module":"recorder"},"B":{"module":"recorder"}}});
+    let r = json!({"A":{"mode":0,"audioVolume":0.0,"nameTemplate":"$t_$f_$h-$m-$s_$d-$M-$y_$r","timezone":"utc"},
+        "B":{"mode":1,"audioStream":"FM","audioVolume":0.5,"nameTemplate":"$r_$f"}});
+    let p = convert(&c, &Value::Null, &Value::Null, &r)?;
+    assert!(p.record_baseband && p.record_utc && p.settings.recording.muted);
+    let file = std::env::temp_dir().join(format!("sdr-rs-import-muted-{}.wav", std::process::id()));
+    let mut writer = crate::sink::Recorders::default();
+    writer.configure(
+        crate::sink::Paths {
+            audio: Some(file.clone()),
+            ..Default::default()
+        },
+        1024000,
+        p.settings.recording,
+    )?;
+    writer.write(&[], &[[0.75, -0.25]; 16])?;
+    writer.set(Default::default(), 1024000)?;
+    let samples = hound::WavReader::open(&file)?
+        .samples::<i16>()
+        .collect::<Result<Vec<_>, _>>()?;
+    fs::remove_file(file)?;
+    assert_eq!(samples, vec![0; 32]);
+    assert_eq!(p.settings.extra.recorder_name, "A");
+    let n = crate::sink::recording_name(
+        &p.record_template,
+        p.record_utc,
+        false,
+        &p.settings,
+        std::time::UNIX_EPOCH,
+    )?;
+    assert_eq!(n, "baseband_99900000Hz_00-00-00_01-01-1970_IQ.wav");
+    let job = &p.settings.extra.recorders[0];
+    assert!(!job.baseband && !job.enabled && !job.options.muted);
+    assert_eq!(job.name, "B");
+    assert_eq!(job.template, "{mode}_{hz}Hz.wav");
+    assert_eq!(job.options.vfo, Some(0));
+    assert!((job.options.gain_db + 12.0412).abs() < 0.001);
+    assert!(recorder_template(&json!({"nameTemplate":"../out"})).is_err());
     Ok(())
 }

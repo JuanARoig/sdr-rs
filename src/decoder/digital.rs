@@ -12,6 +12,13 @@ pub(super) enum Digital {
     Symbols(Box<Symbols>),
 }
 impl Digital {
+    pub fn trace(&self) -> Option<Vec<f32>> {
+        match self {
+            Self::Symbols(s) if s.kind == Kind::Falcon9 => Some(s.trace.iter().copied().collect()),
+            _ => None,
+        }
+    }
+
     pub fn new(kind: Kind) -> (u32, Self) {
         let (rate, baud) = match kind {
             Kind::Vor => return (48000, Self::Vor(Vor::default())),
@@ -181,6 +188,7 @@ impl Framer {
 }
 
 pub(super) struct Symbols {
+    trace: std::collections::VecDeque<f32>,
     kind: Kind,
     frame: Framer,
     second: Option<Framer>,
@@ -202,6 +210,7 @@ impl Symbols {
     fn new(kind: Kind, rate: u32, baud: u32) -> Self {
         Self {
             kind,
+            trace: Default::default(),
             frame: Framer::new(kind),
             second: (kind == Kind::Hrpt).then(|| Framer::new(kind)),
             even: false,
@@ -289,6 +298,12 @@ impl Symbols {
             let Some(sym) = self.symbol(x) else {
                 continue;
             };
+            if self.kind == Kind::Falcon9 {
+                if self.trace.len() == 256 {
+                    self.trace.pop_front();
+                }
+                self.trace.push_back(sym.re);
+            }
             let prior = self.last;
             self.last = sym;
             let fr = if let Some(odd) = self.second.as_mut() {

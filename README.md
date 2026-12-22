@@ -15,13 +15,13 @@ A software-defined radio receiver written in Rust, based on [SDR++](https://gith
 
 Leave **Bias tee** off unless your equipment accepts DC power through the antenna cable.
 
-We tested v0.11.0 on a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) with a Nooelec NESDR SMArt v5. The phone played 99.9 FM clearly for 135 seconds with no missing or dropped audio frames.
+On a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) with a Nooelec NESDR SMArt v5, v0.12.0 played 99.9 FM clearly for 135 seconds with no missing or dropped audio frames.
 
 ## Build from source
 
 Install stable Rust and the [desktop dependencies](docs/v0.10.0.md#desktop-builds), then run `cargo run --locked --release`. [Build for Android](android/README.md).
 
-[Receiver guide](docs/v0.11.0.md)
+[Receiver guide](docs/v0.12.0.md)
 
 [Plugins](docs/plugins.md)
 

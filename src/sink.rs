@@ -54,6 +54,7 @@ impl Encoding {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RecordOptions {
+    pub muted: bool,
     pub gain_db: f32,
     pub audio: Encoding,
     pub iq: Encoding,
@@ -67,6 +68,7 @@ pub struct RecordOptions {
 impl Default for RecordOptions {
     fn default() -> Self {
         Self {
+            muted: false,
             gain_db: 0.,
             audio: Encoding::Pcm16,
             iq: Encoding::Float32,
@@ -191,7 +193,7 @@ impl Recorders {
             "Stop recording to change format"
         );
         ensure!(
-            (-60.0..=24.).contains(&opts.gain_db)
+            (-120.0..=24.).contains(&opts.gain_db)
                 && (-120.0..=0.).contains(&opts.threshold_db)
                 && opts.hang_ms <= 60000,
             "Invalid recording gain or silence gate"
@@ -235,7 +237,11 @@ impl Recorders {
             capacity(w, audio.len())?;
             let threshold = 10f32.powf(self.opts.threshold_db / 20.);
             let hang = self.opts.hang_ms * (AUDIO_RATE / 1000);
-            let gain = 10f32.powf(self.opts.gain_db / 20.);
+            let gain = if self.opts.muted {
+                0.
+            } else {
+                10f32.powf(self.opts.gain_db / 20.)
+            };
             for &[l, r] in audio {
                 let (l, r) = ((l * gain).clamp(-1., 1.), (r * gain).clamp(-1., 1.));
                 let avg = (l + r) * 0.5;
@@ -269,6 +275,23 @@ pub fn recording_name(
     settings: &crate::engine::Settings,
     now: std::time::SystemTime,
 ) -> Result<String> {
+    recording_name_for(
+        template,
+        utc,
+        audio,
+        &settings.tuning,
+        settings.recording.vfo,
+        now,
+    )
+}
+pub(crate) fn recording_name_for(
+    template: &str,
+    utc: bool,
+    audio: bool,
+    t: &crate::engine::Tuning,
+    channel_index: Option<usize>,
+    now: std::time::SystemTime,
+) -> Result<String> {
     use chrono::{DateTime, Local, Utc};
     let dt = DateTime::<Utc>::from(now);
     let format = |fmt: &str| {
@@ -278,17 +301,27 @@ pub fn recording_name(
             dt.with_timezone(&Local).format(fmt).to_string()
         }
     };
-    let t = &settings.tuning;
     let mut hz = t.center;
     let mut channel = if audio { "Mix" } else { "IQ" }.to_owned();
     let mut mode = channel.clone();
-    if audio && let Some(i) = settings.recording.vfo {
+    if audio && let Some(i) = channel_index {
         let v = t.vfos.get(i).context("Recording VFO unavailable")?;
         hz = hz.saturating_add_signed(v.offset as i64);
-        channel = format!("VFO{}", i + 1);
+        channel = if v.name.trim().is_empty() {
+            format!("VFO{}", i + 1)
+        } else {
+            v.name.clone()
+        };
         mode = format!("{:?}", v.mode);
     }
     let name = template
+        .replace("{type}", if audio { "audio" } else { "baseband" })
+        .replace("{year}", &format("%Y"))
+        .replace("{month}", &format("%m"))
+        .replace("{day}", &format("%d"))
+        .replace("{hour}", &format("%H"))
+        .replace("{minute}", &format("%M"))
+        .replace("{second}", &format("%S"))
         .replace("{date}", &format("%Y-%m-%d"))
         .replace("{time}", &format("%H-%M-%S"))
         .replace("{ms}", &format("%3f"))

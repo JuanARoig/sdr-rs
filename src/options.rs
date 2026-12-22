@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, clap::Args)]
 #[serde(default)]
 pub struct Options {
+    #[arg(skip)]
+    pub recorder_name: String,
+    #[arg(skip)]
+    pub decoder_name: String,
+    #[arg(long)]
+    pub rig_meteor: Option<usize>,
     /// One-based VFO for rigctl. Zero keeps the rig client on center and server on VFO 1.
     #[arg(long, default_value_t = 0)]
     pub rig_vfo: usize,
@@ -141,6 +147,9 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            recorder_name: String::new(),
+            decoder_name: String::new(),
+            rig_meteor: None,
             streams: vec![],
             speaker_rates: Default::default(),
             rig_vfo: 0,
@@ -213,6 +222,7 @@ impl Options {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DecoderProfile {
+    pub name: String,
     #[serde(skip)]
     pub falcon_live: bool,
     pub falcon_log: String,
@@ -244,6 +254,7 @@ impl DecoderProfile {
     pub fn capture(o: &Options) -> Self {
         Self {
             enabled: true,
+            name: o.decoder_name.clone(),
             decoder: o.decoder,
             decoder_vfo: o.decoder_vfo,
             falcon_live: o.falcon_live,
@@ -267,6 +278,7 @@ impl DecoderProfile {
     }
     pub fn options(&self) -> Options {
         Options {
+            decoder_name: self.name.clone(),
             decoder: self.decoder,
             decoder_vfo: self.decoder_vfo,
             falcon_live: self.falcon_live,
@@ -293,6 +305,10 @@ impl DecoderProfile {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RecorderProfile {
+    pub name: String,
+    pub template: String,
+    pub utc: bool,
+    pub baseband: bool,
     pub enabled: bool,
     pub audio: String,
     pub iq: String,

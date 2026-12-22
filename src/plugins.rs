@@ -51,7 +51,35 @@ type Audio = unsafe extern "C" fn(*mut c_void, *mut f32, usize, usize, u64, u32)
 type Create = unsafe extern "C" fn(u32) -> *mut c_void;
 type Process = unsafe extern "C" fn(*mut c_void, *mut f32, usize, u64) -> i32;
 type Destroy = unsafe extern "C" fn(*mut c_void);
+/// Fixed-size C ABI. Payload meaning is defined by the plugin topic.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Message {
+    pub topic: u32,
+    pub body: [u8; 32],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Overlay {
+    pub offset: i32,
+    pub width: u32,
+    pub rgb: [u8; 3],
+    pub label: [u8; 32],
+}
+impl Overlay {
+    pub fn text(&self) -> Result<&str> {
+        let label = std::str::from_utf8(self.label.split(|v| *v == 0).next().unwrap_or_default())?;
+        ensure!(!label.chars().any(char::is_control), "Invalid overlay text");
+        Ok(label)
+    }
+}
+type Publish = unsafe extern "C" fn(*mut c_void, u32, *mut Message) -> i32;
+type Receive = unsafe extern "C" fn(*mut c_void, u32, *const Message) -> i32;
+type Draw = unsafe extern "C" fn(*mut c_void, u32, *mut Overlay) -> i32;
 struct Instance {
+    publish: Option<Publish>,
+    receive: Option<Receive>,
+    draw: Option<Draw>,
     sink: Option<Sink>,
     audio_sink: Option<AudioSink>,
     read: Option<ReadIq>,
@@ -96,6 +124,66 @@ pub fn install(path: &Path, dir: &Path) -> Result<PathBuf> {
 }
 pub struct Chain(Vec<Instance>);
 impl Chain {
+    /// Run once per display interval. Collect before delivery to avoid feedback
+    /// loops and make the broadcast independent of plugin ordering.
+    pub fn exchange(&mut self, source: Option<&mut Chain>) -> Result<Vec<Overlay>> {
+        let mut source = source;
+        let mut messages = Vec::new();
+        for (sender, instance) in source
+            .iter_mut()
+            .flat_map(|s| s.0.iter_mut())
+            .chain(&mut self.0)
+            .enumerate()
+        {
+            if let Some(publish) = instance.publish {
+                for i in 0..8 {
+                    let mut item = Message::default();
+                    // SAFETY: the loaded instance and output storage outlive this synchronous call.
+                    let rc = unsafe { publish(instance.state.as_ptr(), i, &mut item) };
+                    if rc == 0 {
+                        break;
+                    }
+                    ensure!(rc == 1, "Invalid plugin publisher result");
+                    messages.push((sender, item));
+                }
+            }
+        }
+        let mut overlays = vec![];
+        for (id, instance) in source
+            .iter_mut()
+            .flat_map(|s| s.0.iter_mut())
+            .chain(&mut self.0)
+            .enumerate()
+        {
+            if let Some(receive) = instance.receive {
+                for (sender, message) in &messages {
+                    if *sender != id {
+                        // SAFETY: immutable message storage stays valid for this call.
+                        ensure!(
+                            unsafe { receive(instance.state.as_ptr(), *sender as u32, message) }
+                                == 0,
+                            "Plugin rejected message"
+                        );
+                    }
+                }
+            }
+            if let Some(draw) = instance.draw {
+                for i in 0..16 {
+                    let mut item = Overlay::default();
+                    // SAFETY: only this callback borrows item during the call.
+                    let rc = unsafe { draw(instance.state.as_ptr(), i, &mut item) };
+                    if rc == 0 {
+                        break;
+                    }
+                    ensure!(rc == 1, "Invalid plugin overlay result");
+                    item.text()?;
+                    overlays.push(item);
+                }
+            }
+        }
+        Ok(overlays)
+    }
+
     pub fn open(paths: &[String], rate: u32) -> Result<Self> {
         Self::load(paths, rate, false)
     }
@@ -117,6 +205,9 @@ impl Chain {
                     .get::<AudioSink>(b"sdr_rs_audio_sink_v1")
                     .ok()
                     .map(|f| *f);
+                let publish = lib.get::<Publish>(b"sdr_rs_publish_v1").ok().map(|p| *p);
+                let receive = lib.get::<Receive>(b"sdr_rs_receive_v1").ok().map(|p| *p);
+                let draw = lib.get::<Draw>(b"sdr_rs_overlay_v1").ok().map(|p| *p);
                 let panel = lib.get::<Panel>(b"sdr_rs_panel_v1").ok().map(|f| *f);
                 let set = lib.get::<Set>(b"sdr_rs_set_v1").ok().map(|f| *f);
                 ensure!(
@@ -127,6 +218,9 @@ impl Chain {
                             || audio.is_some()
                             || sink.is_some()
                             || audio_sink.is_some()
+                            || publish.is_some()
+                            || receive.is_some()
+                            || draw.is_some()
                     },
                     "Plugin does not implement the selected role"
                 );
@@ -154,6 +248,9 @@ impl Chain {
                     process,
                     audio,
                     destroy,
+                    publish,
+                    receive,
+                    draw,
                     _library: lib,
                 };
                 if let Some(panel) = panel {
@@ -386,8 +483,25 @@ fn plugin_controls_validate_and_dispatch() {
     src.read(&mut samples).unwrap();
     assert!(samples.iter().all(|v| *v == C::ZERO));
     let mut out = Chain::open(&[path], 1024000).unwrap();
+    let marks = out.exchange(src.plugin_chain()).unwrap();
+    assert_eq!(marks.len(), 2);
+    assert_eq!(marks[0].text().unwrap(), "Peer 0.50");
+    assert_eq!(marks[1].text().unwrap(), "Peer 0.25");
+    assert_eq!(marks[1].offset, 1000);
+
     out.process(&mut samples, 99900000).unwrap();
     out.audio(&mut [[0., 0.]], 1, 99900000).unwrap();
     samples[0].re = f32::NAN;
     assert!(out.process(&mut samples, 99900000).is_err());
+}
+
+#[test]
+fn reject_invalid_overlay_labels() {
+    let mut mark = Overlay::default();
+    mark.label[0] = 255;
+    assert!(mark.text().is_err());
+    mark.label[0] = 10;
+    assert!(mark.text().is_err());
+    mark.label = [b'A'; 32];
+    assert_eq!(mark.text().unwrap().len(), 32);
 }

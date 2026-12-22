@@ -45,6 +45,7 @@ fn decoded_message(s: String) -> Update {
 }
 
 pub enum LiveControl {
+    ClearHistory,
     Meteor(Option<std::path::PathBuf>),
     Fast(bool),
 }
@@ -53,6 +54,13 @@ pub struct Live {
     pub state: Monitor,
 }
 pub enum Monitor {
+    Symbols {
+        values: Vec<f32>,
+        speech: bool,
+        count: u64,
+        missed: u64,
+        history: Vec<String>,
+    },
     Meteor {
         active: bool,
         bytes: u64,
@@ -165,6 +173,7 @@ fn video_closes_after_last_packet() -> Result<()> {
 }
 #[derive(Default)]
 struct FalconOutput {
+    packets: u64,
     player: Option<VideoPlayer>,
     log: Option<File>,
     lines: VecDeque<String>,
@@ -179,6 +188,7 @@ impl FalconOutput {
     ) -> std::io::Result<()> {
         use std::sync::mpsc::TrySendError::*;
         for video in p.video.drain(..) {
+            self.packets = self.packets.saturating_add(1);
             if let Some(tx) = self.player.as_ref().and_then(|player| player.tx.as_ref()) {
                 match tx.try_send(video) {
                     Ok(()) => {}
@@ -194,7 +204,7 @@ impl FalconOutput {
             if let Some(f) = &mut self.log {
                 writeln!(f, "{msg}")?;
             }
-            if self.lines.len() == 8 {
+            if self.lines.len() == 128 {
                 self.lines.pop_front();
             }
             self.lines.push_back(msg);
@@ -208,7 +218,7 @@ impl FalconOutput {
                     .message
                     .push_str(&format!(" ({} preview packets skipped)", self.skipped));
             }
-            for msg in &self.lines {
+            for msg in self.lines.iter().skip(self.lines.len().saturating_sub(8)) {
                 status.message.push_str("\nGPS  ");
                 status.message.push_str(msg);
             }
@@ -346,6 +356,20 @@ impl Decoder {
     }
     pub fn status(&self, id: usize) -> Option<Live> {
         let state = match &self.receiver {
+            Receiver::Speech(s) => Monitor::Symbols {
+                values: s.trace(),
+                speech: true,
+                count: s.frames,
+                missed: s.missed,
+                history: vec![],
+            },
+            Receiver::Digital(d) => Monitor::Symbols {
+                values: d.trace()?,
+                speech: false,
+                count: self.falcon.packets,
+                missed: self.falcon.skipped,
+                history: self.falcon.lines.iter().cloned().collect(),
+            },
             Receiver::Satellite(_) => Monitor::Meteor {
                 active: self.file.is_some(),
                 bytes: self.written,
@@ -361,6 +385,11 @@ impl Decoder {
     }
     pub fn control(&mut self, cmd: LiveControl) -> Result<()> {
         match (&mut self.receiver, cmd) {
+            (Receiver::Digital(_), LiveControl::ClearHistory)
+                if self.opt.decoder == Kind::Falcon9 =>
+            {
+                self.falcon.lines.clear()
+            }
             (Receiver::Satellite(_), LiveControl::Meteor(path)) => {
                 if let Some(p) = path {
                     ensure!(self.file.is_none(), "Meteor recording is already active");
@@ -482,6 +511,8 @@ impl Decoder {
 }
 
 struct Speech {
+    recent: VecDeque<f32>,
+    frames: u64,
     previous: Option<u16>,
     missed: u64,
     power: f32,
@@ -494,8 +525,34 @@ struct Speech {
     gap: usize,
 }
 impl Speech {
+    // Choose the phase closest to the four expected FM deviations over
+    // the last 192 symbols. Never change the voice decoder timing.
+    fn trace(&self) -> Vec<f32> {
+        let cost = |p: usize| {
+            self.recent
+                .iter()
+                .skip(p)
+                .step_by(10)
+                .map(|x| {
+                    let a = (x.abs() - 1.).abs().min((x.abs() - 3.).abs());
+                    a * a
+                })
+                .sum::<f32>()
+        };
+        let phase = (0..10.min(self.recent.len()))
+            .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
+            .unwrap_or(0);
+        self.recent
+            .iter()
+            .skip(phase)
+            .step_by(10)
+            .copied()
+            .collect()
+    }
     fn new() -> Self {
         Self {
+            recent: Default::default(),
+            frames: 0,
             previous: None,
             missed: 0,
             power: 0.,
@@ -536,6 +593,10 @@ impl Speech {
         Some(msg)
     }
     fn push(&mut self, d: f32) -> Option<String> {
+        if self.recent.len() == 1920 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(d / 800.);
         self.power += 0.001 * (d * d - self.power);
         self.gap += 1;
         if self.gap == 9600 {
@@ -543,6 +604,7 @@ impl Speech {
             self.lich = m17::LichCollection::new();
         }
         let frame = self.demod.demod((d * 10.) as i16)?;
+        self.frames = self.frames.saturating_add(1);
         self.gap = 0;
         match frame {
             m17::Frame::Lsf(lsf) => {
@@ -1172,4 +1234,25 @@ fn woven_video() {
         assert_eq!(frames[0].len(), 768 * v.size[1]);
         assert!(frames[0][200] < frames[0][968]);
     }
+}
+
+#[test]
+fn diagnostic_buffers_preserve_symbol_levels_and_bound_history() -> Result<()> {
+    let mut m = Speech::new();
+    for _ in 0..205 {
+        for n in 0..10 {
+            m.push(if n == 4 { 2400. } else { 0. });
+        }
+    }
+    assert_eq!(m.trace(), vec![3.; 192]);
+    let (_, mut f) = digital::Digital::new(Kind::Falcon9);
+    f.push(&vec![C::new(1., 0.); 2000], &mut None)?;
+    assert_eq!(f.trace().unwrap().len(), 256);
+    let mut out = FalconOutput::default();
+    let mut packets = packets::Packets::default();
+    packets.gps = (0..150).map(|i| i.to_string()).collect();
+    out.ingest(&mut packets, &mut None)?;
+    assert_eq!(out.lines.len(), 128);
+    assert_eq!(out.lines.front().unwrap(), "22");
+    Ok(())
 }
