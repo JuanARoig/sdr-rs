@@ -27,11 +27,11 @@ The Android 15 emulator received 6,799,360 synthetic I/Q pairs at 2 MS/s through
 
 Select **Native SDR drivers** for HackRF, Airspy, Airspy HF+ or HydraSDR. Select a device and a supported sample rate, then press **Start** and allow access. Legacy HydraSDR devices may also appear in the Airspy list. Select the driver that matches the hardware. Use **RTL-SDR · USB** for a Nooelec NESDR SMArt v5.
 
-The four new drivers passed software checks and still need hardware tests. We tested [RTL-SDR on a Pixel 6 Pro](#pixel-6-pro-with-android-16) with v0.15.0.
+The four new drivers passed software checks and still need hardware tests. We tested [RTL-SDR on a Pixel 6 Pro](#pixel-6-pro-with-android-16) with v0.16.0.
 
 ## Upgrading
 
-The public APKs from v0.3.0 through v0.15.0 use the same debug signing certificate and support in-place updates. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+The public APKs from v0.3.0 through v0.16.0 use the same debug signing certificate and support in-place updates. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
 
 ## Direct USB reception
 
@@ -65,6 +65,8 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 **v0.4.0, Android 15 ARM64 emulator.** The APK received live 99.9 MHz WFM over a private, Zstandard-compressed SDR++ connection to sdr-rs on macOS. The Mac owned the Nooelec USB receiver. Android showed 1.024 MS/s, PI `6FF2`, service `KISS99.9`, call sign `WKIS` and PTY 10 (Country). A second check used recorded I/Q over the same protocol. Both sessions ran with playback off.
 
 ### Pixel 6 Pro with Android 16
+
+**v0.16.0** received KISS99.9 at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB at 1.024 MS/s. The speaker sounded clear. In 40 seconds, sdr-rs played 1,923,840 audio frames at 48 kHz with none missing or dropped.
 
 **v0.15.0** received KISS99.9 at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 connected over USB at 1.024 MS/s. The speaker sounded clear. In 150.5 seconds, sdr-rs played 7,222,696 audio frames at 48 kHz with none missing or dropped.
 
