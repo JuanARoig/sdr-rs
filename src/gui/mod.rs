@@ -32,6 +32,21 @@ const BG: Color32 = Color32::from_rgb(10, 18, 28);
 const PANEL: Color32 = Color32::from_rgb(19, 30, 43);
 const MINT: Color32 = Color32::from_rgb(96, 238, 197);
 const AMBER: Color32 = Color32::from_rgb(255, 183, 96);
+fn ink(ui: &egui::Ui, c: Color32) -> Color32 {
+    if ui.visuals().dark_mode {
+        return c;
+    }
+    let [r, g, b, _] = c.to_array();
+    if u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b) < 1150 {
+        return c;
+    }
+    Color32::from_rgb(r / 2, g / 2, b / 2)
+}
+fn auto_color(i: usize) -> [u8; 3] {
+    let hue = (i as f32 * 0.618034 + 0.46).fract();
+    let [r, g, b, _] = Color32::from(egui::ecolor::Hsva::new(hue, 0.74, 0.96, 1.)).to_array();
+    [r, g, b]
+}
 fn channel_color(i: usize) -> [u8; 3] {
     let [r, g, b, _] = color(i).to_array();
     [r, g, b]
@@ -129,6 +144,7 @@ struct Preferences {
     hold: bool,
     snr_response: f32,
     waterfall: bool,
+    full_waterfall_update: bool,
     waterfall_stride: usize,
     library: bookmarks::Library,
     #[serde(skip_serializing)]
@@ -171,6 +187,7 @@ impl Default for Preferences {
             hold: false,
             snr_response: 0.2,
             waterfall: true,
+            full_waterfall_update: true,
             waterfall_stride: 1,
             library: Default::default(),
             bookmarks: vec![],
@@ -186,6 +203,8 @@ impl Default for Preferences {
 struct Radio {
     stream_status: std::collections::BTreeMap<usize, &'static str>,
     overlays: Vec<crate::plugins::Overlay>,
+    buffering: Vec<usize>,
+    companion_config: (Vec<String>, String),
     rigs: (bool, bool),
     spy: Option<(String, crate::spyserver::Capabilities)>,
     spy_probe: Option<(
@@ -207,6 +226,10 @@ struct Radio {
     decoded: std::collections::BTreeMap<usize, String>,
     preview: std::collections::BTreeMap<usize, preview::Preview>,
     profile_path: String,
+    profile_preview: Option<Box<Preferences>>,
+    profile_undo: Option<(Box<Preferences>, usize)>,
+    rig_stopped: bool,
+    idle_rig: Option<(String, crate::rig::Rig)>,
     panels: Vec<crate::plugins::PanelInfo>,
     plugin_path: String,
     converter_name: String,
@@ -268,9 +291,45 @@ fn style(ctx: &egui::Context, theme: u8, themes: &[assets::Theme]) {
         25.
     };
     match theme {
-        1 => style.visuals = egui::Visuals::light(),
-        2 => style.visuals = egui::Visuals::dark(),
+        1 | 2 => {
+            let light = theme == 1;
+            let mut v = if light {
+                egui::Visuals::light()
+            } else {
+                egui::Visuals::dark()
+            };
+            v.panel_fill = if light {
+                Color32::from_rgb(240, 245, 249)
+            } else {
+                Color32::from_rgb(8, 12, 16)
+            };
+            v.window_fill = v.panel_fill;
+            v.extreme_bg_color = if light {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(2, 4, 7)
+            };
+            v.override_text_color = Some(if light {
+                Color32::from_rgb(23, 39, 55)
+            } else {
+                Color32::from_rgb(221, 229, 236)
+            });
+            v.selection.bg_fill = if light {
+                Color32::from_rgb(158, 224, 214)
+            } else {
+                Color32::from_rgb(11, 73, 67)
+            };
+            let control = if light {
+                Color32::from_rgb(219, 230, 239)
+            } else {
+                Color32::from_rgb(23, 30, 37)
+            };
+            v.widgets.inactive.bg_fill = control;
+            v.widgets.inactive.weak_bg_fill = control;
+            style.visuals = v;
+        }
         3 => {
+            style.visuals.extreme_bg_color = Color32::BLACK;
             style.visuals.panel_fill = Color32::BLACK;
             style.visuals.window_fill = Color32::BLACK;
             style.visuals.override_text_color = Some(Color32::WHITE);
@@ -336,7 +395,7 @@ impl Radio {
             prefs.record_dir = dir.to_string_lossy().into_owned();
         }
         profile::normalize(&mut prefs.order);
-        prefs.scale = prefs.scale.clamp(0.75, 2.);
+        prefs.scale = prefs.scale.clamp(0.75, 4.);
         prefs.menu_width = prefs.menu_width.clamp(240., 440.);
         ctx.set_zoom_factor(prefs.scale);
         sync_colors(&mut prefs.colors, prefs.settings.tuning.vfos.len());
@@ -366,6 +425,10 @@ impl Radio {
             decoded: Default::default(),
             preview: Default::default(),
             profile_path: String::new(),
+            profile_preview: None,
+            profile_undo: None,
+            rig_stopped: false,
+            idle_rig: None,
             view: None,
             panels: vec![],
             spy: None,
@@ -386,6 +449,8 @@ impl Radio {
             devices: vec![],
             stream_status: Default::default(),
             overlays: vec![],
+            buffering: vec![],
+            companion_config: Default::default(),
             live_streams: Default::default(),
             primary_draft: None,
             primary_pending: false,
@@ -531,7 +596,11 @@ impl Radio {
                 Err(e) => self.note = format!("Cannot embed modules ({e})"),
             }
         }
-        self.session = Some(Session::start(
+        self.companion_config = (
+            settings.extra.sdrpp_plugins.clone(),
+            settings.extra.sdrpp_return.clone(),
+        );
+        self.session = Some(Session::with_listener(
             settings,
             RunOptions {
                 realtime: true,
@@ -539,6 +608,10 @@ impl Radio {
                 usb,
                 ..Default::default()
             },
+            self.idle_rig
+                .take()
+                .filter(|(addr, _)| addr == &self.prefs.settings.rigctl)
+                .map(|(_, r)| r),
         ));
     }
     fn stop(&mut self) {
@@ -568,6 +641,30 @@ impl Radio {
         let Some(s) = &self.session else {
             self.rate = (self.prefs.settings.source.rate / self.prefs.settings.extra.decimate)
                 .clamp(8000, 50000000);
+            if self
+                .idle_rig
+                .as_ref()
+                .is_some_and(|(addr, _)| addr != &self.prefs.settings.rigctl)
+            {
+                self.idle_rig = None;
+            }
+            if let Some((_, r)) = &mut self.idle_rig {
+                ctx.request_repaint_after(Duration::from_millis(30));
+                let settings = &mut self.prefs.settings;
+                let mut stopped = true;
+                r.idle_permissions(&settings.extra);
+                r.poll(
+                    &mut settings.tuning,
+                    self.rate,
+                    tunable(settings.source.kind) || settings.extra.rig_if != 0,
+                    crate::rig::Target::Meteor(None),
+                    "",
+                    &mut stopped,
+                );
+                if !stopped {
+                    self.start();
+                }
+            }
             return;
         };
         let mut ended = false;
@@ -590,6 +687,7 @@ impl Radio {
                 Event::Spy(info) => {
                     self.spy = Some((self.prefs.settings.source.address.clone(), info))
                 }
+                Event::RigPower(on) => self.rig_stopped = !on,
                 Event::Rig(a, b) => self.rigs = (a, b),
                 Event::Panels(p) => self.panels = p,
                 Event::SpeakerRate(name, hz) => {
@@ -652,6 +750,7 @@ impl Radio {
                     self.live_streams.clear();
                     self.stream_status.clear();
                     self.overlays.clear();
+                    self.buffering.clear();
                     self.stream_drafts.clear();
                     self.rsp_model = None;
                     self.note = match res {
@@ -671,6 +770,7 @@ impl Radio {
             self.scope.push(&frame.bins, &self.prefs);
             self.stream_status = frame.stream_status;
             self.overlays = frame.overlays;
+            self.buffering = frame.buffering;
             self.monitors = frame.monitors;
             self.meters = frame.meters;
             self.throughput = frame.throughput;
@@ -684,6 +784,7 @@ impl Radio {
             self.menu = None;
             self.preparing = false;
             self.rigs = (false, false);
+            self.rig_stopped = false;
             self.session = None;
             self.view = None;
             self.stopping = false;
@@ -753,23 +854,57 @@ impl eframe::App for Radio {
         }
         self.poll(ctx);
         if let Some(view) = &mut self.view
-            && view.show(ctx).is_err()
+            && let Err(error) = view.show(ctx)
         {
             self.view = None;
-            self.note = "Module view disconnected. Use the companion window.".into();
+            self.note = format!(
+                "Module view failed ({error}). Check the SDR++ runtime and panel versions, or set SDR_RS_PANEL_MODULE to an empty string."
+            );
         }
         let old = self.prefs.settings.tuning.clone();
         self.scanner();
         let compact = ctx.screen_rect().width() < 760.;
         egui::TopBottomPanel::top("transport").show(ctx, |ui| {
-            self.header(ui, compact);
+            if ui.available_width() < 430. || ctx.screen_rect().height() < 350. {
+                egui::ScrollArea::horizontal()
+                    .id_salt("compact-transport")
+                    .show(ui, |ui| {
+                        ui.set_min_width(1100.);
+                        self.header(ui, true);
+                    });
+            } else {
+                self.header(ui, compact);
+            }
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            if ctx.screen_rect().height() < 350. {
+                ui.horizontal(|ui| {
+                    if ui.button("100%").on_hover_text("Reset UI scale").clicked() {
+                        self.prefs.scale = 1.;
+                        ctx.set_zoom_factor(1.);
+                    }
+                    ui.label(if self.rig_stopped {
+                        "Rig stopped"
+                    } else if self.session.is_some() {
+                        "Receiving"
+                    } else {
+                        "Idle"
+                    });
+                    ui.label(&self.note);
+                });
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
-                let live = self.session.is_some() && self.samples > 0;
+                let live = !self.rig_stopped && self.session.is_some() && self.samples > 0;
                 ui.colored_label(
-                    if live { MINT } else { Color32::GRAY },
-                    if live { "●  LIVE" } else { "○  IDLE" },
+                    if live { ink(ui, MINT) } else { Color32::GRAY },
+                    if self.rig_stopped {
+                        "Rig stopped"
+                    } else if live {
+                        "●  LIVE"
+                    } else {
+                        "○  IDLE"
+                    },
                 );
                 ui.monospace(format!(
                     "{:?}   {:.3} MS/s   {:.1} s",
@@ -787,22 +922,33 @@ impl eframe::App for Radio {
                     ui.monospace(format!("Est. SNR {snr:.1} dB"));
                 }
                 if let Some(Some(station)) = self.stations.get(self.active) {
-                    ui.colored_label(MINT, format!("RDS  {station}"));
+                    ui.colored_label(ink(ui, MINT), format!("RDS  {station}"));
                 }
                 if self.recording != Paths::default() {
-                    ui.colored_label(Color32::LIGHT_RED, "● REC");
+                    ui.colored_label(ink(ui, Color32::LIGHT_RED), "● REC");
                 }
                 if let Some(Some(tone)) = self.tones.get(self.active) {
-                    ui.colored_label(MINT, format!("CTCSS {:.1} Hz", *tone as f32 / 10.));
+                    ui.colored_label(ink(ui, MINT), format!("CTCSS {:.1} Hz", *tone as f32 / 10.));
                 }
                 if self.prefs.settings.source.bias_tee {
-                    ui.colored_label(AMBER, "BIAS ON");
+                    ui.colored_label(ink(ui, AMBER), "BIAS ON");
                 }
                 if self.scan.is_some() || self.scanning_range {
-                    ui.colored_label(AMBER, "SCAN");
+                    ui.colored_label(ink(ui, AMBER), "SCAN");
+                }
+                for &id in &self.buffering {
+                    let channel = if id == 0 {
+                        "I/Q".to_owned()
+                    } else {
+                        format!("VFO {id} audio")
+                    };
+                    ui.colored_label(
+                        ink(ui, AMBER),
+                        format!("Using local {channel} while SDR++ buffers"),
+                    );
                 }
                 if !self.note.is_empty() {
-                    ui.colored_label(AMBER, &self.note);
+                    ui.colored_label(ink(ui, AMBER), &self.note);
                 }
             });
         });
@@ -811,18 +957,22 @@ impl eframe::App for Radio {
                 .resizable(false)
                 .exact_width(self.prefs.menu_width)
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
+                    egui::ScrollArea::both().show(ui, |ui| self.controls(ui));
                 });
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(BG))
+            .frame(egui::Frame::NONE.fill(ctx.style().visuals.extreme_bg_color))
             .show(ctx, |ui| {
                 if compact && self.show_controls {
                     egui::Frame::new()
-                        .inner_margin(10)
+                        .inner_margin(if ctx.screen_rect().height() < 350. {
+                            2
+                        } else {
+                            10
+                        })
                         .fill(ctx.style().visuals.panel_fill)
                         .show(ui, |ui| {
-                            egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
+                            egui::ScrollArea::both().show(ui, |ui| self.controls(ui));
                         });
                 } else {
                     self.scope(ui);
@@ -950,4 +1100,72 @@ mod recall_tests {
         ));
         assert_eq!(prev, s.tuning);
     }
+}
+
+#[test]
+fn distinct_themes_and_colors_survive_round_trip() {
+    let ctx = egui::Context::default();
+    let panels = [0, 2, 1].map(|theme| {
+        style(&ctx, theme, &[]);
+        let p = Preferences {
+            theme,
+            colors: (0..12).map(auto_color).collect(),
+            full_waterfall_update: false,
+            ..Default::default()
+        };
+        let saved: Preferences = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(saved.theme, theme);
+        assert!(!saved.full_waterfall_update);
+        assert_eq!(
+            saved
+                .colors
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            12
+        );
+        assert_eq!(ctx.style().visuals.dark_mode, theme != 1);
+        ctx.style().visuals.panel_fill
+    });
+    assert_eq!(panels[0], PANEL);
+    assert!(panels[1].g() < panels[0].g() && panels[2].g() > 200);
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn idle_rig_can_start_and_keep_the_control_connection() -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    let ctx = egui::Context::default();
+    let dir = std::env::temp_dir().join(format!("sdr-rs-idle-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .to_string();
+    let mut p = Preferences::default();
+    p.settings.audio = false;
+    p.settings.rigctl = addr.clone();
+    p.settings.extra.rig_server_manual = true;
+    fs::write(dir.join("receiver.json"), serde_json::to_vec(&p)?)?;
+    let mut radio = Radio::new(&ctx, dir.clone());
+    assert!(radio.session.is_none() && radio.idle_rig.is_none());
+    radio.idle_rig = Some((addr.clone(), crate::rig::Rig::bind(&addr)?.unwrap()));
+    let mut socket = std::net::TcpStream::connect(addr)?;
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.write_all(b"\\get_powerstat\n\\start\n")?;
+    for _ in 0..100 {
+        radio.poll(&ctx);
+        if radio.session.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert!(radio.session.is_some() && radio.idle_rig.is_none());
+    socket.write_all(b"\\get_powerstat\n")?;
+    let mut result = [0; 11];
+    socket.read_exact(&mut result)?;
+    assert_eq!(&result, b"0\nRPRT 0\n1\n");
+    drop(radio);
+    fs::remove_file(dir.join("receiver.json"))?;
+    fs::remove_dir(dir)?;
+    Ok(())
 }

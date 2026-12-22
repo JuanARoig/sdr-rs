@@ -91,6 +91,12 @@ impl Rig {
             .and_then(|i| o.recorders.get(i));
         self.record_iq = job.is_some_and(|j| !j.iq.is_empty());
         self.record_audio = !self.record_iq || job.is_some_and(|j| !j.audio.is_empty());
+        self.idle_permissions(o);
+    }
+    pub fn idle_permissions(&mut self, o: &crate::options::Options) {
+        if self.initial != o.rig_vfo.saturating_sub(1) {
+            self.select(o.rig_vfo);
+        }
         self.locks = Locks {
             freq: o.rig_lock_frequency,
             center: o.rig_lock_center,

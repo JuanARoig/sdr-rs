@@ -68,11 +68,43 @@ impl Picker {
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
+        self.adjust(ui, src, false);
+    }
+    pub fn adjust(&self, ui: &mut egui::Ui, src: &mut SourceConfig, live: bool) {
+        let h = &mut src.hardware;
         let Some((a, ch, c)) = &self.controls else {
             return;
         };
         if a != &src.address || *ch != h.channel {
             return;
+        }
+        if !live && !c.rates.is_empty() {
+            egui::ComboBox::from_label("Device rates")
+                .selected_text(format!("{} S/s", src.rate))
+                .show_ui(ui, |ui| {
+                    for r in &c.rates {
+                        let min = (r.minimum.ceil() as u32).max(8000);
+                        let max = (r.maximum.floor() as u32).min(50000000);
+                        if min > max {
+                            continue;
+                        }
+                        if min == max {
+                            ui.selectable_value(&mut src.rate, min, format!("{min} S/s"));
+                        } else {
+                            let mut rate = src.rate.clamp(min, max);
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut rate, min..=max)
+                                        .step_by(r.step.max(1.))
+                                        .suffix(" S/s"),
+                                )
+                                .changed()
+                            {
+                                src.rate = rate;
+                            }
+                        }
+                    }
+                });
         }
         egui::ComboBox::from_label("Antenna")
             .selected_text(if h.rx_antenna.is_empty() {
@@ -81,7 +113,9 @@ impl Picker {
                 &h.rx_antenna
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut h.rx_antenna, String::new(), "Default");
+                if !live {
+                    ui.selectable_value(&mut h.rx_antenna, String::new(), "Default");
+                }
                 for port in &c.antennas {
                     ui.selectable_value(&mut h.rx_antenna, port.clone(), port);
                 }
@@ -89,7 +123,9 @@ impl Picker {
         egui::ComboBox::from_label("Bandwidth")
             .selected_text(h.rf_filter.map_or("Default".into(), |v| format!("{v} Hz")))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut h.rf_filter, None, "Default");
+                if !live {
+                    ui.selectable_value(&mut h.rf_filter, None, "Default");
+                }
                 for r in &c.bandwidths {
                     if r.minimum == r.maximum {
                         ui.selectable_value(

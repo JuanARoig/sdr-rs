@@ -139,6 +139,12 @@ fn runtime() -> Result<Option<PathBuf>> {
             && let Some(path) = std::env::current_exe()?
                 .parent()
                 .map(|p| p.join("sdrpp-runtime"))
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    super::adapters()
+                        .map(|p| p.join("sdrpp-runtime"))
+                        .filter(|p| p.join("runtime.json").is_file())
+                })
             && path.join("Plugins").is_dir()
             && path.join("Frameworks").is_dir()
             && path.join("Resources").is_dir()

@@ -108,6 +108,12 @@ impl View {
                 {
                     return Ok(());
                 }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "No panel connected in 15 seconds",
+                    ));
+                }
                 Err(e) => return Err(e),
             }
         }

@@ -15,6 +15,7 @@ use std::{
 };
 
 pub const MAX_FFT: usize = 524288;
+pub const MAX_FPS: u32 = 120;
 pub const MIN_VFOS: usize = 1;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -90,8 +91,8 @@ impl Settings {
         ensure!(
             self.fft.is_power_of_two()
                 && (256..=MAX_FFT).contains(&self.fft)
-                && (1..=60).contains(&self.fft_fps),
-            "Choose a power-of-two FFT from 256 to 524288 and 1 to 60 FPS"
+                && (1..=MAX_FPS).contains(&self.fft_fps),
+            "Choose a power-of-two FFT from 256 to 524288 and 1 to 120 FPS"
         );
         ensure!(
             self.tuning.vfos.len() >= MIN_VFOS,
@@ -222,6 +223,7 @@ pub enum Control {
     RigClient(bool),
     RigVfo(usize),
     Parameter(usize, usize, f32),
+    TextParameter(usize, usize, String),
     AddRecorder,
     RemoveRecorder(usize),
     SetDecoder(usize, Box<crate::options::DecoderProfile>),
@@ -249,6 +251,7 @@ pub enum Control {
     Playback(bool),
 }
 pub enum Event {
+    RigPower(bool),
     Rig(bool, bool),
     Spy(crate::spyserver::Capabilities),
     Panels(Vec<crate::plugins::PanelInfo>),
@@ -268,6 +271,7 @@ pub enum Event {
 pub struct Display {
     pub stream_status: std::collections::BTreeMap<usize, &'static str>,
     pub overlays: Vec<crate::plugins::Overlay>,
+    pub buffering: Vec<usize>,
     pub meters: Vec<crate::sink::Meter>,
     pub monitors: Vec<crate::decoder::Live>,
     pub throughput: f64,
@@ -305,11 +309,18 @@ pub struct Session {
 }
 impl Session {
     pub fn start(settings: Settings, options: RunOptions) -> Self {
+        Self::with_listener(settings, options, None)
+    }
+    pub(crate) fn with_listener(
+        settings: Settings,
+        options: RunOptions,
+        listener: Option<Rig>,
+    ) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let (screen, display) = mpsc::sync_channel(2);
         let worker = thread::spawn(move || {
-            let result = run(settings, options, rx, &tx, screen);
+            let result = run(settings, options, rx, &tx, screen, listener);
             let _ = tx.send(Event::Ended(result));
         });
         Self {
@@ -370,6 +381,7 @@ fn run(
     commands: Receiver<Control>,
     events: &Sender<Event>,
     display: SyncSender<Display>,
+    listener: Option<Rig>,
 ) -> Result<Report> {
     settings.validate()?;
     let initial_outputs = crate::stream::Primary::from_settings(&settings);
@@ -542,7 +554,9 @@ fn run(
         }
         Ok(())
     };
-    let mut rig = if x.rig_server_manual {
+    let mut rig = if listener.is_some() {
+        listener
+    } else if x.rig_server_manual {
         None
     } else {
         match Rig::bind(&settings.rigctl) {
@@ -558,7 +572,9 @@ fn run(
         r.select(target);
     }
     #[cfg(feature = "audio")]
-    let mut port: Option<crate::native::playback::Port> = None;
+    let mut ports =
+        std::collections::HashMap::<Option<i32>, (crate::native::playback::Port, Vec<Frame>)>::new(
+        );
     #[cfg(feature = "audio")]
     let mut speaker_rates = x.speaker_rates.clone();
     #[cfg(feature = "audio")]
@@ -587,8 +603,6 @@ fn run(
     }
     let mut channels = Vec::<Channel>::new();
     let mut scratch = Vec::new();
-    #[cfg(feature = "audio")]
-    let mut port_frames = Vec::<Frame>::new();
     let mut mix = Vec::<Frame>::new();
     let mut frame_phase = 0u64;
     let mut buf = vec![C::ZERO; (rate as usize / 100).clamp(64, 32768)];
@@ -602,6 +616,7 @@ fn run(
     let mut screen = Instant::now();
     let mut changed = true;
     'rx: while report.samples < limit {
+        let was_paused = paused;
         let old_center = tuning.center;
         let mut old_dial = dial(&tuning, target);
         if connecting.as_ref().is_some_and(|j| j.is_finished()) {
@@ -640,7 +655,7 @@ fn run(
                 } => {
                     let result = (|| -> Result<()> {
                         let next = (dsp != active_plugins.0)
-                            .then(|| crate::plugins::Chain::open(&dsp, rate))
+                            .then(|| filters.prepare(&dsp, rate))
                             .transpose()?;
                         if active_plugins.1 != modules
                             || active_plugins.2 != return_mode
@@ -656,7 +671,7 @@ fn run(
                             )?;
                         }
                         if let Some(next) = next {
-                            filters = next;
+                            filters.commit(next);
                         }
                         active_plugins = (dsp, modules, return_mode);
                         Ok(())
@@ -718,6 +733,21 @@ fn run(
                         rig.is_some(),
                         client.is_some() || connecting.is_some(),
                     ))?;
+                }
+                Control::TextParameter(index, n, text) => {
+                    let result = if index == 0 {
+                        receiver
+                            .as_mut()
+                            .and_then(Source::plugin_chain)
+                            .context("No source plugin")
+                            .and_then(|c| c.set_text(index, n, text))
+                    } else {
+                        filters.set_text(index, n, text)
+                    };
+                    if let Err(e) = result {
+                        events.send(Event::Warning(e.to_string()))?;
+                        events.send(Event::Panels(panels(&mut receiver, &filters)))?;
+                    }
                 }
                 Control::Parameter(index, n, val) => {
                     let result = if index == 0 {
@@ -823,7 +853,7 @@ fn run(
                 Control::Spectrum(size, window, fps) => {
                     if !size.is_power_of_two()
                         || !(256..=MAX_FFT).contains(&size)
-                        || !(1..=60).contains(&fps)
+                        || !(1..=MAX_FPS).contains(&fps)
                     {
                         events.send(Event::Warning("Invalid FFT settings".into()))?;
                         continue;
@@ -865,6 +895,7 @@ fn run(
                             }
                         }
                     }
+                    changed = true;
                     if let Some(rate) = hz {
                         speaker_rates.insert(name, rate);
                     } else {
@@ -1040,6 +1071,9 @@ fn run(
         if let Some(cfg) = &rtl {
             source_config = cfg.clone();
         }
+        if was_paused != paused {
+            events.send(Event::RigPower(!paused))?;
+        }
         if paused {
             // Files retain their position. Release live inputs while control and recording
             // state stay with this session, even after the rig client disconnects.
@@ -1051,6 +1085,14 @@ fn run(
             continue;
         }
         let reopened = receiver.is_none();
+        if was_paused {
+            iq_tap = None;
+            dc = C::ZERO;
+            channels.clear();
+            fft.reset();
+            search_fft.reset();
+            changed = true;
+        }
         if reopened {
             source_config.center = physical(tuning.center)?;
             source_config.remote_setup = false;
@@ -1125,15 +1167,23 @@ fn run(
                             .iter()
                             .any(|v| v.route != Route::Silent && v.output == *name)
                 });
+                ports.retain(|id, _| {
+                    settings.audio
+                        && x.portaudio
+                        && tuning.vfos.iter().any(|v| {
+                            v.route != Route::Silent && v.port_device.or(x.portaudio_device) == *id
+                        })
+                });
                 if settings.audio && x.portaudio {
-                    if port.is_none() {
-                        port = Some(crate::native::playback::Port::open(
-                            x.portaudio_device,
-                            x.portaudio_rate,
-                        )?);
+                    for v in tuning.vfos.iter().filter(|v| v.route != Route::Silent) {
+                        let id = v.port_device.or(x.portaudio_device);
+                        if let std::collections::hash_map::Entry::Vacant(slot) = ports.entry(id) {
+                            let hz = *speaker_rates
+                                .get(&format!("portaudio:{id:?}"))
+                                .unwrap_or(&x.portaudio_rate);
+                            slot.insert((crate::native::playback::Port::open(id, hz)?, vec![]));
+                        }
                     }
-                } else {
-                    port = None;
                 }
                 if settings.audio && !x.portaudio {
                     for v in &tuning.vfos {
@@ -1161,6 +1211,19 @@ fn run(
                     }
                 }
             }
+            #[cfg(feature = "audio")]
+            for v in &mut tuning.vfos {
+                let id = v.port_device.or(x.portaudio_device);
+                let hz = if x.portaudio {
+                    speaker_rates
+                        .get(&format!("portaudio:{id:?}"))
+                        .copied()
+                        .unwrap_or(x.portaudio_rate)
+                } else {
+                    speaker_rates.get(&v.output).copied().unwrap_or(AUDIO_RATE)
+                };
+                v.match_monitor(hz);
+            }
             channels.truncate(tuning.vfos.len());
             for (i, cfg) in tuning.vfos.iter().enumerate() {
                 if let Some(ch) = channels.get_mut(i) {
@@ -1171,7 +1234,8 @@ fn run(
             }
             changed = false;
         }
-        let size = (limit - report.samples).min(buf.len() as u64) as usize;
+        let chunk = (rate / settings.fft_fps.max(100)).max(64) as usize;
+        let size = (limit - report.samples).min(buf.len().min(chunk) as u64) as usize;
         let n = src.read(&mut buf[..size]).context("Reading I/Q")?;
         if let Some(info) = src.spy_info() {
             events.send(Event::Spy(info))?;
@@ -1233,9 +1297,9 @@ fn run(
         mix.clear();
         mix.resize(due, [0.; 2]);
         #[cfg(feature = "audio")]
-        if port.is_some() {
-            port_frames.clear();
-            port_frames.resize(due, [0.; 2]);
+        for (_, frames) in ports.values_mut() {
+            frames.clear();
+            frames.resize(due, [0.; 2]);
         }
         #[cfg(feature = "audio")]
         for bus in outputs.values_mut() {
@@ -1308,8 +1372,10 @@ fn run(
             #[cfg(feature = "audio")]
             {
                 let v = &tuning.vfos[i];
-                if let Some(frames) = if port.is_some() {
-                    Some(&mut port_frames)
+                if let Some(frames) = if x.portaudio {
+                    ports
+                        .get_mut(&v.port_device.or(x.portaudio_device))
+                        .map(|(_, frames)| frames)
                 } else {
                     outputs.get_mut(&v.output).map(|bus| &mut bus.frames)
                 } {
@@ -1416,11 +1482,11 @@ fn run(
             )?;
         }
         #[cfg(feature = "audio")]
-        if let Some(p) = &mut port {
+        for (p, port_frames) in ports.values_mut() {
             for x in port_frames.iter_mut().flatten() {
                 *x = x.clamp(-1., 1.);
             }
-            p.write(&port_frames)?;
+            p.write(port_frames)?;
         }
         #[cfg(feature = "audio")]
         for bus in outputs.values_mut() {
@@ -1437,6 +1503,11 @@ fn run(
         if Instant::now() >= screen {
             let _ = display.try_send(Display {
                 stream_status: streams.statuses(),
+                buffering: companion
+                    .iter()
+                    .flat_map(|host| host.bridges.iter())
+                    .filter_map(|(id, b)| b.buffering().then_some(*id))
+                    .collect(),
                 overlays: filters.exchange(src.plugin_chain())?,
                 monitors: decoders
                     .iter()
@@ -1454,7 +1525,11 @@ fn run(
                 tones: channels.iter().map(Channel::tone).collect(),
                 samples: report.samples,
             });
-            screen = Instant::now() + Duration::from_secs_f64(1. / settings.fft_fps as f64);
+            let period = Duration::from_secs_f64(1. / settings.fft_fps as f64);
+            screen += period;
+            if screen < Instant::now() {
+                screen = Instant::now() + period;
+            }
         }
         if (opts.realtime || settings.audio) && settings.source.paced() {
             deadline += Duration::from_secs_f64(n as f64 / rate as f64);

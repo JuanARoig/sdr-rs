@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -54,10 +54,14 @@ jobs:
       - run: cargo build --locked --release
       - if: runner.os == 'Linux'
         name: Build and smoke-test Debian package
-        run: bash tools/deb.sh
+        run: |
+          bash tools/deb.sh
+          maximum=$(readelf --version-info target/release/sdr-rs | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1)
+          test -n "$maximum"
+          dpkg --compare-versions "${maximum#GLIBC_}" le 2.39
       - run: cargo test --locked --release
       - run: cargo test --locked --release -p rtlsdr-nusb-android --lib
-      - if: matrix.os == 'ubuntu-latest'
+      - if: matrix.os == 'ubuntu-24.04'
         run: |
           cargo fmt --check
           cargo clippy --release --locked --all-targets --all-features -- -D warnings

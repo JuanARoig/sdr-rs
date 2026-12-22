@@ -13,6 +13,7 @@ use rustfft::num_complex::Complex32 as C;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, f32::consts::TAU, fs::File, io::Write};
 
+const PLOT_POINTS: usize = 384;
 mod dab;
 mod digital;
 mod fec;
@@ -54,9 +55,14 @@ pub struct Live {
     pub state: Monitor,
 }
 pub enum Monitor {
+    Plot {
+        kind: Kind,
+        points: Vec<C>,
+    },
     Symbols {
         values: Vec<f32>,
         speech: bool,
+        signal: String,
         count: u64,
         missed: u64,
         history: Vec<String>,
@@ -359,17 +365,25 @@ impl Decoder {
             Receiver::Speech(s) => Monitor::Symbols {
                 values: s.trace(),
                 speech: true,
+                signal: s.signal.clone(),
                 count: s.frames,
                 missed: s.missed,
                 history: vec![],
             },
-            Receiver::Digital(d) => Monitor::Symbols {
-                values: d.trace()?,
-                speech: false,
-                count: self.falcon.packets,
-                missed: self.falcon.skipped,
-                history: self.falcon.lines.iter().cloned().collect(),
-            },
+            Receiver::Digital(d) => {
+                if let Some((kind, points)) = d.plot() {
+                    Monitor::Plot { kind, points }
+                } else {
+                    Monitor::Symbols {
+                        signal: String::new(),
+                        values: d.trace()?,
+                        speech: false,
+                        count: self.falcon.packets,
+                        missed: self.falcon.skipped,
+                        history: self.falcon.lines.iter().cloned().collect(),
+                    }
+                }
+            }
             Receiver::Satellite(_) => Monitor::Meteor {
                 active: self.file.is_some(),
                 bytes: self.written,
@@ -511,6 +525,7 @@ impl Decoder {
 }
 
 struct Speech {
+    signal: String,
     recent: VecDeque<f32>,
     frames: u64,
     previous: Option<u16>,
@@ -551,6 +566,7 @@ impl Speech {
     }
     fn new() -> Self {
         Self {
+            signal: String::new(),
             recent: Default::default(),
             frames: 0,
             previous: None,
@@ -568,8 +584,18 @@ impl Speech {
     fn link(&mut self, lsf: m17::LsfFrame) -> Option<String> {
         self.active = None;
         // TYPE is big-endian. m17core 0.1's data_type getter reads the high byte.
-        if lsf.check_crc() != 0
-            || lsf.mode() != m17::Mode::Stream
+        self.signal.clear();
+        if lsf.check_crc() != 0 {
+            return None;
+        }
+        let kind = (lsf.0[13] >> 1) & 3;
+        let subtype = (lsf.0[13] >> 5) & 3;
+        self.signal = format!(
+            "{}   Encryption {:?}   Subtype {subtype}",
+            ["Reserved", "Data", "Voice", "Voice and data"][kind as usize],
+            lsf.encryption_type()
+        );
+        if lsf.mode() != m17::Mode::Stream
             || (lsf.0[13] & 6) != 4
             || lsf.encryption_type() != m17::EncryptionType::None
         {
@@ -600,6 +626,7 @@ impl Speech {
         self.power += 0.001 * (d * d - self.power);
         self.gap += 1;
         if self.gap == 9600 {
+            self.signal.clear();
             self.active = None;
             self.lich = m17::LichCollection::new();
         }
@@ -1182,6 +1209,14 @@ mod tests {
         let mut other = link.clone();
         other.set_encryption_type(m17::EncryptionType::Aes);
         assert!(rx.link(other).is_none() && rx.active.is_none());
+        assert!(
+            rx.signal.contains("Voice")
+                && rx.signal.contains("Aes")
+                && rx.signal.contains("Subtype")
+        );
+        let mut damaged = link.clone();
+        damaged.0[3] ^= 1;
+        assert!(rx.link(damaged).is_none() && rx.signal.is_empty());
         let f = m17::StreamFrame {
             lich_part: link.0[..5].try_into().unwrap(),
             ..Default::default()

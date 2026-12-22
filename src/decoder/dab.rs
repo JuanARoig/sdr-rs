@@ -96,6 +96,7 @@ fn labels(fib: &[u8; 32]) -> Vec<String> {
 }
 #[derive(Default)]
 pub(super) struct Dab {
+    pub(super) points: Vec<C>,
     power: f32,
     energy: f32,
     samples: usize,
@@ -106,7 +107,8 @@ pub(super) struct Dab {
     valid: u64,
 }
 impl Dab {
-    fn fic(&self) -> (Vec<[u8; 32]>, f32) {
+    fn fic(&mut self) -> (Vec<[u8; 32]>, f32) {
+        self.points.clear();
         let mut fft = rustfft::FftPlanner::new();
         let forward = fft.plan_fft_forward(FFT);
         // The coarse null edge is within a 64-sample window. The capture
@@ -137,6 +139,12 @@ impl Dab {
             if j != 0 {
                 for (i, &k) in indices.iter().enumerate() {
                     let v: C = bins[k] * C::conj(&prev[k]);
+                    if self.points.len() < super::PLOT_POINTS
+                        && i.is_multiple_of(12)
+                        && v.norm_sqr() > 1e-14
+                    {
+                        self.points.push(v / v.norm());
+                    }
                     let scale = -110. / v.norm().max(1e-7);
                     bits[(j - 1) * 3072 + i] = (v.re * scale) as i8;
                     bits[(j - 1) * 3072 + i + 1536] = (v.im * scale) as i8;
@@ -240,5 +248,7 @@ fn service_label_from_mode_i_symbols() {
     let mut dab = Dab::default();
     let result = dab.push(&signal, &mut None).unwrap().unwrap();
     assert_eq!(dab.valid, 12);
+    assert_eq!(dab.points.len(), 384);
+    assert!(dab.points.iter().all(|v| (v.norm() - 1.).abs() < 1e-4));
     assert!(result.message.contains("Test station"));
 }

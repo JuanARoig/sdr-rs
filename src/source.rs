@@ -857,6 +857,7 @@ pub mod soapy {
     pub struct Capabilities {
         pub antennas: Vec<String>,
         pub bandwidths: Vec<soapysdr::Range>,
+        pub rates: Vec<soapysdr::Range>,
         pub gains: Vec<(String, soapysdr::Range, f64)>,
     }
     pub fn inspect(args: &str, ch: usize) -> Result<Capabilities> {
@@ -868,6 +869,7 @@ pub mod soapy {
             gains.push((name, range, value));
         }
         Ok(Capabilities {
+            rates: d.get_sample_rate_range(Rx, ch)?,
             antennas: d.antennas(Rx, ch)?,
             bandwidths: d.bandwidth_range(Rx, ch)?,
             gains,
@@ -884,6 +886,25 @@ pub mod soapy {
         let channel = usize::from(h.channel);
         let device = receiver(&cfg.address, channel)?;
         device.set_sample_rate(Rx, channel, cfg.rate as f64)?;
+        device.set_frequency(Rx, channel, cfg.center as f64, ())?;
+        controls(&device, channel, cfg)?;
+        let rate = device.sample_rate(Rx, channel)?.round() as u32;
+        validate_rate(rate)?;
+        let mut rx = device.rx_stream::<C>(&[channel])?;
+        rx.activate(None)?;
+        Ok(Box::new(Soapy {
+            rx,
+            device,
+            rate,
+            channel,
+        }))
+    }
+    fn controls(device: &Device, channel: usize, cfg: &SourceConfig) -> Result<()> {
+        let h = &cfg.hardware;
+        ensure!(
+            channel == usize::from(h.channel),
+            "Stop to change RX channel"
+        );
         if !h.rx_antenna.is_empty() {
             ensure!(!h.rx_antenna.contains('\0'), "Invalid antenna");
             device.set_antenna(Rx, channel, h.rx_antenna.as_str())?;
@@ -892,7 +913,6 @@ pub mod soapy {
             ensure!(bw > 0, "Invalid bandwidth");
             device.set_bandwidth(Rx, channel, f64::from(bw))?;
         }
-        device.set_frequency(Rx, channel, cfg.center as f64, ())?;
         if device.has_gain_mode(Rx, channel)? {
             device.set_gain_mode(Rx, channel, cfg.gain.is_none() && h.stages.is_empty())?;
         }
@@ -911,18 +931,14 @@ pub mod soapy {
             );
             device.set_gain_element(Rx, channel, name.as_str(), *db)?;
         }
-        let rate = device.sample_rate(Rx, channel)?.round() as u32;
-        validate_rate(rate)?;
-        let mut rx = device.rx_stream::<C>(&[channel])?;
-        rx.activate(None)?;
-        Ok(Box::new(Soapy {
-            rx,
-            device,
-            rate,
-            channel,
-        }))
+
+        Ok(())
     }
     impl Source for Soapy {
+        fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+            controls(&self.device, self.channel, c)
+        }
+
         fn rate(&self) -> u32 {
             self.rate
         }

@@ -286,7 +286,7 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
     let cfg = &choices[0];
     // A receiver with a selectable rate is opened only after setup. Avoid
     // filling its USB queue with old samples while a client browses controls.
-    let mut deferred = remote::selectable_rate(cfg.kind);
+    let mut deferred = remote::selectable_rate(cfg);
     let mut src = if deferred { None } else { Some(cfg.open()?) };
     let mut rate = src.as_ref().map_or(cfg.rate, |s| s.rate());
     validate_rate(rate)?;
@@ -348,7 +348,7 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
                                 dc = C::ZERO;
                                 if switching {
                                     src = None;
-                                    deferred = remote::selectable_rate(cfg.kind);
+                                    deferred = remote::selectable_rate(&cfg);
                                     if !deferred {
                                         src = Some(cfg.open()?);
                                     }
@@ -376,7 +376,14 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
                     5 => command(&mut socket, CMD, RATE, &(rate as f64).to_le_bytes())?,
                     START => {
                         if src.is_none() {
-                            src = Some(cfg.open()?);
+                            let opened = cfg.open()?;
+                            if opened.rate() != rate {
+                                rate = opened.rate();
+                                validate_rate(rate)?;
+                                iq.resize((rate as usize / 100).min(32768), C::ZERO);
+                                command(&mut socket, CMD, RATE, &(rate as f64).to_le_bytes())?;
+                            }
+                            src = Some(opened);
                         }
                         menu.running = true;
                         deadline = Instant::now();

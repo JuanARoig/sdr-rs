@@ -89,13 +89,13 @@ The host requires a compatible SDR++ core, resources, modules and their dependen
 
 With this layout, sdr-rs starts a child process that loads the core library directly. No separate SDR++ executable is needed. Without the runtime setting, sdr-rs launches the installed SDR++ executable. Set `SDR_RS_SDRPP` and `SDR_RS_MODULES` to override the executable and module directory.
 
-Processing modules use a separate window by default. The Network source receives post-decimation float I/Q over loopback TCP. Without the optional bridge, the connection is one-way and the center frequency stays at its initial value. Choose recording paths outside the temporary profile, which is deleted when the session ends.
+Processing modules use a separate window when no view adapter is selected or discovered. The Network source receives post-decimation float I/Q over loopback TCP. Without the optional bridge, the connection is one-way and the center frequency stays at its initial value. Choose recording paths outside the temporary profile, which is deleted when the session ends.
 
 For a source module, choose a named `-module` driver or set `SDR_RS_SOURCE_MODULE` to the module ID and `SDR_RS_SOURCE_NAME` to its registered source name, then select `custom-module`. The source runs in a separate SDR++ server process.
 
 ### Tuning and sample return
 
-The [bridge](../drivers/bridge.cpp) sends tuning changes to SDR++ and returns I/Q and audio to sdr-rs. Rebuild the bridge for v0.11.0 using headers that match your SDR++ runtime. On macOS, set `SDRPP_SRC` to the SDR++ checkout and `VOLK_INCLUDE` and `FFTW_INCLUDE` to the include directories for VOLK and FFTW.
+The [bridge](../drivers/bridge.cpp) sends tuning changes to SDR++ and returns I/Q and audio to sdr-rs. Build the bridge using headers that match your SDR++ runtime. On macOS, set `SDRPP_SRC` to the SDR++ checkout and `VOLK_INCLUDE` and `FFTW_INCLUDE` to the include directories for VOLK and FFTW.
 
 ```sh
 headers="$SDRPP_SRC/core/src"
@@ -126,4 +126,22 @@ export SDR_RS_PANEL_MODULE="$PWD/target/sdr_rs_view.dylib"
 cargo run --release --locked
 ```
 
-Add an SDR++ processing module in the GUI and start reception. The adapter sends frames over loopback TCP and receives pointer events, scrolling and basic keyboard input from the panel. It requires a compatible core that exports the ImGui hooks. Unset `SDR_RS_PANEL_MODULE` to use the separate window. The adapter was tested on Apple silicon.
+Add an SDR++ processing module in the GUI and start reception. The adapter sends frames over loopback TCP and receives pointer events, scrolling and basic keyboard input from the panel. It requires a compatible core that exports the ImGui hooks. Set `SDR_RS_PANEL_MODULE` to an empty string to force a separate window. Unset it to resume automatic discovery. The adapter was tested on Apple silicon.
+
+### Check a local SDR++ runtime
+
+Run `python3 tools/adapters.py --check --runtime /path/to/runtime --sdrpp /path/to/checkout`. The check compares the core version with the headers. A version match alone cannot establish C++ ABI compatibility. Use the same build, dependencies and architecture.
+
+To install a trusted local copy, pass `--install-runtime` instead of `--check`. The runtime needs `Frameworks`, `Resources` and `Plugins`. The installer leaves an existing runtime alone.
+
+### Additional panel controls
+
+Use type 5 for a choice list. Separate the label and choices with a vertical bar, as in `Mode|Auto|Manual`. Use consecutive zero-based indices for the value and bounds. The label and choices together fit in 48 UTF-8 bytes.
+
+Type 6 starts a group with a heading. Type 7 provides single-line text entry. Both use minimum 0, maximum 1 and value 0. Text fields also require the following export.
+
+```c
+int32_t sdr_rs_set_text_v1(void *state, uint32_t index, const uint8_t *utf8, size_t bytes);
+```
+
+Apply text sends up to 256 UTF-8 bytes without a terminator. Copy any text you need before returning. Return zero on success.

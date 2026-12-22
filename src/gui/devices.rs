@@ -3,7 +3,7 @@ use super::*;
 use crate::source::SourceConfig;
 use std::collections::BTreeMap;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Profiles(BTreeMap<String, SourceConfig>);
 
 pub(super) fn key(src: &SourceConfig, devices: &[String]) -> Option<String> {

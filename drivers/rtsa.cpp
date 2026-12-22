@@ -62,13 +62,26 @@ struct Rtsa {
         return false;
     }
 };
+EXPORT_API int sdr_rtsa_configure(Rtsa* r, double level, uint32_t compression, uint32_t agc,
+                                    uint32_t amps) noexcept {
+    if (!r || compression > 2 || agc > 2 || amps > 3 || !(level >= -100 && level <= 20))
+        return -1;
+    const wchar_t* compressionModes[] = {L"auto", L"raw", L"compressed"};
+    const wchar_t* gainModes[] = {L"manual", L"peak", L"power"};
+    const wchar_t* stages[] = {L"None", L"Amp", L"Preamp", L"Both"};
+    try {
+        return r->text(L"device/gaincontrol", gainModes[agc]) &&
+               r->text(L"device/usbcompression", compressionModes[compression]) &&
+               r->text(L"calibration/preamp", stages[amps]) &&
+               (agc || r->number(L"main/reflevel", level)) ? 0 : -1;
+    } catch (...) {
+        return -1;
+    }
+}
 EXPORT_API Rtsa* sdr_rtsa_open_v2(uint32_t index, uint32_t rate, uint64_t hz, double level,
                                     uint32_t compression, uint32_t agc, uint32_t amps) noexcept {
     if (compression > 2 || agc > 2 || amps > 3)
         return nullptr;
-    const wchar_t* compressionModes[] = {L"auto", L"raw", L"compressed"};
-    const wchar_t* gainModes[] = {L"manual", L"peak", L"power"};
-    const wchar_t* stages[] = {L"None", L"Amp", L"Preamp", L"Both"};
     try {
         auto r = std::make_unique<Rtsa>();
         if (AARTSAAPI_Init(AARTSAAPI_MEMORY_MEDIUM) != AARTSAAPI_OK)
@@ -90,10 +103,7 @@ EXPORT_API Rtsa* sdr_rtsa_open_v2(uint32_t index, uint32_t rate, uint64_t hz, do
         AARTSAAPI_ConfigRoot(&r->dev, &r->root);
         if (!r->text(L"device/outputformat", L"iq") ||
             !r->text(L"device/receiverchannel", L"Rx1") || !r->rate(rate) ||
-            !r->number(L"main/centerfreq", hz) || !r->text(L"device/gaincontrol", gainModes[agc]) ||
-            !r->text(L"device/usbcompression", compressionModes[compression]) ||
-            !r->text(L"calibration/preamp", stages[amps]) ||
-            (!agc && !r->number(L"main/reflevel", level)))
+            !r->number(L"main/centerfreq", hz) || sdr_rtsa_configure(r.get(), level, compression, agc, amps) != 0)
             return nullptr;
         if (AARTSAAPI_ConnectDevice(&r->dev) != AARTSAAPI_OK)
             return nullptr;

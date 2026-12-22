@@ -121,7 +121,7 @@ struct Args {
     window: sdr_rs::dsp::Window,
     #[arg(long, default_value_t = 4096)]
     fft: usize,
-    /// Target FFT refresh rate, 1 to 60.
+    /// Target FFT refresh rate, 1 to 120.
     #[arg(long, default_value_t = 33)]
     fft_fps: u32,
     #[arg(long)]
@@ -496,7 +496,7 @@ fn main() -> Result<()> {
     loop {
         match session.events.recv()? {
             Event::Spy((rates, max)) => eprintln!("SpyServer rates {rates:?}, max gain {max}"),
-            Event::Rig(_, _) | Event::Recording(_) => {}
+            Event::RigPower(_) | Event::Rig(_, _) | Event::Recording(_) => {}
             Event::Panels(_) => {}
             Event::SpeakerRate(_, _) => {}
             Event::Primary(_) | Event::Stream(_, _) => {}

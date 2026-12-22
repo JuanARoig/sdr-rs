@@ -30,15 +30,21 @@ python3 tools/adapters.py --firmware /path/to/sddc.img
 
 Run `python3 tools/adapters.py` to list the installed adapters. The default folder is `~/.local/share/sdr-rs/adapters`. Set `SDR_RS_ADAPTER_DIR` to use another absolute directory. Use `--replace` to upgrade. SDDC loads firmware when you press Start. Confirm the board model before selecting an image. The `SDR_RS_SDDC_FIRMWARE` path takes precedence.
 
-For SDR++ modules see [Plugins](plugins.md). When importing a profile, select the original receiver in SDR++ first. If a saved identity is stale or ambiguous, the importer stops before applying another receiver's settings.
+For SDR++ modules see [Plugins](plugins.md). For launch options see [Running sdr-rs from scripts](commands.md).
+
+Select the original receiver in SDR++ before importing a profile. Use **Preview profile** to check the channels, lists and receiver settings. **Apply profile** replaces the current channels and lists. **Undo profile import** restores the previous profile during the same session.
 
 ## Controls
 
-Drag the divider below the frequency scale to resize the spectrum and waterfall. The lower pane shows channel markers while the pointer is over it. Use **Spectrum height** for a precise split on desktop and Android.
+Under **Controls->Spectrum and waterfall**, choose **Default**, **Dark**, **Light** or **High contrast**. On iPad, the **Theme** menu offers Default, Dark and Light.
 
-On desktop and Android, select **FM deviation follows bandwidth** to use half the filter width. **Match 48 kHz audio rate** locks the RAW passband to the audio clock. Imported SDR++ radios use both settings. Use a full-band I/Q recording for the original sample rate.
+Drag the divider below the frequency scale to resize the spectrum and waterfall. The lower pane shows channel markers while the pointer is over it. Use **Spectrum height** for a precise split on desktop and Android. Turn off **Full Waterfall Update** to leave old rows unchanged when panning or zooming.
+
+On desktop and Android, select **FM deviation follows bandwidth** to use half the filter width. **Match audio rate (up to 48 kHz)** locks the RAW passband to the monitor rate. Imported SDR++ radios use both settings. Use a full-band I/Q recording for the original sample rate.
 
 To change the primary TCP or UDP outputs during reception, edit the destination and press **Apply destinations**. Clear a destination to stop it. If a connection fails, the old outputs keep running.
+
+Under **Network and rig control**, set a local rigctl address such as `127.0.0.1:4532` and choose **Listen while stopped** to let a client start reception. A remote stop releases the receiver. Reconnecting leaves it stopped until the client sends `\start`. Keep the same connection open from `AOS` to `LOS` when recording a pass. Disconnecting closes the recording.
 
 ## Checks
 
@@ -46,4 +52,6 @@ On macOS a Nooelec NESDR SMArt v5 received 99.9 FM over USB. Ten software restar
 
 For the previous mobile listening tests see [Pixel 6 Pro](../android/README.md#pixel-6-pro-with-android-16) and [M4 iPad Pro](../ipad/README.md#tests). The other receiver families still need physical tests.
 
-To repeat the RTL-SDR check with the first connected device, run `python3 tools/receiver_check.py /path/to/sdr-rs --station 99900000`. For software-only FM and recording tests, run `python3 tools/replay_check.py /path/to/sdr-rs --soak 300`. Neither command plays audio through the speakers.
+To repeat the RTL-SDR check with the first connected device, run `python3 tools/receiver_check.py /path/to/sdr-rs --station 99900000`. For a native driver, add `--native DRIVER --rates RATE`. For SoapySDR, use `--soapy DEVICE --rates RATE`. Choose sample rates and gain values supported by the receiver.
+
+For software-only FM and recording tests, run `python3 tools/replay_check.py /path/to/sdr-rs --soak 300`. These checks leave the speakers off.

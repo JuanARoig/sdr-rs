@@ -1,4 +1,4 @@
-"""Opt-in RTL-SDR check. No speaker output or changes to persistent settings."""
+"""Opt-in hardware check. No speaker output or changes to persistent settings."""
 from pathlib import Path
 import argparse
 import array
@@ -29,14 +29,15 @@ def rig(address, request, expected):
                 raise RuntimeError((request, line, want))
 
 
-def check(exe, directory, station, i):
-    rate = [1024000, 2048000][i % 2]
-    gain = ["--gain", "28"] if (i // 2) % 2 else []
+def check(exe, directory, station, i, source, rates, gains):
+    rate = rates[i % len(rates)]
+    db = gains[(i // len(rates)) % len(gains)]
+    gain = [] if db == "auto" else ["--gain", str(float(db))]
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         host, port = sock.getsockname()
     audio = directory / f"audio{i}.wav"
-    args = [exe, "--source", "rtl", "--rate", str(rate), "--center", str(station - 245000),
+    args = [exe, *source, "--rate", str(rate), "--center", str(station - 245000),
             "--mode", "wfm", "--offset", "245000", "--seconds", "6",
             "--rigctl", f"{host}:{port}", "--audio-out", str(audio), *gain]
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
@@ -64,9 +65,24 @@ if __name__ == "__main__":
     parser.add_argument("exe")
     parser.add_argument("--station", type=int, default=99900000)
     parser.add_argument("--cycles", type=int, choices=range(1, 101), default=10)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--native", help="Local driver name such as limesdr or sdrplay")
+    selection.add_argument("--soapy", help="SoapySDR device arguments")
+    parser.add_argument("--rates", nargs="+", type=int)
+    parser.add_argument("--gains", nargs="+", help="auto or numeric gain values")
     args = parser.parse_args()
-    subprocess.run([args.exe, "--list-devices"], check=True)
+    source = ["--source", "rtl"]
+    if args.native or args.soapy:
+        source = ["--source", "native" if args.native else "soapy", "--address", args.native or args.soapy]
+        if not args.rates:
+            parser.error("Specify receiver-supported --rates")
+    else:
+        subprocess.run([args.exe, "--list-devices"], check=True)
+    rates = args.rates or [1024000, 2048000]
+    if any(not 720000 <= rate <= 50000000 for rate in rates):
+        parser.error("Use a rate between 720000 and 50000000 for this offset WFM test")
+    gains = args.gains or (["auto"] if args.native or args.soapy else ["auto", "28"])
     with tempfile.TemporaryDirectory() as folder:
         for cycle in range(args.cycles):
-            check(args.exe, Path(folder), args.station, cycle)
+            check(args.exe, Path(folder), args.station, cycle, source, rates, gains)
             time.sleep(.3)

@@ -96,4 +96,60 @@ def stopped (prior : Bool) : RigEvent → Bool
 
 theorem stopPersists (prior : Bool) : stopped (stopped prior .stop) .disconnect = true := rfl
 
+/- The output clock can narrow a RAW monitor. The internal mixer still
+   supplies at most AUDIO_RATE complex frames per second. -/
+def monitorWidth (hz : Nat) := min AUDIO_RATE (max 8000 hz)
+
+theorem outputClock {hz : Nat} (lo : 8000 ≤ hz) (hi : hz ≤ AUDIO_RATE) :
+    monitorWidth hz = hz := by unfold monitorWidth; omega
+
+theorem monitorBound (hz : Nat) :
+    8000 ≤ monitorWidth hz ∧ monitorWidth hz ≤ AUDIO_RATE := by
+  unfold monitorWidth AUDIO_RATE
+  omega
+
+def usable (primed audio : Bool) (count frames : Nat) :=
+  0 < frames ∧ frames ≤ count ∧
+    (primed = true ∨ (if audio then AUDIO_PRIME else IQ_PRIME) ≤ count)
+
+theorem bridgeUnderflow {ready audio : Bool} {n request : Nat} (short : n < request) :
+    ¬ usable ready audio n request := by
+  intro h
+  exact Nat.not_le.mpr short h.2.1
+
+theorem bridgeDrain {ready audio : Bool} {n request : Nat} (h : usable ready audio n request) :
+    n - request + request = n := Nat.sub_add_cancel h.2.1
+
+theorem priming : AUDIO_PRIME * 20 = AUDIO_RATE ∧ IQ_PRIME = 32768 := by decide
+
+theorem channelAverage {left right limit : Int}
+    (l : -limit ≤ left ∧ left ≤ limit) (r : -limit ≤ right ∧ right ≤ limit) :
+    -limit ≤ (left + right) / 2 ∧ (left + right) / 2 ≤ limit := by omega
+
+theorem historyBound {bins width : Nat} (h : bins = width * H)
+    (row : Nat) (r : row < H) :
+    (row + 1) * width ≤ bins := by
+  rw [h, Nat.mul_comm width]
+  exact Nat.mul_le_mul_right width r
+
+theorem dabBound : 3 * (1536 / 12) ≤ PLOT_POINTS := by decide
+theorem plotPush {n : Nat} (h : n ≤ PLOT_POINTS) :
+    (if n = PLOT_POINTS then n - 1 else n) + 1 ≤ PLOT_POINTS := by
+  unfold PLOT_POINTS at *
+  split <;> omega
+
+theorem choiceBound {value upper count : Nat} (h : value ≤ upper)
+    (arity : count = upper + 1) (cap : upper < 32) :
+    value < count ∧ count ≤ 32 := by omega
+
+theorem textBudget : PANEL_ITEMS * MAX_TEXT_BYTES = 16384 := by decide
+theorem fftPeriod {fps : Nat} (h : 1 ≤ fps ∧ fps ≤ MAX_FPS) :
+    8333333 ≤ 1000000000 / fps := by
+  unfold MAX_FPS at h
+  apply (Nat.le_div_iff_mul_le h.1).mpr
+  omega
+
+theorem statusBits (field : Nat) :
+    (field / 2) % 4 < 4 ∧ (field / 32) % 4 < 4 := by omega
+
 end Radio.Panels

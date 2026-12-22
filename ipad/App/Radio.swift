@@ -5,7 +5,7 @@ import SwiftUI
 @main
 struct SDRApp: App {
   var body: some Scene {
-    WindowGroup { ReceiverView().preferredColorScheme(.dark) }
+    WindowGroup { ReceiverView() }
   }
 }
 
@@ -162,7 +162,15 @@ struct ReceiverView: View {
   @State private var showHelp = false
   @State private var autoStarted = false
   private let clock = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
-  private let accent = Color(red: 0.32, green: 0.93, blue: 0.80)
+  @AppStorage("appearance") private var appearance = 0
+  private var accent: Color {
+    appearance == 1 ? Color(red: 0, green: 0.39, blue: 0.34) : Color(red: 0.32, green: 0.93, blue: 0.80)
+  }
+  private var backdrop: Color {
+    if appearance == 1 { return Color(.systemGroupedBackground) }
+    if appearance == 2 { return Color(red: 0.03, green: 0.047, blue: 0.063) }
+    return Color(red: 0.046, green: 0.092, blue: 0.134)
+  }
   private let interruption = NotificationCenter.default.publisher(
     for: AVAudioSession.interruptionNotification)
 
@@ -212,7 +220,8 @@ struct ReceiverView: View {
         .padding(20)
       }
     }
-    .background(Color(red: 0.046, green: 0.092, blue: 0.134).ignoresSafeArea())
+    .background(backdrop.ignoresSafeArea())
+    .preferredColorScheme(appearance == 1 ? .light : .dark)
     .tint(accent)
     .onReceive(clock) { _ in if rx.active { rx.poll() } }
     .onReceive(interruption) { notification in
@@ -278,6 +287,14 @@ struct ReceiverView: View {
       }
       .accessibilityLabel("USB setup and licenses")
       Spacer()
+      Menu {
+        Picker("Theme", selection: $appearance) {
+          Text("Default").tag(0)
+          Text("Dark").tag(2)
+          Text("Light").tag(1)
+        }
+      } label: { Image(systemName: "circle.lefthalf.filled") }
+      .accessibilityLabel("Theme")
       Picker("Source", selection: $rx.source) {
         Text("RTL-SDR USB").tag(0)
         Text("Demo").tag(1)
@@ -290,7 +307,7 @@ struct ReceiverView: View {
         Label(rx.active ? "Stop" : "Start", systemImage: rx.active ? "stop.fill" : "play.fill")
           .font(.headline).padding(.horizontal, 8)
       }
-      .buttonStyle(.borderedProminent).foregroundStyle(.black)
+      .buttonStyle(.borderedProminent).foregroundStyle(appearance == 1 && !rx.active ? Color.white : Color.black)
       .tint(rx.active ? .orange : accent).disabled(rx.state == 3)
     }
   }

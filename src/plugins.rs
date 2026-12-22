@@ -11,10 +11,12 @@ use std::{
 
 pub use crate::native::host::run_core;
 const PANEL_ITEMS: usize = 64;
+const MAX_TEXT_BYTES: usize = 256;
 type ReadIq = unsafe extern "C" fn(*mut c_void, *mut f32, usize, u64) -> isize;
 type Sink = unsafe extern "C" fn(*mut c_void, *const f32, usize, u64) -> i32;
 type AudioSink = unsafe extern "C" fn(*mut c_void, *const f32, usize, usize, u64, u32) -> i32;
 type Panel = unsafe extern "C" fn(*mut c_void, u32, *mut Parameter) -> i32;
+type SetText = unsafe extern "C" fn(*mut c_void, u32, *const u8, usize) -> i32;
 type Set = unsafe extern "C" fn(*mut c_void, u32, f32) -> i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -30,6 +32,9 @@ impl Parameter {
         std::str::from_utf8(self.label.split(|b| *b == 0).next().unwrap_or_default())
             .unwrap_or_default()
     }
+    pub fn choices(&self) -> impl Iterator<Item = &str> {
+        self.name().split('|').skip(1)
+    }
     fn valid(&self) -> bool {
         !self.name().is_empty()
             && self.min.is_finite()
@@ -38,6 +43,16 @@ impl Parameter {
             && (self.min..=self.max).contains(&self.value)
             && match self.toggle {
                 0 | 3 => true,
+                5 => {
+                    self.min == 0.
+                        && self.max.fract() == 0.
+                        && self.value.fract() == 0.
+                        && self.max < 32.
+                        && !self.name().starts_with('|')
+                        && self.choices().all(|s| !s.is_empty())
+                        && self.choices().count() == self.max as usize + 1
+                }
+                6 | 7 => self.min == 0. && self.max == 1. && self.value == 0.,
                 1 | 4 => self.min == 0. && self.max == 1. && matches!(self.value, 0. | 1.),
                 2 => [self.min, self.max, self.value]
                     .iter()
@@ -51,6 +66,7 @@ pub struct PanelInfo {
     pub index: usize,
     pub name: String,
     pub params: Vec<Parameter>,
+    pub text: std::collections::BTreeMap<usize, String>,
 }
 type Audio = unsafe extern "C" fn(*mut c_void, *mut f32, usize, usize, u64, u32) -> i32;
 type Create = unsafe extern "C" fn(u32) -> *mut c_void;
@@ -82,6 +98,8 @@ type Publish = unsafe extern "C" fn(*mut c_void, u32, *mut Message) -> i32;
 type Receive = unsafe extern "C" fn(*mut c_void, u32, *const Message) -> i32;
 type Draw = unsafe extern "C" fn(*mut c_void, u32, *mut Overlay) -> i32;
 struct Instance {
+    set_text: Option<SetText>,
+    path: String,
     publish: Option<Publish>,
     receive: Option<Receive>,
     draw: Option<Draw>,
@@ -240,7 +258,10 @@ impl Chain {
                     audio_sink,
                     read,
                     set,
+                    set_text: lib.get::<SetText>(b"sdr_rs_set_text_v1").ok().map(|f| *f),
+                    path: path.clone(),
                     panel: PanelInfo {
+                        text: Default::default(),
                         index: if source { 0 } else { list.len() + 1 },
                         name: Path::new(path)
                             .file_stem()
@@ -273,6 +294,10 @@ impl Chain {
                         }
                         ensure!(rc == 1 && n < PANEL_ITEMS, "Invalid plugin panel length");
                         ensure!(param.valid(), "Invalid plugin panel parameter");
+                        ensure!(
+                            param.toggle != 7 || instance.set_text.is_some(),
+                            "Plugin text field lacks setter"
+                        );
                         instance.panel.params.push(param);
                     }
                 }
@@ -280,6 +305,68 @@ impl Chain {
             }
         }
         Ok(Self(list))
+    }
+    pub(crate) fn set_text(&mut self, index: usize, n: usize, text: String) -> Result<()> {
+        ensure!(
+            text.len() <= MAX_TEXT_BYTES && !text.chars().any(char::is_control),
+            "Invalid plugin text"
+        );
+        let i = self
+            .0
+            .iter_mut()
+            .find(|i| i.panel.index == index)
+            .context("Unknown plugin")?;
+        ensure!(
+            i.panel.params.get(n).is_some_and(|p| p.toggle == 7),
+            "Unknown text field"
+        );
+        let setter = i.set_text.context("Missing text setter")?;
+        // SAFETY: bytes are valid UTF-8 and borrowed for the synchronous call only.
+        ensure!(
+            unsafe { setter(i.state.as_ptr(), n as u32, text.as_ptr(), text.len()) } == 0,
+            "Plugin rejected text"
+        );
+        i.panel.text.insert(n, text);
+        Ok(())
+    }
+    // Prepare additions before moving state. Match duplicate paths by occurrence.
+    pub(crate) fn prepare(
+        &self,
+        paths: &[String],
+        rate: u32,
+    ) -> Result<Vec<(String, Option<Self>)>> {
+        ensure!(paths.len() <= 16, "At most 16 DSP instances");
+        let mut available = self.0.iter().map(|i| i.path.as_str()).collect::<Vec<_>>();
+        paths
+            .iter()
+            .map(|path| {
+                let new = if let Some(n) = available.iter().position(|p| *p == path) {
+                    available.remove(n);
+                    None
+                } else {
+                    Some(Self::open(std::slice::from_ref(path), rate)?)
+                };
+                Ok((path.clone(), new))
+            })
+            .collect()
+    }
+    pub(crate) fn commit(&mut self, updates: Vec<(String, Option<Self>)>) {
+        let mut next = vec![];
+        for (path, new) in updates {
+            let mut item = if let Some(mut loaded) = new {
+                loaded.0.remove(0)
+            } else {
+                self.0.remove(
+                    self.0
+                        .iter()
+                        .position(|i| i.path == path)
+                        .expect("prepared library"),
+                )
+            };
+            item.panel.index = next.len() + 1;
+            next.push(item);
+        }
+        self.0 = next;
     }
     pub fn panels(&self) -> Vec<PanelInfo> {
         self.0
@@ -295,6 +382,7 @@ impl Chain {
             .find(|i| i.panel.index == index)
             .context("Unknown plugin")?;
         let p = i.panel.params.get_mut(param).context("Unknown parameter")?;
+        ensure!(p.toggle < 6, "Expected a numeric control");
         ensure!(
             Parameter { value, ..*p }.valid() && (p.toggle != 4 || value == 1.),
             "Invalid parameter"
@@ -470,6 +558,17 @@ fn plugin_controls_validate_and_dispatch() {
     assert!(!p.valid());
     p.value = 0.;
     assert!(p.valid());
+    p.toggle = 5;
+    p.label[..5].copy_from_slice(b"A|B|C");
+    assert!(p.valid());
+    p.value = 0.5;
+    assert!(!p.valid());
+    p.value = 0.;
+    p.max = 2.;
+    assert!(!p.valid());
+    p.toggle = 7;
+    p.max = 1.;
+    assert!(p.valid());
     p.max = f32::NAN;
     assert!(!p.valid());
     // Run the ABI round trip when the example was built for this profile.
@@ -519,4 +618,28 @@ fn reject_invalid_overlay_labels() {
     assert!(mark.text().is_err());
     mark.label = [b'A'; 32];
     assert_eq!(mark.text().unwrap().len(), 32);
+}
+
+#[test]
+fn updates_reuse_per_instance_state() -> Result<()> {
+    let Ok(path) = std::env::var("SDR_RS_TEST_FILTER") else {
+        return Ok(());
+    };
+    let mut chain = Chain::open(std::slice::from_ref(&path), 1024000)?;
+    let first = chain.0[0].state;
+    let changes = chain.prepare(&[path.clone(), path.clone()], 1024000)?;
+    chain.commit(changes);
+    assert_eq!(chain.0[0].state, first);
+    assert_ne!(chain.0[1].state, first);
+    assert!(
+        chain
+            .prepare(&[path.clone(), "relative".into()], 1024000)
+            .is_err()
+    );
+    assert_eq!(chain.0.len(), 2);
+    let changes = chain.prepare(&[path], 1024000)?;
+    chain.commit(changes);
+    assert_eq!(chain.0[0].state, first);
+    assert_eq!(chain.0.len(), 1);
+    Ok(())
 }

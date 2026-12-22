@@ -120,7 +120,19 @@ pub(crate) mod playback {
         high_out: f64,
         rate: f64,
     }
+    fn downmix(frames: &[crate::dsp::Frame], out: &mut Vec<f32>) {
+        out.clear();
+        out.extend(frames.iter().map(|[l, r]| (l + r) * 0.5));
+    }
+    #[test]
+    fn mono_frame_count_and_level() {
+        let mut m = vec![5.; 10];
+        downmix(&[[1., 1.], [1., -1.], [0., 0.5]], &mut m);
+        assert_eq!(m, [1., 0., 0.25]);
+    }
     pub struct Port {
+        mono: bool,
+        scratch: Vec<f32>,
         rate: crate::dsp::AudioRate,
         stream: Handle,
         write: unsafe extern "C" fn(Handle, *const c_void, c_ulong) -> i32,
@@ -150,7 +162,7 @@ pub(crate) mod playback {
                 let mut devices = vec![];
                 for id in 0..count() {
                     if let Some(d) = info(id).as_ref()
-                        && d.outputs >= 2
+                        && d.outputs >= 1
                         && !d.name.is_null()
                     {
                         devices.push((
@@ -165,13 +177,70 @@ pub(crate) mod playback {
                 Ok(devices)
             }
         }
+        #[cfg(all(feature = "gui", not(target_os = "android")))]
+        pub fn rates(device: Option<i32>) -> Result<Vec<u32>> {
+            let lib = Self::library()?;
+            // SAFETY: keep PortAudio initialized while querying the borrowed device descriptor.
+            unsafe {
+                let default = api!(lib,"Pa_GetDefaultOutputDevice",()->i32);
+                let info = api!(lib,"Pa_GetDeviceInfo",(i32)->*const DeviceInfo);
+                let supports = api!(lib,"Pa_IsFormatSupported",(Handle,*const Params,f64)->i32);
+                let term = api!(lib,"Pa_Terminate",()->i32);
+                status(api!(lib,"Pa_Initialize",()->i32)(), "Initialize PortAudio")?;
+                let device = device.unwrap_or_else(|| default());
+                let mut rates = vec![];
+                if let Some(d) = info(device).as_ref()
+                    && d.outputs > 0
+                {
+                    let mut params = Params {
+                        device,
+                        channels: 1,
+                        format: 1,
+                        latency: d.high_out,
+                        info: null_mut(),
+                    };
+                    for hz in [
+                        8000,
+                        11025,
+                        12000,
+                        16000,
+                        22050,
+                        24000,
+                        32000,
+                        44100,
+                        48000,
+                        88200,
+                        96000,
+                        176400,
+                        192000,
+                        352800,
+                        384000,
+                        d.rate.round() as u32,
+                    ] {
+                        if (8000..=384000).contains(&hz)
+                            && (1..=d.outputs.min(2)).any(|n| {
+                                params.channels = n;
+                                supports(null_mut(), &params, hz.into()) == 0
+                            })
+                        {
+                            rates.push(hz);
+                        }
+                    }
+                }
+                term();
+                rates.sort_unstable();
+                rates.dedup();
+                Ok(rates)
+            }
+        }
         pub fn open(device: Option<i32>, hz: u32) -> Result<Self> {
             let rate = crate::dsp::AudioRate::new(hz)?;
             let lib = Self::library()?;
-            // SAFETY: PortAudio v19 blocking stream, paFloat32 stereo, no callback.
+            // SAFETY: PortAudio v19 blocking stream, paFloat32 mono or stereo, no callback.
             unsafe {
                 let init = api!(lib,"Pa_Initialize",()->i32);
-                let open = api!(lib,"Pa_OpenDefaultStream",(*mut Handle,i32,i32,c_ulong,f64,c_ulong,Handle,Handle)->i32);
+                let default = api!(lib,"Pa_GetDefaultOutputDevice",()->i32);
+                let supports = api!(lib,"Pa_IsFormatSupported",(Handle,*const Params,f64)->i32);
                 let start = api!(lib,"Pa_StartStream",(Handle)->i32);
                 let write = api!(lib,"Pa_WriteStream",(Handle,*const c_void,c_ulong)->i32);
                 let stop = api!(lib,"Pa_StopStream",(Handle)->i32);
@@ -179,6 +248,8 @@ pub(crate) mod playback {
                 let term = api!(lib,"Pa_Terminate",()->i32);
                 status(init(), "Pa_Initialize")?;
                 let mut p = Self {
+                    mono: false,
+                    scratch: vec![],
                     rate,
                     stream: null_mut(),
                     write,
@@ -189,18 +260,27 @@ pub(crate) mod playback {
                     _lib: lib,
                 };
                 let mut stream = null_mut();
-                if let Some(device) = device {
+                {
+                    let device = device.unwrap_or_else(|| default());
                     let info = api!(p._lib,"Pa_GetDeviceInfo",(i32)->*const DeviceInfo)(device)
                         .as_ref()
                         .context("Missing PortAudio output")?;
-                    ensure!(info.outputs >= 2, "Select a stereo output");
-                    let params = Params {
+                    ensure!(info.outputs > 0, "Select an audio output");
+                    let mut params = Params {
                         device,
-                        channels: 2,
+                        channels: info.outputs.min(2),
                         format: 1,
                         latency: info.high_out,
                         info: null_mut(),
                     };
+                    if supports(null_mut(), &params, hz.into()) != 0 {
+                        params.channels = 1;
+                    }
+                    ensure!(
+                        supports(null_mut(), &params, hz.into()) == 0,
+                        "Unsupported PortAudio output rate"
+                    );
+                    p.mono = params.channels == 1;
                     let start = api!(p._lib,"Pa_OpenStream",(*mut Handle,Handle,*const Params,f64,c_ulong,c_ulong,Handle,Handle)->i32);
                     status(
                         start(
@@ -215,11 +295,6 @@ pub(crate) mod playback {
                         ),
                         "Pa_OpenStream",
                     )?;
-                } else {
-                    status(
-                        open(&mut stream, 0, 2, 1, hz.into(), 0, null_mut(), null_mut()),
-                        "Pa_OpenDefaultStream",
-                    )?;
                 }
                 p.stream = stream;
                 status(start(stream), "Pa_StartStream")?;
@@ -232,10 +307,14 @@ pub(crate) mod playback {
             if frames.is_empty() {
                 return Ok(());
             }
-            // SAFETY: each frame has two adjacent floats, consumed synchronously.
-            let rc = unsafe {
-                (self.write)(self.stream, frames.as_ptr().cast(), frames.len() as c_ulong)
+            let data = if self.mono {
+                downmix(frames, &mut self.scratch);
+                self.scratch.as_ptr().cast()
+            } else {
+                frames.as_ptr().cast()
             };
+            // SAFETY: one or two adjacent floats per frame, consumed synchronously.
+            let rc = unsafe { (self.write)(self.stream, data, frames.len() as c_ulong) };
             if rc == -9980 {
                 return Ok(());
             }

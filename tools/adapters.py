@@ -1,5 +1,8 @@
 """Build adapters against the user's matching SDKs. Never start a receiver."""
 import argparse
+import json
+import re
+import ctypes.util
 import os
 from pathlib import Path
 import shutil
@@ -51,10 +54,47 @@ def build(name, args, output):
                     *args.link, "-o", output], check=True)
 
 
+def runtime_info(runtime, checkout=None):
+    """Inspect a local SDR++ installation without loading its shared libraries."""
+    for folder in ("Frameworks", "Resources", "Plugins"):
+        if not (runtime / folder).is_dir():
+            raise SystemExit(f"Missing {folder} in {runtime}")
+    core = runtime / "Frameworks" / (("" if WINDOWS else "lib") + "sdrpp_core" + EXT)
+    if not core.is_file():
+        raise SystemExit(f"Missing {core}")
+    versions = {v.decode() for v in re.findall(rb"SDR\+\+ v(\d+\.\d+\.\d+)", core.read_bytes())}
+    if len(versions) != 1:
+        raise SystemExit(f"Cannot identify a unique SDR++ version in {core}")
+    version = versions.pop()
+    modules = sorted(p.stem for p in (runtime/"Plugins").glob("*"+EXT))
+    if not modules:
+        raise SystemExit("No runtime modules found")
+    print(f"SDR++ {version}, {len(modules)} modules")
+    if checkout:
+        header = checkout / "core/src/version.h"
+        match = re.search(r'#define\s+VERSION_STR\s+"([^"]+)"', header.read_text())
+        if not match or match[1] != version:
+            actual = match[1] if match else "unknown"
+            raise SystemExit(f"Headers {actual} do not match runtime {version}. Use the corresponding SDR++ source tree.")
+    return {"version": version, "modules": modules}
+
+
+def diagnostics(dest):
+    for name in NAMES:
+        path = dest/filename(name)
+        print(path, "installed" if path.is_file() else "missing")
+    for name in ("sdrplay_api", "sddc", "SoapySDR", "portaudio"):
+        print(name, ctypes.util.find_library(name) or "not found in system library paths")
+    print("SDDC firmware", "present" if (dest/"sddc.img").is_file() else "not installed")
+    print("SDRplay requires the vendor service and API 3.15. Detection does not open hardware.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="*", metavar="bridge|panel|harogic|rfnm|rtsa")
     parser.add_argument("--sdrpp", type=Path)
+    parser.add_argument("--check", action="store_true", help="Check adapters, runtime and header version without installing")
+    parser.add_argument("--install-runtime", action="store_true", help="Copy a trusted complete runtime into the adapter folder")
     parser.add_argument("--runtime", type=Path, default=Path("/Applications/SDR++.app/Contents"))
     parser.add_argument("--include", action="append", type=Path, default=[])
     parser.add_argument("--link", action="append", type=Path, default=[])
@@ -65,11 +105,20 @@ def main():
     args = parser.parse_args()
     if not args.dest.is_absolute():
         parser.error("Use an absolute destination")
-    if not args.targets and not args.firmware:
-        for name in NAMES:
-            path = args.dest/filename(name)
-            print(path, "installed" if path.is_file() else "missing")
+    if args.check or (not args.targets and not args.firmware and not args.install_runtime):
+        diagnostics(args.dest)
+        if args.check:
+            runtime_info(args.runtime, args.sdrpp)
         return
+    runtime = None
+    if args.install_runtime or ({"panel", "bridge"} & set(args.targets) and args.runtime.is_dir()):
+        runtime = runtime_info(args.runtime, args.sdrpp)
+    installed = args.dest / "sdrpp-runtime"
+    if args.install_runtime:
+        if installed.exists():
+            parser.error("Runtime already present. Choose a new destination to keep the installed version.")
+        if args.dest.resolve().is_relative_to(args.runtime.resolve()):
+            parser.error("Choose a destination outside the runtime.")
     if set(args.targets)-NAMES.keys():
         parser.error("Unknown target")
     args.dest.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -80,6 +129,13 @@ def main():
             if not args.firmware.is_file() or args.firmware.stat().st_size == 0:
                 parser.error("Missing SDDC firmware image")
             shutil.copyfile(args.firmware, Path(temp)/"sddc.img")
+        if args.install_runtime:
+            stage = Path(temp) / "sdrpp-runtime"
+            stage.mkdir()
+            for name in ("Frameworks", "Resources", "Plugins"):
+                shutil.copytree(args.runtime/name, stage/name, symlinks=True)
+            (stage/"runtime.json").write_text(json.dumps(runtime, indent=2)+"\n")
+            runtime_info(stage, args.sdrpp)
         files = list(Path(temp).iterdir())
         for item in files:
             if not args.replace and (args.dest/item.name).exists():

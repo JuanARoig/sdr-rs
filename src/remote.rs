@@ -163,8 +163,55 @@ pub const RATE_LABEL: &str = "Sample rate";
 pub const RATES: [u32; 10] = [
     1024000, 1200000, 1536000, 1792000, 1920000, 2048000, 2160000, 2400000, 2560000, 2880000,
 ];
-pub fn selectable_rate(kind: Input) -> bool {
-    matches!(kind, Input::Rtl | Input::RtlTcp | Input::Demo)
+const LIME_RATES: [u32; 9] = [
+    1_000_000, 2_000_000, 2_500_000, 4_000_000, 5_000_000, 8_000_000, 10_000_000, 20_000_000,
+    30_720_000,
+];
+const LIME_BW: [u32; 8] = [
+    0, 1_400_000, 2_000_000, 3_000_000, 5_000_000, 10_000_000, 20_000_000, 30_000_000,
+];
+fn lime(c: &SourceConfig) -> bool {
+    c.kind == Input::Native && c.address == "limesdr"
+}
+fn rates(c: &SourceConfig) -> &'static [u32] {
+    if lime(c) { &LIME_RATES } else { &RATES }
+}
+#[test]
+fn lime_server_only_reconfigures_paths_before_start() -> Result<()> {
+    let mut server = Server::default();
+    let mut c = SourceConfig {
+        kind: Input::Native,
+        address: "limesdr".into(),
+        ..Default::default()
+    };
+    let menu = parse(&server.menu(&c, c.rate)?)?;
+    assert!(menu.len() >= 7);
+    for (key, id) in [
+        (RATE_LABEL, 2),
+        ("RX channel", 1),
+        ("Antenna", 3),
+        ("RF bandwidth", 4),
+    ] {
+        server.apply(&mut c, Action(key.into(), Int(id)))?;
+        assert!(server.apply(&mut c, Action(key.into(), Int(99))).is_err());
+        server.running = true;
+        assert!(server.apply(&mut c, Action(key.into(), Int(0))).is_err());
+        server.running = false;
+    }
+    assert_eq!(
+        (
+            c.rate,
+            c.hardware.channel,
+            c.hardware.antenna,
+            c.hardware.rf_filter
+        ),
+        (2500000, 1, Some(2), Some(5000000))
+    );
+    assert!(!c.bias_tee);
+    Ok(())
+}
+pub fn selectable_rate(c: &SourceConfig) -> bool {
+    lime(c) || matches!(c.kind, Input::Rtl | Input::RtlTcp | Input::Demo)
 }
 impl Server {
     pub fn menu(&self, c: &SourceConfig, rate: u32) -> Result<Vec<u8>> {
@@ -196,14 +243,14 @@ impl Server {
                 ],
             )?;
         }
-        if !self.running && selectable_rate(c.kind) {
-            let mut options = RATES
+        if !self.running && selectable_rate(c) {
+            let mut options = rates(c)
                 .iter()
                 .map(|r| format!("{r} S/s\0"))
                 .collect::<String>();
-            let index = RATES.iter().position(|&r| r == rate).unwrap_or_else(|| {
+            let index = rates(c).iter().position(|&r| r == rate).unwrap_or_else(|| {
                 options.push_str(&format!("{rate} S/s\0"));
-                RATES.len()
+                rates(c).len()
             });
             step(
                 0x80,
@@ -217,6 +264,48 @@ impl Server {
         }
         if c.kind == Input::Native {
             step(0x8e, &[Text(c.address.clone())])?;
+            if !self.running && lime(c) {
+                let h = &c.hardware;
+                let mut bandwidths = LIME_BW
+                    .iter()
+                    .map(|hz| {
+                        if *hz == 0 {
+                            "Default\0".into()
+                        } else {
+                            format!("{hz} Hz\0")
+                        }
+                    })
+                    .collect::<String>();
+                let bw = LIME_BW
+                    .iter()
+                    .position(|&n| Some(n) == h.rf_filter)
+                    .unwrap_or_else(|| {
+                        if let Some(rate) = h.rf_filter {
+                            bandwidths.push_str(&format!("{rate} Hz\0"));
+                            LIME_BW.len()
+                        } else {
+                            0
+                        }
+                    });
+                for (label, index, options) in [
+                    (
+                        "RX channel",
+                        i32::from(h.channel.min(1)),
+                        "RX0\0RX1\0".into(),
+                    ),
+                    (
+                        "Antenna",
+                        h.antenna.map_or(0, |n| i32::from(n.min(3)) + 1),
+                        "Default\0NONE\0LNAH\0LNAL\0LNAW\0".into(),
+                    ),
+                    ("RF bandwidth", bw as i32, bandwidths),
+                ] {
+                    step(
+                        0x80,
+                        &[Text(label.into()), Int(index), Text(options), Int(-1)],
+                    )?;
+                }
+            }
             for k in crate::native::panel::controls(c, self.rsp_model) {
                 if k.toggle {
                     step(0x8b, &[Text(k.name.into()), Bool(k.value != 0)])?;
@@ -307,10 +396,26 @@ impl Server {
                 self.dc_block = b;
                 return Ok(false);
             }
-            (RATE_LABEL, Int(i)) if !self.running && selectable_rate(c.kind) => {
-                c.rate = *RATES
+            (RATE_LABEL, Int(i)) if !self.running && selectable_rate(c) => {
+                c.rate = *rates(c)
                     .get(usize::try_from(i)?)
                     .context("Invalid sample rate selection")?;
+                return Ok(false);
+            }
+            ("RX channel", Int(n @ 0..=1)) if lime(c) && !self.running => {
+                c.hardware.channel = n as u8;
+                return Ok(false);
+            }
+            ("Antenna", Int(n @ 0..=4)) if lime(c) && !self.running => {
+                c.hardware.antenna = (n as u8).checked_sub(1);
+                return Ok(false);
+            }
+            ("RF bandwidth", Int(n)) if lime(c) && !self.running => {
+                let bandwidth = *LIME_BW
+                    .get(usize::try_from(n)?)
+                    .context("Invalid Lime bandwidth")?;
+                c.hardware.rf_filter = (bandwidth > 0).then_some(bandwidth);
+                c.hardware.filter_preset = None;
                 return Ok(false);
             }
             (label, v) if c.kind == Input::Native => {

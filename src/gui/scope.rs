@@ -119,6 +119,7 @@ impl Scope {
         view: (usize, f32, f32),
         scale: (usize, f32, f32),
         palette: &assets::Palette,
+        full: bool,
     ) {
         if self.bins.is_empty() {
             return;
@@ -127,8 +128,10 @@ impl Scope {
         let (_, floor, range) = scale;
         let n = self.bins.len();
         let height = history_height(n);
-        let rebuild =
-            self.view != Some(view) || self.scale != Some(scale) || self.texture.is_none();
+        let rebuild = self.texture.is_none()
+            || self.scale.is_none()
+            || self.view.is_none_or(|old| old.0 != w)
+            || (full && (self.view != Some(view) || self.scale != Some(scale)));
         if !rebuild && self.dirty == 0 {
             return;
         }
@@ -353,13 +356,19 @@ impl Radio {
         };
         let over_waterfall = p.waterfall && response.hover_pos().is_some_and(|pt| wf.contains(pt));
         let y = |db: f32| axis - chart.height() * ((db - p.floor) / p.range).clamp(0., 1.);
-        paint.rect_filled(rect, 0, BG);
+        let light = !ui.visuals().dark_mode;
+        paint.rect_filled(rect, 0, ui.visuals().extreme_bg_color);
         if p.waterfall {
             let w = (rect.width() * ui.ctx().pixels_per_point())
                 .round()
                 .clamp(1., W as f32) as usize;
-            self.scope
-                .render(ui.ctx(), (w, left, right), scale, &self.palettes[p.palette]);
+            self.scope.render(
+                ui.ctx(),
+                (w, left, right),
+                scale,
+                &self.palettes[p.palette],
+                p.full_waterfall_update,
+            );
         }
         if p.waterfall
             && let Some(tex) = &self.scope.texture
@@ -383,8 +392,12 @@ impl Radio {
         let label = |pt: Pos2, align: Align2, text: String, color: Color32| {
             paint.text(pt, align, text, FontId::monospace(11.), color);
         };
-        let grid = Color32::from_rgb(33, 49, 65);
-        let muted = Color32::from_rgb(150, 170, 190);
+        let grid = if light {
+            Color32::from_rgb(215, 224, 233)
+        } else {
+            Color32::from_rgb(33, 49, 65)
+        };
+        let muted = ink(ui, Color32::from_rgb(150, 170, 190));
         let ny = ((chart.height() / 42.) as i32).max(2);
         for j in 0..=ny {
             let db = p.floor + p.range * (j as f32 / ny as f32);
@@ -443,7 +456,7 @@ impl Radio {
                         Align2::CENTER_CENTER,
                         &band.name,
                         FontId::proportional(12.),
-                        Color32::WHITE,
+                        ui.visuals().text_color(),
                     );
                 }
             }
@@ -485,6 +498,7 @@ impl Radio {
                 if area == wf && !over_waterfall {
                     continue;
                 }
+                let c = if area == chart { ink(ui, c) } else { c };
                 let region = Rect::from_min_max(pos2(x(l), area.top()), pos2(x(r), area.bottom()));
                 if response.hover_pos().is_some_and(|p| region.contains(p))
                     && (tip.is_none() || i == self.active)
@@ -501,6 +515,9 @@ impl Radio {
                             (self.levels.get(i), self.scope.snr.get(i))
                     {
                         info.push_str(&format!("\n{level:.1} dBFS  SNR {snr:.1} dB"));
+                    }
+                    if v.mode == Mode::RAW && v.raw_rate_lock {
+                        info.push_str("\nBandwidth locked to audio rate");
                     }
                     tip = Some(info);
                 }
@@ -529,7 +546,7 @@ impl Radio {
                 pos2(x(v.offset as f32) + 5., chart.top() + 9.),
                 Align2::LEFT_TOP,
                 format!("{} {:?}", v.label(i), v.mode),
-                c,
+                ink(ui, c),
             );
         }
         if p.waterfall && p.library.labels != bookmarks::Labels::Off {
@@ -566,7 +583,7 @@ impl Radio {
                 line(
                     pos2(xx, if bottom { wf.bottom() } else { wf.top() }),
                     pos2(xx, yy + 9.),
-                    AMBER,
+                    ink(ui, AMBER),
                 );
                 // Use egui's contrasting text backdrop over changing waterfall colors.
                 let area = paint.debug_text(
@@ -643,7 +660,7 @@ impl Radio {
             paint.add(Shape::mesh(mesh));
             paint.add(Shape::line(
                 pts,
-                Stroke::new(1.3_f32, Color32::from_rgb(112, 207, 248)),
+                Stroke::new(1.3_f32, ink(ui, Color32::from_rgb(112, 207, 248))),
             ));
         }
         if let Some(handle) = divider {
@@ -860,7 +877,7 @@ impl Radio {
                 pos2(rect.right() - 9., chart.bottom() - 12.),
                 Align2::RIGHT_CENTER,
                 format!("{:.6} MHz", hz as f64 / 1e6),
-                Color32::WHITE,
+                ui.visuals().text_color(),
             );
         }
     }
@@ -1088,4 +1105,40 @@ fn real_pointer_selects_the_pressed_channel_and_preserves_narrow_widths() {
         assert_eq!(v[1].offset, if from == 0. { 42000 } else { 0 }, "case {id}");
         assert_eq!(v[1].bandwidth, if from == 75. { 200000 } else { width });
     }
+}
+
+#[test]
+fn redraw_respects_view_policy_and_resolution() {
+    let mut s = Scope::default();
+    let ctx = egui::Context::default();
+    let prefs = Preferences::default();
+    let (_, palettes) = assets::load();
+    let scale = (0, -100., 80.);
+    s.push(&[-30.; 256], &prefs);
+    s.render(&ctx, (32, 0., 1.), scale, &palettes[0], true);
+    let original = s.view;
+    s.push(&[-40.; 256], &prefs);
+    s.render(&ctx, (32, 0., 0.5), scale, &palettes[0], false);
+    assert_eq!(s.view, original);
+    assert_eq!(s.dirty, 0);
+    s.render(&ctx, (32, 0., 0.5), scale, &palettes[0], true);
+    assert_eq!(s.view, Some((32, 0., 0.5)));
+    s.render(&ctx, (64, 0., 0.5), scale, &palettes[0], false);
+    assert_eq!(s.texture.as_ref().unwrap().size()[0], 64);
+}
+
+#[test]
+fn monitor_matches_output_without_inventing_wideband_samples() {
+    let mut v = Vfo {
+        mode: Mode::RAW,
+        raw_rate_lock: true,
+        ..Default::default()
+    };
+    for (hz, width) in [(44100, 44100), (96000, 48000), (32000, 32000)] {
+        v.match_monitor(hz);
+        assert_eq!(v.bandwidth, width);
+    }
+    v.raw_rate_lock = false;
+    v.match_monitor(8000);
+    assert_eq!(v.bandwidth, 32000);
 }

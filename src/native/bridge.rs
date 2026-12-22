@@ -47,6 +47,8 @@ pub(super) fn routes(mode: &str, channels: usize) -> Result<Vec<(usize, String)>
     }
     Ok(routes)
 }
+const AUDIO_PRIME: usize = 2400;
+const IQ_PRIME: usize = 32768;
 pub(crate) struct Bridge {
     listener: TcpListener,
     peer: Option<TcpStream>,
@@ -170,12 +172,15 @@ impl Bridge {
             return false;
         }
         if !self.primed {
-            self.primed = self.samples.len() >= n.max(if audio { 2400 } else { 32768 });
+            self.primed = self.samples.len() >= n.max(if audio { AUDIO_PRIME } else { IQ_PRIME });
         }
         if self.samples.len() < n {
             self.primed = false;
         }
         self.primed
+    }
+    pub fn buffering(&self) -> bool {
+        self.enabled && !self.primed
     }
     pub fn iq(&mut self, iq: &mut [C]) {
         if self.available(iq.len(), false) {
@@ -273,9 +278,15 @@ fn simultaneous_returns_are_independent() -> Result<()> {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        assert!(b.buffering());
         let mut out = [[0.; 2]; 16];
         b.audio(&mut out);
         assert_eq!(out, [[slot as f32; 2]; 16]);
+        assert!(!b.buffering());
+        let mut dry = vec![[0.25; 2]; 2400];
+        b.audio(&mut dry);
+        assert!(b.buffering());
+        assert_eq!(dry, vec![[0.25; 2]; 2400]);
     }
     links[1].0.tick(99900000, 0)?;
     assert!(links[1].0.samples.is_empty());

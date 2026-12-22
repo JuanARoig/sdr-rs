@@ -1202,3 +1202,26 @@ fn power_cycle_releases_and_reopens_live_input() -> Result<()> {
     drop(second);
     Ok(())
 }
+
+#[test]
+fn display_refresh_rates_and_capture_lengths() -> Result<()> {
+    for fps in [0, 1, 60, 90, 120, 121] {
+        let s = Settings {
+            audio: false,
+            fft_fps: fps,
+            ..Default::default()
+        };
+        assert_eq!(s.validate().is_ok(), (1..=120).contains(&fps));
+        if matches!(fps, 60 | 120) {
+            let report = run(
+                s,
+                RunOptions {
+                    seconds: Some(0.25),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!((report.samples, report.frames), (256000, 12000));
+        }
+    }
+    Ok(())
+}

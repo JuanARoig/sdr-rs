@@ -12,6 +12,15 @@ pub(super) enum Digital {
     Symbols(Box<Symbols>),
 }
 impl Digital {
+    pub(super) fn plot(&self) -> Option<(Kind, Vec<C>)> {
+        match self {
+            Self::Dab(d) => Some((Kind::Dab, d.points.clone())),
+            Self::Symbols(s) if matches!(s.kind, Kind::Ryfi | Kind::KgStv) => {
+                Some((s.kind, s.points.iter().copied().collect()))
+            }
+            _ => None,
+        }
+    }
     pub fn trace(&self) -> Option<Vec<f32>> {
         match self {
             Self::Symbols(s) if s.kind == Kind::Falcon9 => Some(s.trace.iter().copied().collect()),
@@ -189,6 +198,7 @@ impl Framer {
 
 pub(super) struct Symbols {
     trace: std::collections::VecDeque<f32>,
+    points: std::collections::VecDeque<C>,
     kind: Kind,
     frame: Framer,
     second: Option<Framer>,
@@ -211,6 +221,7 @@ impl Symbols {
         Self {
             kind,
             trace: Default::default(),
+            points: Default::default(),
             frame: Framer::new(kind),
             second: (kind == Kind::Hrpt).then(|| Framer::new(kind)),
             even: false,
@@ -298,6 +309,15 @@ impl Symbols {
             let Some(sym) = self.symbol(x) else {
                 continue;
             };
+            if matches!(self.kind, Kind::KgStv | Kind::Ryfi)
+                && sym.re.is_finite()
+                && sym.im.is_finite()
+            {
+                if self.points.len() == super::PLOT_POINTS {
+                    self.points.pop_front();
+                }
+                self.points.push_back(sym);
+            }
             if self.kind == Kind::Falcon9 {
                 if self.trace.len() == 256 {
                     self.trace.pop_front();
@@ -430,4 +450,21 @@ fn rotated_sync_and_hrpt_lines() {
         f.feed(C::new(-s(b & 1 != 0), s(b & 2 != 0)));
     }
     assert!(f.rotation.is_some());
+}
+
+#[test]
+fn diagnostic_points_are_bounded_across_blocks() {
+    for kind in [Kind::KgStv, Kind::Ryfi] {
+        let (_, mut channel) = Digital::new(kind);
+        let signal = (0..65536)
+            .map(|n| C::from_polar(0.5, n as f32 * 0.05))
+            .collect::<Vec<_>>();
+        for input in signal.chunks(401) {
+            channel.push(input, &mut None).unwrap();
+        }
+        let (label, points) = channel.plot().unwrap();
+        assert_eq!(kind, label);
+        assert_eq!(points.len(), 384);
+        assert!(points.iter().all(|x| x.norm_sqr().is_finite()));
+    }
 }

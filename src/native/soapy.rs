@@ -17,6 +17,7 @@ struct Args {
 }
 pub struct Capabilities {
     pub antennas: Vec<String>,
+    pub rates: Vec<Range>,
     pub bandwidths: Vec<Range>,
     pub gains: Vec<(String, Range, f64)>,
 }
@@ -172,6 +173,7 @@ pub fn inspect(args: &str, ch: usize) -> Result<Capabilities> {
     let r = Radio::new(args, ch)?;
     let mut gains = vec![];
     let mut bandwidths = vec![];
+    let mut rates = vec![];
     // SAFETY: the owned device is alive throughout, each returned range is copied.
     unsafe {
         for name in r.names("SoapySDRDevice_listGains")? {
@@ -186,6 +188,34 @@ pub fn inspect(args: &str, ch: usize) -> Result<Capabilities> {
         }
         let free = api!(r.l,"SoapySDR_free",(Handle)->());
         let mut n = 0;
+        type List = unsafe extern "C" fn(Handle, i32, usize, *mut usize) -> *mut f64;
+        if let Ok(list) = r.l.get::<List>(b"SoapySDRDevice_listSampleRates") {
+            let p = list(r.d, RX, ch, &mut n);
+            if !p.is_null() {
+                for &hz in std::slice::from_raw_parts(p, n.min(4096)) {
+                    if hz.fract() == 0. && (8000.0..=50000000.0).contains(&hz) {
+                        rates.push(Range {
+                            minimum: hz,
+                            maximum: hz,
+                            step: 0.,
+                        });
+                    }
+                }
+                free(p.cast());
+            }
+        }
+        if rates.is_empty() {
+            type Ranges = unsafe extern "C" fn(Handle, i32, usize, *mut usize) -> *mut Range;
+            if let Ok(list) = r.l.get::<Ranges>(b"SoapySDRDevice_getSampleRateRange") {
+                n = 0;
+                let p = list(r.d, RX, ch, &mut n);
+                if !p.is_null() {
+                    rates.extend_from_slice(std::slice::from_raw_parts(p, n.min(1024)));
+                    free(p.cast());
+                }
+            }
+        }
+        let mut n = 0;
         let p = api!(r.l,"SoapySDRDevice_getBandwidthRange",(Handle,i32,usize,*mut usize)->*mut Range)(
             r.d, RX, ch, &mut n,
         );
@@ -195,6 +225,7 @@ pub fn inspect(args: &str, ch: usize) -> Result<Capabilities> {
         }
     }
     Ok(Capabilities {
+        rates,
         antennas: r.names("SoapySDRDevice_listAntennas")?,
         bandwidths,
         gains,
@@ -219,65 +250,7 @@ pub fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
             ),
             "Sample rate",
         )?;
-        if !h.rx_antenna.is_empty() {
-            let name = CString::new(h.rx_antenna.as_str())?;
-            status(
-                api!(l,"SoapySDRDevice_setAntenna",(Handle,i32,usize,Str)->i32)(
-                    d,
-                    RX,
-                    ch,
-                    name.as_ptr(),
-                ),
-                "Antenna",
-            )?;
-        }
-        if let Some(bw) = h.rf_filter {
-            ensure!(bw > 0, "Invalid bandwidth");
-            status(
-                api!(l,"SoapySDRDevice_setBandwidth",(Handle,i32,usize,f64)->i32)(
-                    d,
-                    RX,
-                    ch,
-                    bw.into(),
-                ),
-                "Bandwidth",
-            )?;
-        }
-        if api!(l,"SoapySDRDevice_hasGainMode",(Handle,i32,usize)->bool)(d, RX, ch) {
-            status(
-                api!(l,"SoapySDRDevice_setGainMode",(Handle,i32,usize,bool)->i32)(
-                    d,
-                    RX,
-                    ch,
-                    c.gain.is_none() && h.stages.is_empty(),
-                ),
-                "Gain mode",
-            )?;
-        }
-        if let Some(g) = c.gain {
-            status(
-                api!(l,"SoapySDRDevice_setGain",(Handle,i32,usize,f64)->i32)(d, RX, ch, g.into()),
-                "Gain",
-            )?;
-        }
-        for (name, g) in &h.stages {
-            let key = CString::new(name.as_str())?;
-            let bounds = r.range(&key)?;
-            ensure!(
-                !name.is_empty() && (bounds.minimum..=bounds.maximum).contains(g),
-                "Gain outside {name} range"
-            );
-            status(
-                api!(l,"SoapySDRDevice_setGainElement",(Handle,i32,usize,Str,f64)->i32)(
-                    d,
-                    RX,
-                    ch,
-                    key.as_ptr(),
-                    *g,
-                ),
-                "Gain stage",
-            )?;
-        }
+        r.controls(c)?;
         r.rate = api!(l,"SoapySDRDevice_getSampleRate",(Handle,i32,usize)->f64)(d, RX, ch).round()
             as u32;
         crate::source::validate_rate(r.rate)?;
@@ -301,7 +274,85 @@ pub fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
     }
     Ok(Box::new(r))
 }
+impl Radio {
+    fn controls(&self, c: &SourceConfig) -> Result<()> {
+        let (h, ch, l, d) = (&c.hardware, self.ch, &self.l, self.d);
+        ensure!(usize::from(h.channel) == ch, "Stop to change RX channel");
+        // SAFETY: ABI 0.8. The stream owner serializes reads and updates.
+        unsafe {
+            if !h.rx_antenna.is_empty() {
+                let name = CString::new(h.rx_antenna.as_str())?;
+                status(
+                    api!(l,"SoapySDRDevice_setAntenna",(Handle,i32,usize,Str)->i32)(
+                        d,
+                        RX,
+                        ch,
+                        name.as_ptr(),
+                    ),
+                    "Antenna",
+                )?;
+            }
+            if let Some(bw) = h.rf_filter {
+                ensure!(bw > 0, "Invalid bandwidth");
+                status(
+                    api!(l,"SoapySDRDevice_setBandwidth",(Handle,i32,usize,f64)->i32)(
+                        d,
+                        RX,
+                        ch,
+                        bw.into(),
+                    ),
+                    "Bandwidth",
+                )?;
+            }
+            if api!(l,"SoapySDRDevice_hasGainMode",(Handle,i32,usize)->bool)(d, RX, ch) {
+                status(
+                    api!(l,"SoapySDRDevice_setGainMode",(Handle,i32,usize,bool)->i32)(
+                        d,
+                        RX,
+                        ch,
+                        c.gain.is_none() && h.stages.is_empty(),
+                    ),
+                    "Gain mode",
+                )?;
+            }
+            if let Some(g) = c.gain {
+                status(
+                    api!(l,"SoapySDRDevice_setGain",(Handle,i32,usize,f64)->i32)(
+                        d,
+                        RX,
+                        ch,
+                        g.into(),
+                    ),
+                    "Gain",
+                )?;
+            }
+            for (name, g) in &h.stages {
+                let key = CString::new(name.as_str())?;
+                let bounds = self.range(&key)?;
+                ensure!(
+                    !name.is_empty() && (bounds.minimum..=bounds.maximum).contains(g),
+                    "Gain outside {name} range"
+                );
+                status(
+                    api!(l,"SoapySDRDevice_setGainElement",(Handle,i32,usize,Str,f64)->i32)(
+                        d,
+                        RX,
+                        ch,
+                        key.as_ptr(),
+                        *g,
+                    ),
+                    "Gain stage",
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
 impl Source for Radio {
+    fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+        self.controls(c)
+    }
+
     fn rate(&self) -> u32 {
         self.rate
     }
@@ -341,4 +392,35 @@ impl Source for Radio {
         );
         Ok(n as usize)
     }
+}
+
+#[test]
+fn fixture_discovery_and_live_control_changes() -> Result<()> {
+    if std::env::var_os("SDR_RS_TEST_SOAPY").is_none() {
+        return Ok(());
+    }
+    let mut cfg = SourceConfig {
+        kind: crate::source::Input::Soapy,
+        address: "driver=test".into(),
+        ..Default::default()
+    };
+    let c = inspect(&cfg.address, 0)?;
+    assert_eq!(
+        c.rates.iter().map(|r| r.minimum as u32).collect::<Vec<_>>(),
+        [1024000, 2048000]
+    );
+    let mut input = open(&cfg)?;
+    let mut iq = [C::ZERO; 64];
+    assert_eq!(input.read(&mut iq)?, 64);
+    cfg.hardware.rx_antenna = "RX2".to_string();
+    cfg.hardware.rf_filter = Some(200000);
+    cfg.hardware.stages.push(("LNA".to_string(), 10.5));
+    input.configure_hardware(&cfg)?;
+    cfg.hardware.stages[0].1 = 1000.;
+    assert!(input.configure_hardware(&cfg).is_err());
+    cfg.hardware.stages.clear();
+    cfg.gain = None;
+    input.configure_hardware(&cfg)?;
+    assert_eq!(input.read(&mut iq)?, 64);
+    Ok(())
 }

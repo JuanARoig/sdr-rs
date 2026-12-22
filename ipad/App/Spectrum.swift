@@ -45,6 +45,7 @@ struct Trace {
 }
 
 struct Spectrum: View {
+  @AppStorage("appearance") private var appearance = 0
   @AppStorage("spectrumSplit") private var split = 0.5
   @State private var dragStart: Double?
   @State private var pointerY: CGFloat?
@@ -66,17 +67,17 @@ struct Spectrum: View {
         let shift = CGFloat(sdr_channel_shift(UInt32(mode), UInt32(bandwidth)))
         let passband = marker + w * shift / CGFloat(span)
         let bw = max(2, w * CGFloat(bandwidth) / CGFloat(span))
-        let mint = Color(red: 0.28, green: 0.93, blue: 0.80)
+        let mint = appearance == 1 ? Color(red: 0, green: 0.39, blue: 0.34) : Color(red: 0.28, green: 0.93, blue: 0.80)
         let ticks = w < 550 ? 4 : 8
         for n in 0...ticks {
           let x = w * CGFloat(n) / CGFloat(ticks)
           let mhz = Double(center - span / 2 + span * n / ticks) / 1e6
-          rule(&c, x, 0, x, h, .white.opacity(0.13))
+          rule(&c, x, 0, x, h, .primary.opacity(0.13))
           label(&c, String(format: "%.3f", mhz), min(w - 30, max(30, x)), h + 14)
         }
         for step in 1...4 {
           let y = h * CGFloat(step) / 5
-          rule(&c, 0, y, w, y, .white.opacity(0.13))
+          rule(&c, 0, y, w, y, .primary.opacity(0.13))
           label(&c, "-\(step*20)", 20, y - 9)
         }
         if let image = trace.image {
@@ -91,7 +92,7 @@ struct Spectrum: View {
           let p = CGPoint(x: w * CGFloat(n) / CGFloat(Trace.width), y: h * CGFloat(-db) / 100)
           if n == 0 { signal.move(to: p) } else { signal.addLine(to: p) }
         }
-        c.stroke(signal, with: .color(.cyan), lineWidth: 1.25)
+        c.stroke(signal, with: .color(appearance == 1 ? .blue : .cyan), lineWidth: 1.25)
         signal.addLine(to: CGPoint(x: w, y: h))
         signal.addLine(to: CGPoint(x: 0, y: h))
         c.fill(signal, with: .color(.cyan.opacity(0.11)))
@@ -103,7 +104,7 @@ struct Spectrum: View {
           rule(&c, marker, h + 29, marker, size.height, mint.opacity(0.65))
         }
       }
-      .background(Color(red: 0.023, green: 0.06, blue: 0.106))
+      .background(appearance == 1 ? Color.white : (appearance == 2 ? Color.black : Color(red: 0.023, green: 0.06, blue: 0.106)))
       .clipShape(RoundedRectangle(cornerRadius: 16))
       .onTapGesture { point in
         let delta = (point.x / max(frame.size.width, 1) - 0.5) * CGFloat(span)
@@ -113,7 +114,7 @@ struct Spectrum: View {
         if case let .active(point) = phase { pointerY = point.y } else { pointerY = nil }
       }
       Capsule()
-        .fill(.white.opacity(dragStart == nil ? 0.65 : 1))
+        .fill(.primary.opacity(dragStart == nil ? 0.65 : 1))
         .frame(width: 54, height: 4)
         .frame(width: frame.size.width, height: 34)
         .contentShape(Rectangle())

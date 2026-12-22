@@ -708,7 +708,7 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
         s.source.rate = rate;
     }
     s.fft = num(&c["fftSize"], 4096.) as usize;
-    s.fft_fps = num(&c["fftRate"], 33.).clamp(1., 60.) as u32;
+    s.fft_fps = num(&c["fftRate"], 33.).clamp(1., 120.) as u32;
     use crate::dsp::Window;
     s.window = match c["fftWindow"].as_u64() {
         Some(0) => Window::Rectangular,
@@ -733,8 +733,9 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     };
     p.smoothing = response("fftSmoothing");
     p.snr_response = response("snrSmoothing");
+    p.full_waterfall_update = flag(&c["fullWaterfallUpdate"], true);
     p.waterfall = flag(&c["showWaterfall"], true);
-    p.scale = num(&c["uiScale"], 1.).clamp(0.75, 2.) as f32;
+    p.scale = num(&c["uiScale"], 1.).clamp(0.75, 4.) as f32;
     p.menu_width = num(&c["menuWidth"], 294.).clamp(240., 440.) as f32;
     p.split = (num(&c["fftHeight"], 300.) / num(&c["windowSize"]["h"], 720.).max(1.))
         .clamp(0.1, 0.9) as f32;
@@ -1399,4 +1400,64 @@ fn stale_and_ambiguous_devices_never_inherit_gain() {
     }
     let dev = json!({"device":"B","devices":{"A":{"gain":33},"B":{"gain":10}}});
     assert_eq!(selected_device(&dev).unwrap()["gain"], 10);
+}
+
+pub(super) fn summary(current: &Preferences, next: &Preferences) -> String {
+    let counts = |p: &Preferences| {
+        (
+            p.settings.tuning.vfos.len(),
+            p.library.lists.len(),
+            p.library.lists.iter().map(|l| l.items.len()).sum::<usize>(),
+        )
+    };
+    let (a, b, c) = counts(current);
+    let (d, e, f) = counts(next);
+    let cfg = &next.settings;
+    let mut message = format!(
+        "Replace {a} channels, {b} lists and {c} bookmarks with {d} channels, {e} lists and {f} bookmarks.\n{:?}, {} S/s, {} Hz. {} stream routes.\nSkipped plugin paths, automatic recording, network destinations and bias power.",
+        cfg.source.kind,
+        cfg.source.rate,
+        cfg.tuning.center,
+        cfg.extra.streams.len()
+    );
+    if cfg.source.kind != Input::Demo {
+        let h = &cfg.source.hardware;
+        message.push_str(&format!(
+            "\nUnverified receiver index {}, RX channel {}.",
+            cfg.source.device, h.channel
+        ));
+        if !h.serial.is_empty() {
+            message.push_str(&format!(" Serial {}", h.serial));
+        }
+    }
+    for (i, v) in cfg.tuning.vfos.iter().enumerate().take(16) {
+        message.push_str(&format!(
+            "\n{}  {:?}  {} Hz",
+            v.label(i),
+            v.mode,
+            cfg.tuning.center.saturating_add_signed(i64::from(v.offset))
+        ));
+    }
+    if d > 16 {
+        message.push_str(&format!("\n{} more channels", d - 16));
+    }
+    for v in &cfg.tuning.vfos {
+        if !v.output.is_empty() {
+            message.push_str(&format!("\nCheck audio output {}", v.output));
+        }
+    }
+    message
+}
+#[test]
+fn migration_preview_and_restart() {
+    for scale in [1., 2., 3., 4.] {
+        let config = serde_json::json!({"uiScale":scale,"fftRate":120,"fullWaterfallUpdate":false,"frequency":99900000});
+        let p = convert(&config, &Value::Null, &Value::Null, &Value::Null).unwrap();
+        let text = summary(&Preferences::default(), &p);
+        assert!(text.contains("bookmarks") && text.contains("bias power"));
+        let loaded: Preferences = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(loaded.scale, scale as f32);
+        assert_eq!(loaded.settings.fft_fps, 120);
+        assert!(!loaded.full_waterfall_update);
+    }
 }

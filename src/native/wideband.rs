@@ -167,6 +167,37 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
     }
 }
 impl Source for Receiver {
+    fn configure_hardware(&mut self, c: &SourceConfig) -> Result<()> {
+        let h = &c.hardware;
+        let level = f64::from(c.gain.unwrap_or(-20.));
+        ensure!(
+            self.ddc.is_none()
+                && c.address == "spectran-rtsa"
+                && h.rtsa_agc <= 2
+                && h.rtsa_compression <= 2
+                && (-100.0..=20.).contains(&level),
+            "Invalid RTSA controls"
+        );
+        let amps = u32::from(h.amp) | (u32::from(h.rtsa_preamp) << 1);
+        type Update = unsafe extern "C" fn(Handle, f64, u32, u32, u32) -> i32;
+        // SAFETY: the adapter owns this RTSA instance. All updates run between reads.
+        unsafe {
+            let update = self
+                .lib
+                .get::<Update>(b"sdr_rtsa_configure")
+                .context("Rebuild the RTSA adapter to use live controls")?;
+            status(
+                update(
+                    self.dev,
+                    level,
+                    h.rtsa_compression.into(),
+                    h.rtsa_agc.into(),
+                    amps,
+                ),
+                "RTSA live controls",
+            )
+        }
+    }
     fn rate(&self) -> u32 {
         self.rate
     }

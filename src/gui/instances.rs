@@ -10,7 +10,7 @@ struct Instance {
     source: bool,
     companion: bool,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Manager {
     items: Vec<Instance>,
     #[serde(skip)]

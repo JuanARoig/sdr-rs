@@ -115,6 +115,8 @@ pub struct Vfo {
     pub ctcss: Option<u16>,
     pub route: Route,
     pub output: String,
+    #[serde(default)]
+    pub port_device: Option<i32>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModeSettings {
@@ -217,6 +219,7 @@ impl Default for Vfo {
             route: Route::Stereo,
             name: String::new(),
             output: String::new(),
+            port_device: None,
         }
     }
 }
@@ -269,6 +272,11 @@ impl Vfo {
     pub fn sync_raw_width(&mut self) {
         if self.mode == Mode::RAW && self.raw_rate_lock {
             self.bandwidth = AUDIO_RATE;
+        }
+    }
+    pub fn match_monitor(&mut self, hz: u32) {
+        if self.mode == Mode::RAW && self.raw_rate_lock {
+            self.bandwidth = hz.clamp(8000, AUDIO_RATE);
         }
     }
     fn fm_deviation(&self) -> f32 {
