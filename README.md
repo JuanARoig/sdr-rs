@@ -21,7 +21,7 @@ On iPad, follow the [RTLBridge setup](ipad/README.md). For desktop and Android f
 
 Leave **Bias tee** off unless your equipment accepts DC power through the antenna cable.
 
-We heard KISS99.9 clearly on an [11-inch M4 iPad Pro](ipad/README.md#tests) with v0.20.0 and a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) with v0.19.0. Both used a Nooelec NESDR SMArt v5 over USB.
+We tested v0.20.0 on an [11-inch M4 iPad Pro](ipad/README.md#tests) and a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) with a Nooelec NESDR SMArt v5 over USB. Both played 99.9 FM clearly.
 
 ## Build from source
 
