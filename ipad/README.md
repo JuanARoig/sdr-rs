@@ -35,6 +35,8 @@ Run `bash ipad/check.sh` to check the C transport with a mock driver and build u
 
 ## Tests
 
+On an 11-inch M4 iPad Pro, v0.17.0 received KISS99.9 at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB through the RTLBridge driver. The speaker sounded clear. In the first minute, sdr-rs played 2,646,016 audio frames at 44.1 kHz with none missing or dropped.
+
 On an 11-inch M4 iPad Pro, v0.16.0 received KISS99.9 at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB through the RTLBridge driver. The speaker sounded clear. In 60 seconds, sdr-rs played 2,648,064 audio frames at 44.1 kHz with none missing or dropped.
 
 On an 11-inch M4 iPad Pro, v0.15.0 received KISS99.9 at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 connected over USB through the RTLBridge driver. The speaker sounded clear. In 150.2 seconds, sdr-rs played 6,625,280 audio frames at 44.1 kHz with none missing or dropped.
