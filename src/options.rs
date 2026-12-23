@@ -99,6 +99,12 @@ pub struct Options {
     pub decoder: Kind,
     #[arg(long, default_value_t = 1)]
     pub decoder_vfo: usize,
+    /// Play DAB audio with the installed sdr-rs-dab helper.
+    #[arg(long)]
+    #[serde(skip)]
+    pub dab_audio: bool,
+    #[arg(long, default_value = "")]
+    pub dab_service: String,
     /// Send Falcon 9 video to a local ffplay process (desktop only).
     #[arg(long)]
     #[serde(skip)]
@@ -189,6 +195,8 @@ impl Default for Options {
             rig_record_dir: String::new(),
             decoder: Kind::Off,
             decoder_vfo: 1,
+            dab_audio: false,
+            dab_service: String::new(),
             falcon_live: false,
             falcon_log: String::new(),
             decoder_out: String::new(),
@@ -225,6 +233,10 @@ impl Options {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DecoderProfile {
+    #[serde(skip)]
+    pub dab_audio: bool,
+    #[serde(default)]
+    pub dab_service: String,
     pub name: String,
     #[serde(skip)]
     pub falcon_live: bool,
@@ -260,6 +272,8 @@ impl DecoderProfile {
             name: o.decoder_name.clone(),
             decoder: o.decoder,
             decoder_vfo: o.decoder_vfo,
+            dab_audio: o.dab_audio,
+            dab_service: o.dab_service.clone(),
             falcon_live: o.falcon_live,
             falcon_log: o.falcon_log.clone(),
             decoder_out: o.decoder_out.clone(),
@@ -285,6 +299,8 @@ impl DecoderProfile {
             decoder_disabled: !self.enabled,
             decoder: self.decoder,
             decoder_vfo: self.decoder_vfo,
+            dab_audio: self.dab_audio,
+            dab_service: self.dab_service.clone(),
             falcon_live: self.falcon_live,
             falcon_log: self.falcon_log.clone(),
             decoder_out: self.decoder_out.clone(),

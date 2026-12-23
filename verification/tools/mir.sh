@@ -34,6 +34,7 @@ extract_mir android --lib --crate-type rlib --target aarch64-linux-android
     unset CFLAGS CXXFLAGS CPPFLAGS
     extract_mir ipad --lib --crate-type rlib --target aarch64-apple-ios --no-default-features --features audio
 )
+cargo rustc --locked --offline --release --manifest-path tools/dab/Cargo.toml --bin sdr-rs-dab -- -Copt-level=0 -Coverflow-checks=yes --emit="mir=$D/logs/dab_helper.mir"
 extract_mir desktop_driver -p rtlsdr-nusb-android --lib
 extract_mir usb_driver -p rtlsdr-nusb-android --lib --target aarch64-linux-android
 cargo rustc --offline --locked --profile bench --lib -- -Copt-level=0 -Coverflow-checks=yes --emit="mir=$D/logs/unit.mir"

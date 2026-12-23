@@ -4,6 +4,12 @@ use crate::engine::Tuning;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+/// A queued meter and its decoded station belong to the dial that produced them.
+#[cfg(any(feature = "gui", test))]
+pub(crate) fn current_sample(measured: Option<u64>, dial: u64) -> bool {
+    measured == Some(dial)
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScanRange {

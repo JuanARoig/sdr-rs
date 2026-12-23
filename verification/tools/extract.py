@@ -47,7 +47,7 @@ def parse(text):
             # target without the "unwind:" label used by two-successor calls.
             if part.startswith("bb") and not term.startswith("goto -> "):
                 assert re.match(
-                    r"_\d+ = (core::panicking::(panic|assert_failed)|std::rt::panic_fmt|panic\(const )",
+                    r"_\d+ = (core::panicking::(panic|assert_failed)|std::rt::panic_fmt|std::rt::panic_display::<|panic\(const )",
                     term,
                 ), term
                 unwind, normal = normal, []
@@ -125,6 +125,7 @@ profiles = [
     "audio_plugin",
     "receiver_plugin",
     "unit",
+    "dab_helper",
     "desktop_driver",
     "usb_driver",
     "ipad",
@@ -145,7 +146,22 @@ out = header()
 for sig, k in graphs.items():
     out += cert("cfg" + str(k), "Graph", sig, "valid")
 (dst / "Graphs.lean").write_text(out + "end Radio.Extracted\n")
-checks = []
+checks = [
+    ("normalizeSymbolPairs", "desktop", r"^fn (?:gui::pictures::)?normalize_meteor\(",
+     r" = Rem\(.*const 2_u64", r"File::create_new::<"),
+]
+for profile in ("desktop", "android"):
+    for name, fn, gate, op in [
+        ("SigmfRate", r"archive::load\(", r"validate_rate\(", r" = (?:source::)?Input::Raw;"),
+        ("SigmfWidth", r"archive::load\(", r"Format::width\(", r" = (?:source::)?Input::Raw;"),
+        ("ClipSelection", r"(?:archive::)?trim\(", r" = (?:archive::)?selection\(", r"File::create_new::<"),
+        ("RewindLimit", r"monitor::.*::feed\(_1: &mut (?:monitor::)?Shift,", r"clamp_delay\(", r"Index<usize>>::index\("),
+        ("ScanAttribution", r"(?:gui::)?tools::.*::tools_tick\(", r"current_sample\(", r"::push_front\("),
+        ("BookmarkAttribution", r"(?:gui::)?tools::.*::tools_tick\(", r"current_sample\(", r"Bookmark>::push\("),
+        ("TriggerFilename", r"(?:monitor::)?trigger_label\(", r"Path::file_name\(", r"OsStr::to_string_lossy\("),
+        ("PortableValidation", r"(?:gui::)?tools::.*::apply\(_1: (?:tools::)?Portable,", r"Settings::validate\(", r"Library::migrate\("),
+    ]:
+        checks.append((profile + name, profile, "^fn " + fn, gate, op))
 for profile in ("desktop", "android"):
     for control in ("rate", "offset"):
         checks.append((
@@ -260,7 +276,7 @@ checks += [
     (
         "scanValidation",
         "desktop",
-        r"^fn scan::.*::new\(_1: ScanRange,",
+        r"^fn scan::.*::new\(_1: (?:scan::)?ScanRange,",
         r"ScanRange::validate\(",
         r" = Scanner \{",
     ),
@@ -535,7 +551,7 @@ checks += [
      r" = Ge\(.*const 0_isize", r"Index<RangeTo<usize>>>::index"),
     ("panelIndex", "desktop", r"^fn plugins::.*::set\(_1: &mut plugins::Chain,",
      r"::get_mut::<usize>", r" = copy _\d+\(move _\d+, move _\d+, copy _4\)"),
-    ("panelValueRange", "desktop", r"^fn plugins::.*::valid\(_1: &Parameter\)",
+    ("panelValueRange", "desktop", r"^fn plugins::.*::valid\(_1: &(?:plugins::)?Parameter\)",
      r"RangeInclusive::<f32>::contains", r"switchInt\(copy \(\(\*_1\).4: u32\)"),
     ("layoutDepth", "default", r"^fn remote::parse\(",
      r" = Lt\(.*const remote::LAYOUT_DEPTH\)", r"Vec::<u8>::push\("),
@@ -570,7 +586,7 @@ for profile in ["desktop", "android"]:
         ("ImportRate", r"gui::profile::load\(", r"validate_rate\(", r"Settings::validate\("),
         ("BookmarkMaximum", r"tune_bookmark\(", r"Mode::max_bandwidth\(", r"Vfo::set_mode\("),
         ("BookmarkWidth", r"tune_bookmark\(", r"Mode::min_bandwidth\(", r"Vfo::set_mode\("),
-        ("ScanBounds", r"scan::.*::validate\(_1: ScanRange,", r"Vfo::dial_limits\(", r" = inside\("),
+        ("ScanBounds", r"scan::.*::validate\(_1: (?:scan::)?ScanRange,", r"Vfo::dial_limits\(", r" = inside\("),
         ("RecorderCommit", r"sink::.*::configure\(_1: &mut Recorders,", r"RangeInclusive::<f32>::contains", r"Recorders::commit\("),
         ("SpyDevice", r"spyserver::.*::open\(_1: TcpStream,", r" = capabilities\(", r" = saved_settings\("),
         ("OccupiedBand", r"engine::select_frequency\(", r"Vfo::dial_limits\(", r"\(\(\*_\d+\)\.\d+: (?:i32|u64)\) = "),

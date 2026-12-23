@@ -1,0 +1,1028 @@
+use super::*;
+use crate::engine::Tuning;
+use anyhow::{Result, ensure};
+use egui::{Button, DragValue, Slider, Ui};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+#[derive(Serialize, Deserialize)]
+struct Portable {
+    version: u8,
+    tuning: Tuning,
+    library: bookmarks::Library,
+    theme: u8,
+    scan: ScanRange,
+    recording: crate::sink::RecordOptions,
+}
+impl Portable {
+    fn export(p: &Preferences) -> Self {
+        let mut tuning = p.settings.tuning.clone();
+        for v in &mut tuning.vfos {
+            v.output.clear();
+            v.port_device = None;
+        }
+        Self {
+            version: 1,
+            tuning,
+            library: p.library.clone(),
+            theme: p.theme.min(3),
+            scan: p.scan_range,
+            recording: p.settings.recording,
+        }
+    }
+    fn apply(mut self, p: &mut Preferences) -> Result<()> {
+        ensure!(
+            self.version == 1 && self.theme < 4,
+            "Unknown settings format"
+        );
+        let mut settings = p.settings.clone();
+        // Never activate device-specific routes from an imported file.
+        for channel in &mut self.tuning.vfos {
+            channel.output.clear();
+            channel.port_device = None;
+        }
+        ensure!(
+            self.scan.step > 0
+                && self.scan.start <= self.scan.stop
+                && (1..=100).contains(&self.scan.passband_pct)
+                && (100..=60_000).contains(&self.scan.dwell_ms)
+                && self.scan.linger_ms <= 60_000
+                && (ScanRange::MIN_THRESHOLD..=0.).contains(&self.scan.threshold),
+            "Invalid scan range or timing"
+        );
+        settings.tuning = self.tuning;
+        settings.recording = self.recording;
+        settings.validate()?;
+        ensure!(
+            self.recording
+                .vfo
+                .is_none_or(|i| i < settings.tuning.vfos.len()),
+            "Missing recording channel"
+        );
+        crate::sink::Recorders::default().configure(
+            Paths::default(),
+            settings.source.rate,
+            self.recording,
+        )?;
+        self.library.migrate(&mut vec![]);
+        for l in &self.library.lists {
+            for b in &l.items {
+                ensure!(
+                    (b.mode.min_bandwidth()..=b.mode.max_bandwidth()).contains(&b.bw),
+                    "Invalid bookmark bandwidth"
+                );
+            }
+        }
+        p.settings = settings;
+        p.library = self.library;
+        p.theme = self.theme;
+        p.scan_range = self.scan;
+        sync_colors(&mut p.colors, p.settings.tuning.vfos.len());
+        Ok(())
+    }
+}
+#[derive(Default, Serialize)]
+struct Hit {
+    utc: String,
+    hz: u64,
+    peak: f32,
+    seconds: f32,
+    station: String,
+}
+struct Excursion {
+    saved: Tuning,
+    index: usize,
+    next: u64,
+    until: u64,
+    priority: bool,
+    probed: u64,
+}
+#[derive(Default)]
+pub(super) struct Tools {
+    pub channel_hz: Vec<Option<u64>>,
+    pub trigger_file: Option<PathBuf>,
+    pub shift: (u32, bool, bool),
+    pub capturing: bool,
+    pub reconnect: bool,
+    pub retry: Option<(Instant, Box<crate::source::SourceConfig>)>,
+    attempt: u32,
+    pub satellite: super::orbit::Panel,
+    pub images: super::pictures::Panel,
+    trigger_db: Option<f32>,
+    pre: Option<u32>,
+    tail: Option<u32>,
+    rows: VecDeque<(u64, u64, Vec<u8>)>,
+    seek: u32,
+    portable: String,
+    files: Vec<PathBuf>,
+    selected: Option<PathBuf>,
+    search: String,
+    target: String,
+    start: u64,
+    end: u64,
+    worker: Option<std::thread::JoinHandle<Result<String>>>,
+    cancel: Arc<AtomicBool>,
+    hits: VecDeque<Hit>,
+    last: u64,
+    open: bool,
+    watch: Option<Excursion>,
+    priority: Option<u64>,
+    interval: Option<u32>,
+}
+impl Drop for Tools {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+impl Tools {
+    pub fn reset(&mut self) {
+        self.channel_hz.clear();
+        self.trigger_file = None;
+        self.rows.clear();
+        self.seek = 0;
+        self.watch = None;
+        self.last = 0;
+        self.open = false;
+        self.shift = (0, false, false);
+        self.capturing = false;
+    }
+    pub fn failed(&mut self, samples: u64, source: &crate::source::SourceConfig) {
+        if samples > 0 {
+            self.attempt = 0;
+        }
+        let seconds = crate::monitor::retry(self.attempt);
+        self.retry = (seconds > 0).then(|| {
+            self.attempt += 1;
+            (
+                Instant::now() + Duration::from_secs(seconds),
+                Box::new(source.clone()),
+            )
+        });
+    }
+    pub fn history(&mut self, bins: &[f32], n: u64, rate: u32, seconds: u32, center: u64) {
+        if seconds == 0 || bins.is_empty() {
+            self.rows.clear();
+            return;
+        }
+        let t = n.saturating_mul(1000) / u64::from(rate.max(1));
+        if self.rows.back().is_some_and(|r| t < r.0 + 100) {
+            return;
+        }
+        let row = (0..256)
+            .map(|i| {
+                let a = i * bins.len() / 256;
+                let b = ((i + 1) * bins.len() / 256).max(a + 1);
+                ((bins[a..b].iter().copied().fold(-150f32, f32::max) + 115.) * 2.7) as u8
+            })
+            .collect();
+        self.rows.push_back((t, center, row));
+        while self
+            .rows
+            .front()
+            .is_some_and(|row| row.0 + u64::from(seconds) * 1000 < t)
+            || self.rows.len() > 601
+        {
+            self.rows.pop_front();
+        }
+    }
+    fn task(&mut self, job: impl FnOnce() -> Result<String> + Send + 'static) {
+        self.cancel.store(false, Ordering::Release);
+        self.worker = Some(std::thread::spawn(job));
+    }
+    fn list(&mut self, dir: &Path) -> Result<()> {
+        let mut files: Vec<_> = fs::read_dir(dir)?
+            .flatten()
+            .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
+            .map(|f| f.path())
+            .filter(|f| {
+                matches!(
+                    f.extension().and_then(|s| s.to_str()),
+                    Some("wav" | "WAV" | "sigmf-meta" | "s")
+                )
+            })
+            .take(10000)
+            .collect();
+        files.sort();
+        files.reverse();
+        self.files = files;
+        self.selected = None;
+        Ok(())
+    }
+    fn browser(&mut self, ui: &mut Ui, dir: &Path, live: bool) -> Result<Option<PathBuf>> {
+        if ui.button("Refresh recordings").clicked() {
+            self.list(dir)?;
+        }
+        ui.label("Search by filename");
+        ui.text_edit_singleline(&mut self.search);
+        let query = self.search.to_lowercase();
+        egui::ScrollArea::vertical()
+            .id_salt("files19")
+            .max_height(144.)
+            .show(ui, |ui| {
+                for file in &self.files {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    if name.to_lowercase().contains(&query)
+                        && ui
+                            .selectable_label(self.selected.as_ref() == Some(file), &*name)
+                            .clicked()
+                    {
+                        self.selected = Some(file.clone());
+                        self.target = file
+                            .with_file_name(format!("copy-{name}"))
+                            .display()
+                            .to_string();
+                        self.start = 0;
+                        self.end = 0;
+                    }
+                }
+            });
+        if self.worker.is_some() {
+            if ui.button("Stop preview").clicked() {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            return Ok(None);
+        }
+        let Some(src) = self.selected.clone() else {
+            return Ok(None);
+        };
+        if src.extension().is_some_and(|x| x == "s") {
+            ui.label("Open under Satellite and KG-STV images");
+            return Ok(None);
+        }
+        if ui.add_enabled(!live, Button::new("Open as I/Q")).clicked() {
+            return Ok(Some(src));
+        }
+        if src.extension().is_some_and(|x| x == "sigmf-meta") {
+            return Ok(None);
+        }
+        let wav = hound::WavReader::open(&src)?;
+        ui.label(format!(
+            "{} Hz   {:.2} s",
+            wav.spec().sample_rate,
+            wav.duration() as f32 / wav.spec().sample_rate as f32
+        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                DragValue::new(&mut self.start)
+                    .prefix("From ")
+                    .suffix(" ms"),
+            );
+            ui.add(DragValue::new(&mut self.end).prefix("To ").suffix(" ms"));
+        });
+        ui.small("End 0 uses the rest of the file.");
+        #[cfg(feature = "audio")]
+        if ui
+            .add_enabled(!live, Button::new("Preview audio"))
+            .clicked()
+        {
+            let cancel = self.cancel.clone();
+            let (a, b) = (self.start, self.end);
+            self.task(move || {
+                crate::archive::preview(&src, a, b, &cancel)?;
+                Ok("Preview ended".into())
+            });
+            return Ok(None);
+        }
+        ui.label("New WAV path");
+        ui.text_edit_singleline(&mut self.target);
+        let dest = PathBuf::from(&self.target);
+        if ui.add_enabled(!live, Button::new("Rename")).clicked() {
+            ensure!(
+                dest.extension().is_some_and(|e| e == "wav"),
+                "Choose a WAV name"
+            );
+            fs::hard_link(&src, &dest)?;
+            fs::remove_file(src)?;
+            self.list(dir)?;
+        } else if ui
+            .add_enabled(!live, Button::new("Export selection"))
+            .clicked()
+        {
+            let (a, b) = (self.start, self.end);
+            self.task(move || {
+                crate::archive::trim(&src, &dest, a, b)?;
+                Ok(format!("Exported {}", dest.display()))
+            });
+        }
+        Ok(None)
+    }
+    fn timeline(&mut self, ui: &mut Ui) -> Option<Control> {
+        let (delay, paused, _) = self.shift;
+        let mut cmd = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(if paused { "Resume" } else { "Pause audio" })
+                .clicked()
+            {
+                cmd = Some(Control::Shift(delay, !paused));
+            }
+            if ui.button("Live").clicked() {
+                cmd = Some(Control::Shift(0, false));
+                self.seek = 0;
+            }
+            ui.label(format!("{:.1} s behind", delay as f32 / 1000.));
+        });
+        let (first, last) = (self.rows.front()?, self.rows.back()?);
+        let span = (last.0 - first.0) as u32;
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(ui.available_width().max(1.), 128.),
+            egui::Sense::click_and_drag(),
+        );
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0., Color32::BLACK);
+        if span > 0 {
+            let cursor = if response.hovered() {
+                ui.input(|i| i.raw_scroll_delta.y)
+            } else {
+                0.
+            };
+            if cursor != 0. {
+                self.seek = (self.seek as f32 + cursor * 20.).clamp(0., span as f32) as u32;
+                cmd = Some(Control::Shift(self.seek, false));
+            }
+            if (response.clicked() || response.dragged())
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                self.seek =
+                    (((pos.y - rect.top()) / rect.height()).clamp(0., 1.) * span as f32) as u32;
+                cmd = Some(Control::Shift(self.seek, false));
+            }
+            let mut pixels = Vec::with_capacity(128 * 256);
+            for y in 0..128 {
+                let t = last.0 - u64::from(span) * y / 127;
+                let i = self
+                    .rows
+                    .partition_point(|row| row.0 < t)
+                    .min(self.rows.len() - 1);
+                pixels.extend(self.rows[i].2.iter().map(|&v| {
+                    Color32::from_rgb(
+                        v.saturating_mul(2).saturating_sub(80),
+                        v,
+                        100u8.saturating_add(v / 2),
+                    )
+                }));
+            }
+            let texture = ui.ctx().load_texture(
+                "Recorded spectrum",
+                egui::ColorImage::new([256, 128], pixels),
+                egui::TextureOptions::NEAREST,
+            );
+            painter.image(
+                texture.id(),
+                rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                Color32::WHITE,
+            );
+            let y = rect.top() + delay.min(span) as f32 / span as f32 * rect.height();
+            painter.hline(rect.x_range(), y, egui::Stroke::new(1_f32, Color32::YELLOW));
+            let i = self
+                .rows
+                .partition_point(|row| row.0 < last.0.saturating_sub(delay as u64))
+                .min(self.rows.len() - 1);
+            ui.small(format!(
+                "Center {} Hz. Click or scroll to hear that moment.",
+                self.rows[i].1
+            ));
+            if ui
+                .add(Slider::new(&mut self.seek, 0..=span).text("Rewind ms"))
+                .changed()
+            {
+                cmd = Some(Control::Shift(self.seek, false));
+            }
+        }
+        cmd
+    }
+}
+impl Radio {
+    pub(super) fn archive_ui(&mut self, ui: &mut Ui) {
+        let live = self.session.is_some();
+        let dir = PathBuf::from(&self.prefs.record_dir);
+        ui.collapsing("Recording browser", |ui| {
+            match self.tools.browser(ui, &dir, live) {
+                Err(e) => self.note = e.to_string(),
+                Ok(Some(p)) => {
+                    let s = &mut self.prefs.settings;
+                    if p.extension().is_some_and(|x| x == "sigmf-meta") {
+                        match crate::archive::load(&p, &mut s.source) {
+                            Ok(h) => s.tuning.center = h,
+                            Err(e) => self.note = e.to_string(),
+                        }
+                    } else {
+                        s.source.address = p.display().to_string();
+                        s.source.kind = Input::Wav;
+                        if let Some(h) = crate::source::recording_center(&s.source.address) {
+                            s.tuning.center = h;
+                        }
+                    }
+                }
+                _ => (),
+            }
+        });
+        if live && self.prefs.replay.seconds > 0 {
+            ui.collapsing("Time shift and waterfall history", |ui| {
+                if let Some(cmd) = self.tools.timeline(ui) {
+                    self.send(cmd);
+                }
+            });
+        }
+        ui.collapsing("Signal trigger and SigMF", |ui| {
+            let threshold = *self.tools.trigger_db.get_or_insert(-45.);
+            ui.add_enabled_ui(!self.tools.shift.2, |ui| {
+                ui.add(
+                    Slider::new(self.tools.trigger_db.as_mut().unwrap(), -140.0..=0.)
+                        .text("Trigger dBFS"),
+                );
+                ui.add(Slider::new(self.tools.pre.get_or_insert(2), 0..=10).text("Pre-roll s"));
+                ui.add(Slider::new(self.tools.tail.get_or_insert(2), 1..=60).text("Tail s"));
+            });
+            if ui
+                .add_enabled(
+                    live,
+                    Button::new(if self.tools.shift.2 {
+                        "Disarm trigger"
+                    } else {
+                        "Arm selected channel"
+                    }),
+                )
+                .clicked()
+            {
+                self.send(Control::Trigger((!self.tools.shift.2).then(|| {
+                    crate::monitor::Gate {
+                        folder: dir.clone(),
+                        index: self.active,
+                        threshold,
+                        pre: self.tools.pre.unwrap_or(2),
+                        tail: self.tools.tail.unwrap_or(2),
+                    }
+                })));
+            }
+            if ui
+                .add_enabled(
+                    live,
+                    Button::new(if self.tools.capturing {
+                        "Stop SigMF"
+                    } else {
+                        "Record SigMF I/Q"
+                    }),
+                )
+                .clicked()
+            {
+                self.send(Control::SigMf((!self.tools.capturing).then(|| {
+                    dir.join(format!(
+                        "capture-{}.sigmf-meta",
+                        chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f")
+                    ))
+                })));
+            }
+        });
+    }
+    pub(super) fn portable_ui(&mut self, ui: &mut Ui) {
+        ui.collapsing("Portable settings and bookmarks", |ui| {
+            ui.label("Channels, bookmarks, theme, scanner and recorder settings");
+            if self.tools.portable.is_empty() {
+                self.tools.portable = Path::new(&self.prefs.record_dir)
+                    .join("stations.json")
+                    .display()
+                    .to_string();
+            }
+            ui.text_edit_singleline(&mut self.tools.portable);
+            picker::browse(ui, &mut self.tools.portable, false);
+            if ui.button("Export to new file").clicked() {
+                self.note = (|| -> Result<String> {
+                    serde_json::to_writer_pretty(
+                        fs::File::create_new(&self.tools.portable)?,
+                        &Portable::export(&self.prefs),
+                    )?;
+                    Ok("Exported settings".into())
+                })()
+                .unwrap_or_else(|e| e.to_string());
+            }
+            if ui
+                .add_enabled(self.session.is_none(), Button::new("Replace from file"))
+                .clicked()
+            {
+                self.note = (|| -> Result<String> {
+                    let f = fs::File::open(&self.tools.portable)?;
+                    ensure!(f.metadata()?.len() <= 8 << 20, "File exceeds 8 MiB");
+                    let p: Portable = serde_json::from_reader(f)?;
+                    p.apply(&mut self.prefs)?;
+                    self.active = 0;
+                    style(ui.ctx(), self.prefs.theme, &self.themes);
+                    Ok("Imported settings".into())
+                })()
+                .unwrap_or_else(|e| e.to_string());
+            }
+        });
+    }
+    pub(super) fn reconnect_ui(&mut self, ui: &mut Ui) {
+        if matches!(
+            self.prefs.settings.source.kind,
+            Input::Rtl | Input::Native | Input::RtlTcp | Input::Sdrpp | Input::Spyserver
+        ) {
+            if ui
+                .checkbox(
+                    &mut self.tools.reconnect,
+                    "Reconnect after signal source loss",
+                )
+                .changed()
+            {
+                self.tools.retry = None;
+                self.tools.attempt = 0;
+            }
+            if self.tools.retry.is_some() && ui.button("Cancel reconnect").clicked() {
+                self.tools.retry = None;
+                self.tools.reconnect = false;
+            }
+        }
+        ui.collapsing("Receiver diagnostics", |ui| {
+            ui.label(format!("{} samples   {} S/s", self.samples, self.rate));
+            if let Some((_, _, fps, lost)) = self.refresh {
+                ui.label(format!("Display {fps:.1} FPS   {lost} skipped"));
+            }
+            ui.label(format!(
+                "Throughput {:.2} Mbit/s   reconnect attempts {}",
+                self.throughput, self.tools.attempt
+            ));
+            for (i, l) in self.levels.iter().enumerate() {
+                ui.label(format!(
+                    "VFO {}   {l:.1} dBFS   SNR {:.1} dB",
+                    i + 1,
+                    self.scope.snr.get(i).copied().unwrap_or_default()
+                ));
+            }
+            if ui.button("Check settings").clicked() {
+                self.note = self
+                    .prefs
+                    .settings
+                    .validate()
+                    .map(|_| "Receiver settings valid".to_owned())
+                    .unwrap_or_else(|e| e.to_string());
+            }
+        });
+    }
+}
+
+fn dial(t: &Tuning, i: usize) -> u64 {
+    t.vfos.get(i).map_or(t.center, |v| {
+        t.center.saturating_add_signed(i64::from(v.offset))
+    })
+}
+impl Radio {
+    pub(super) fn current_sample(&self, i: usize) -> bool {
+        crate::scan::current_sample(
+            self.tools.channel_hz.get(i).copied().flatten(),
+            dial(&self.prefs.settings.tuning, i),
+        )
+    }
+    pub(super) fn tools_tick(&mut self, ctx: &egui::Context) {
+        if self.tools.worker.as_ref().is_some_and(|j| j.is_finished()) {
+            self.note = self
+                .tools
+                .worker
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("File worker failed")))
+                .unwrap_or_else(|e| e.to_string());
+        }
+        if self.tools.worker.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        if let Some((at, expected)) = &self.tools.retry {
+            if self.session.is_some() || **expected != self.prefs.settings.source {
+                self.tools.retry = None;
+            } else if !self.waiting_usb() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+                if Instant::now() >= *at {
+                    self.tools.retry = None;
+                    let s = &mut self.prefs.settings;
+                    s.source.bias_tee = false;
+                    if self.tools.reconnect
+                        && matches!(
+                            s.source.kind,
+                            Input::Rtl
+                                | Input::Native
+                                | Input::RtlTcp
+                                | Input::Sdrpp
+                                | Input::Spyserver
+                        )
+                    {
+                        self.start();
+                        if self.session.is_none() && !self.waiting_usb() {
+                            self.tools.failed(0, &self.prefs.settings.source);
+                        }
+                    }
+                }
+            }
+        }
+        if self.session.is_none() || self.stopping {
+            self.tools.watch = None;
+            return;
+        }
+        let rate = u64::from(self.rate.max(1));
+        let n = self.samples;
+        if self.tools.last == n {
+            return;
+        }
+        let dt = n.saturating_sub(self.tools.last) as f32 / rate as f32;
+        self.tools.last = n;
+        if self.tools.watch.as_ref().is_some_and(|w| {
+            self.active != w.index
+                || self.scanning_range
+                || self.scan.is_some()
+                || w.index >= self.prefs.settings.tuning.vfos.len()
+                || dial(&self.prefs.settings.tuning, w.index) != w.probed
+        }) {
+            self.tools.watch = None;
+        }
+        if !self.current_sample(self.active) {
+            self.tools.open = false;
+            return;
+        }
+        let level = self.levels.get(self.active).copied().unwrap_or(-150.);
+        let s = &mut self.prefs.settings;
+        let hz = dial(&s.tuning, self.active);
+        let heard = if self.scanning_range {
+            self.scan_state
+                .is_some_and(|(freq, state)| freq == hz && state == "Receiving")
+        } else {
+            (self.scan.is_some() || self.tools.watch.is_some()) && level >= self.prefs.scan_db
+        };
+        let service = self
+            .details
+            .get(self.active)
+            .and_then(Option::as_ref)
+            .map(|d| d.service.clone())
+            .unwrap_or_default();
+        if heard {
+            if !self.tools.open || self.tools.hits.front().is_none_or(|hit| hit.hz != hz) {
+                self.tools.hits.push_front(Hit {
+                    utc: chrono::Utc::now().to_rfc3339(),
+                    hz,
+                    peak: level,
+                    ..Default::default()
+                });
+                self.tools.hits.truncate(2000);
+            }
+            if let Some(hit) = self.tools.hits.front_mut() {
+                hit.peak = hit.peak.max(level);
+                hit.seconds += dt;
+                if !service.is_empty() {
+                    hit.station = service.clone();
+                }
+            }
+        }
+        self.tools.open = heard;
+        if let Some(mut w) = self.tools.watch.take() {
+            if n >= w.until {
+                if w.priority {
+                    let home = dial(&w.saved, w.index);
+                    if w.probed != home && level >= self.prefs.scan_db {
+                        w.until = n + rate / 2;
+                    } else if w.probed != home {
+                        s.tuning = w.saved.clone();
+                        w.probed = home;
+                        w.until = n + rate * u64::from(self.tools.interval.unwrap_or(5));
+                    } else if select_frequency(
+                        &mut s.tuning,
+                        w.index,
+                        w.next,
+                        self.rate,
+                        tunable(s.source.kind),
+                    ) {
+                        w.probed = w.next;
+                        w.until = n + rate * 3 / 4;
+                    } else {
+                        self.note = "Priority channel outside capture".into();
+                        return;
+                    }
+                } else {
+                    if !service.is_empty() && level >= self.prefs.scan_db {
+                        let items = &mut self.prefs.library.current_mut().items;
+                        if !items.iter().any(|b| b.hz == hz && b.mode == Mode::WFM) {
+                            items.push(Bookmark {
+                                name: service,
+                                hz,
+                                mode: Mode::WFM,
+                                bw: s.tuning.vfos[w.index].bandwidth,
+                            });
+                        }
+                    } else if level >= self.prefs.scan_db && n < w.next {
+                        self.tools.watch = Some(w);
+                        return;
+                    }
+                    let plan = self.prefs.scan_range;
+                    let Some(next) = hz
+                        .checked_add(plan.step)
+                        .filter(|x| *x > hz && *x <= plan.stop)
+                    else {
+                        s.tuning = w.saved;
+                        self.note = "FM discovery finished".into();
+                        return;
+                    };
+                    if !select_frequency(
+                        &mut s.tuning,
+                        w.index,
+                        next,
+                        self.rate,
+                        tunable(s.source.kind),
+                    ) {
+                        s.tuning = w.saved;
+                        self.note = "End of capture".into();
+                        return;
+                    }
+                    w.probed = next;
+                    w.until = n + rate / 2;
+                    w.next = n + rate * 7;
+                }
+            }
+            self.tools.watch = Some(w);
+        }
+    }
+    pub(super) fn watch_ui(&mut self, ui: &mut Ui) {
+        let live =
+            self.session.is_some() && !self.stopping && self.scan.is_none() && !self.scanning_range;
+        if let Some(w) = &self.tools.watch {
+            if ui
+                .button(if w.priority {
+                    "Stop priority checks"
+                } else {
+                    "Stop FM discovery"
+                })
+                .clicked()
+            {
+                self.prefs.settings.tuning = w.saved.clone();
+                self.tools.watch = None;
+            }
+        } else {
+            ui.add(Slider::new(&mut self.prefs.scan_db, -110.0..=0.).text("Hold dBFS"));
+            let s = &mut self.prefs.settings;
+            let plan = self.prefs.scan_range;
+            if ui.add_enabled(live, Button::new("Find FM stations in range"))
+                .on_hover_text("Save stations with a complete RDS name to the current bookmark list. Up to 7 s per signal.")
+                .clicked()
+            {
+                let saved = s.tuning.clone();
+                let v = &mut s.tuning.vfos[self.active];
+                v.set_mode(Mode::WFM);
+                v.decode_rds = true;
+                v.disabled = false;
+                if plan.start <= plan.stop && plan.step > 0 && select_frequency(
+                    &mut s.tuning, self.active, plan.start, self.rate, tunable(s.source.kind),
+                ) {
+                    self.tools.watch = Some(Excursion {
+                        saved,
+                        index: self.active,
+                        next: self.samples + self.rate as u64 * 7,
+                        until: self.samples + self.rate as u64 / 2,
+                        priority: false,
+                        probed: plan.start,
+                    });
+                } else {
+                    s.tuning = saved;
+                    self.note = "Check the FM range and input".into();
+                }
+            }
+            ui.add(
+                DragValue::new(self.tools.priority.get_or_insert(99900000)).prefix("Priority Hz "),
+            );
+            ui.add(Slider::new(self.tools.interval.get_or_insert(5), 2..=60).text("Check every s"));
+            if ui
+                .add_enabled(live, Button::new("Check priority channel"))
+                .clicked()
+            {
+                let saved = s.tuning.clone();
+                let hz = dial(&saved, self.active);
+                self.tools.watch = Some(Excursion {
+                    saved,
+                    index: self.active,
+                    next: self.tools.priority.unwrap(),
+                    until: self.samples,
+                    priority: true,
+                    probed: hz,
+                });
+            }
+        }
+        ui.collapsing("Scanner activity", |ui| {
+            if ui.button("Export log").clicked() {
+                let path = Path::new(&self.prefs.record_dir).join(format!(
+                    "activity-{}.json",
+                    chrono::Utc::now().timestamp_millis()
+                ));
+                self.note = match fs::File::create_new(&path).and_then(|f| {
+                    serde_json::to_writer_pretty(f, &self.tools.hits).map_err(Into::into)
+                }) {
+                    Ok(()) => path.display().to_string(),
+                    Err(e) => e.to_string(),
+                };
+            }
+            if ui.button("Clear log").clicked() {
+                self.tools.hits.clear();
+            }
+            egui::ScrollArea::vertical()
+                .max_height(175.)
+                .show(ui, |ui| {
+                    for h in &self.tools.hits {
+                        ui.label(format!(
+                            "{}   {} Hz   {}   {:.1} dBFS   {:.1} s",
+                            h.utc, h.hz, h.station, h.peak, h.seconds
+                        ));
+                    }
+                });
+        });
+    }
+}
+#[test]
+fn portable_ignores_machine_paths_and_network_destinations() -> Result<()> {
+    let mut p = Preferences::default();
+    p.settings.rigctl = "127.0.0.1:9999".into();
+    p.record_dir = "private-dir".into();
+    p.settings.tuning.center = 99900000;
+    let data = serde_json::to_string(&Portable::export(&p))?;
+    assert!(!data.contains("private-dir") && !data.contains("127.0.0.1"));
+    let mut q = Preferences::default();
+    serde_json::from_str::<Portable>(&data)?.apply(&mut q)?;
+    assert_eq!(q.settings.tuning.center, 99900000);
+    let mut incoming = Portable::export(&p);
+    incoming.tuning.vfos[0].output = "other device".to_owned();
+    incoming.apply(&mut q)?;
+    assert!(q.settings.tuning.vfos[0].output.is_empty());
+    let mut invalid = Portable::export(&p);
+    invalid.tuning.center = 1;
+    invalid.scan.step = 0;
+    assert!(invalid.apply(&mut q).is_err());
+    assert_eq!(q.settings.tuning.center, 99900000);
+    Ok(())
+}
+#[test]
+fn bounded_waterfall_and_retry() {
+    let mut t = Tools::default();
+    for i in 0..1000 {
+        t.history(&[-44.; 256], i * 100, 1000, 15, 100);
+    }
+    assert_eq!(t.rows.len(), 151);
+    for _ in 0..10 {
+        t.retry = None;
+        t.failed(0, &Default::default());
+    }
+    assert!(t.retry.is_none());
+}
+#[cfg(test)]
+fn scan_fixture(id: &str) -> Result<(Radio, egui::Context, PathBuf)> {
+    let ctx = egui::Context::default();
+    let dir = std::env::temp_dir().join(format!("sdrrs-discovery-{id}-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let mut p = Preferences::default();
+    p.settings.source.kind = Input::Rtl;
+    p.settings.audio = false;
+    fs::write(dir.join("receiver.json"), serde_json::to_vec(&p)?)?;
+    let mut r = Radio::new(&ctx, dir.clone());
+    // An active countdown must never launch a different receiver after an edit.
+    r.tools.reconnect = true;
+    r.tools.failed(0, &r.prefs.settings.source);
+    r.prefs.settings.source.device += 1;
+    r.tools_tick(&ctx);
+    assert!(r.tools.retry.is_none() && r.session.is_none());
+    r.session = Some(Session::start(
+        Settings {
+            audio: false,
+            ..Default::default()
+        },
+        RunOptions {
+            seconds: Some(0.02),
+            ..Default::default()
+        },
+    ));
+    r.rate = 1024000;
+    r.levels = vec![-33.0];
+    r.tools.channel_hz = vec![Some(dial(&r.prefs.settings.tuning, 0))];
+    Ok((r, ctx, dir))
+}
+
+#[test]
+fn stale_station_after_retune_cannot_create_log_entry_or_bookmark() -> Result<()> {
+    let (mut r, ctx, dir) = scan_fixture("retune")?;
+    let t = &mut r.prefs.settings.tuning;
+    t.center = 99_900_000;
+    t.vfos[0].offset = 0;
+    let saved = t.clone();
+    t.vfos[0].offset = -200_000;
+    r.prefs.scan_range.stop = 99_700_000;
+    r.tools.watch = Some(Excursion {
+        saved,
+        index: 0,
+        next: 7_168_000,
+        until: 512000,
+        priority: false,
+        probed: 99_700_000,
+    });
+    r.details = vec![Some(crate::rds::Details {
+        service: "KISS99.9".into(),
+        ..Default::default()
+    })];
+    // The UI has moved but both an old meter and the complete PS name are still queued.
+    r.tools.channel_hz = vec![Some(99_900_000)];
+    for n in [10240, 512000] {
+        r.samples = n;
+        r.tools_tick(&ctx);
+    }
+    assert!(r.tools.hits.is_empty());
+    assert!(r.prefs.library.current().items.is_empty());
+    assert!(r.tools.watch.is_some());
+    r.tools.channel_hz[0] = Some(99_700_000);
+    r.details[0] = None;
+    r.levels[0] = -39.;
+    r.samples += 102400;
+    r.tools_tick(&ctx);
+    let hit = &r.tools.hits[0];
+    assert_eq!(
+        (hit.hz, hit.station.as_str(), hit.peak, hit.seconds),
+        (99_700_000, "", -39., 0.1)
+    );
+    r.details[0] = Some(crate::rds::Details {
+        service: "Local FM".into(),
+        ..Default::default()
+    });
+    r.samples += 102400;
+    r.tools_tick(&ctx);
+    assert_eq!(r.tools.hits[0].station, "Local FM");
+    assert_eq!(r.prefs.library.current().items[0].name, "Local FM");
+    drop(r);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn discovery_logs_once_and_priority_returns_after_silence() -> Result<()> {
+    let (mut r, ctx, dir) = scan_fixture("priority")?;
+    let saved = r.prefs.settings.tuning.clone();
+    let home = dial(&saved, 0);
+    r.prefs.scan_range.stop = home;
+    r.details = vec![Some(crate::rds::Details {
+        service: "KISS99.9".to_owned(),
+        ..Default::default()
+    })];
+    for _ in 0..2 {
+        r.tools.watch = Some(Excursion {
+            saved: saved.clone(),
+            index: 0,
+            next: 0,
+            until: 0,
+            priority: false,
+            probed: home,
+        });
+        r.samples += 512000;
+        r.tools_tick(&ctx);
+        assert!(r.tools.watch.is_none());
+    }
+    assert_eq!(
+        r.prefs
+            .library
+            .current()
+            .items
+            .iter()
+            .filter(|b| b.hz == home && b.name == "KISS99.9")
+            .count(),
+        1
+    );
+    let hit = &r.tools.hits[0];
+    assert_eq!(
+        (hit.hz, hit.peak, hit.seconds, hit.station.as_str()),
+        (home, -33., 1., "KISS99.9")
+    );
+    assert!(chrono::DateTime::parse_from_rfc3339(&hit.utc).is_ok());
+    let away = home + 200000;
+    r.tools.watch = Some(Excursion {
+        saved,
+        index: 0,
+        next: away,
+        until: r.samples,
+        priority: true,
+        probed: home,
+    });
+    r.samples += 1024000;
+    r.tools_tick(&ctx);
+    assert_eq!(dial(&r.prefs.settings.tuning, 0), away);
+    r.tools.channel_hz[0] = Some(away);
+    r.details[0] = None;
+    r.samples += 1024000;
+    r.tools_tick(&ctx);
+    assert_eq!(dial(&r.prefs.settings.tuning, 0), away);
+    r.levels[0] = -91.;
+    r.samples += 512000;
+    r.tools_tick(&ctx);
+    assert_eq!(dial(&r.prefs.settings.tuning, 0), home);
+    r.prefs.settings.tuning.center += 1000;
+    r.samples += 512000;
+    r.tools_tick(&ctx);
+    assert!(r.tools.watch.is_none());
+    drop(r);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

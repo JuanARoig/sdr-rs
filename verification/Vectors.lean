@@ -1,3 +1,4 @@
+import Radio.Listening
 import Radio.History
 import Radio.Delivery
 import Radio.Operation
@@ -5,6 +6,34 @@ import Radio.Bindings
 open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 
 def main : IO Unit := do
+  for hz in [99700000,99900000,100100000] do
+    for observed in [0,99700000,99900000,100100000] do
+      let value := if observed == 0 then none else some observed
+      IO.println s!"sample {hz} {observed} {Radio.Listening.currentSample value hz}"
+  for live in [false,true] do
+    for armed in [false,true] do
+      for file in [false,true] do
+        IO.println s!"indicator {live} {armed} {file} {Radio.Listening.recordingVisible live armed file}"
+  for seconds in [1,2,60] do
+    let limit := seconds * 48000
+    for n in [0,1,limit-1,limit,limit+1,2^64-1] do
+      IO.println s!"tail {n} {seconds} {Radio.Listening.tailDone n seconds}"
+  for c in [0,1,7,48000,2880000] do
+    for n in [0,1,21,48000,10000000] do
+      for request in [0,1,2,39,48000,2880001] do
+        IO.println s!"lag {request} {c} {n} {Radio.Listening.lag request c n}"
+  for n in [0,1,23,600000] do
+    for a in [0,1,11,131,610000] do
+      for b in [0,1,8,23,232,700000] do
+        let (start,count) := Radio.Listening.clip a b n
+        IO.println s!"clip {a} {b} {n} {start} {count}"
+  for code in [1:205] do
+    IO.println s!"af {code} {Radio.Listening.af code}"
+  for index in [0:64] do
+    for dash in [true,false] do
+      IO.println s!"cw {index} {dash} {Radio.Listening.symbol index dash}"
+  for attempt in [0:16] do
+    IO.println s!"retry {attempt} {Radio.Listening.retry attempt}"
   for cap in [0:9] do
     for bytes in [0:33] do
       let (skip,keep) := Radio.History.retain cap bytes

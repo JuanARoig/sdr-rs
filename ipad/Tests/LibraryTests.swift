@@ -20,6 +20,17 @@ struct LibraryTests {
     precondition(!RadioLibrary.allowed(file, in: dir.deletingLastPathComponent(), active: nil))
     precondition(RadioLibrary.dial(file, modes: ["NFM","WFM"])?.0 == 24_012_500)
     precondition(RadioLibrary.dial(file, modes: ["NFM"]) == nil)
-    print("iPad bookmark, drag and recording tests passed")
+    for iq in [false, true] {
+      let writing = ReplaySave.writing(iq: iq)
+      precondition(writing.busy && writing.message.contains(iq ? "I/Q" : "audio"))
+      precondition(writing.update(result: 0, error: "", stopped: false) == writing)
+      let saved = writing.update(result: 1, error: "", stopped: true)
+      precondition(saved == .saved(iq: iq) && !saved.busy && saved.message.contains("Recordings"))
+      precondition(writing.update(result: 0, error: "", stopped: true) == .failed("Reception stopped."))
+      let failure = writing.update(result: 2, error: "No replay samples yet", stopped: false)
+      precondition(!failure.busy && failure.message.contains("No replay samples yet"))
+      precondition(failure.update(result: 1, error: "", stopped: false) == failure)
+    }
+    print("iPad bookmark, drag, recording and replay status tests passed")
   }
 }

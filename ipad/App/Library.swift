@@ -1,5 +1,32 @@
 import Foundation
 
+enum ReplaySave: Equatable {
+  case idle, writing(iq: Bool), saved(iq: Bool), failed(String)
+
+  var busy: Bool {
+    if case .writing = self { return true }
+    return false
+  }
+
+  var message: String {
+    switch self {
+    case .idle: return ""
+    case .writing(let iq): return iq ? "Saving I/Q…" : "Saving audio…"
+    case .saved(let iq): return iq ? "I/Q saved to Recordings" : "Audio saved to Recordings"
+    case .failed(let error): return "Couldn’t save replay. \(error)"
+    }
+  }
+
+  func update(result: UInt8, error: String, stopped: Bool) -> Self {
+    guard case .writing(let iq) = self else { return self }
+    switch result {
+    case 1: return .saved(iq: iq)
+    case 2: return .failed(error)
+    default: return stopped ? .failed("Reception stopped.") : self
+    }
+  }
+}
+
 struct Preset: Codable, Equatable, Identifiable {
   var id = UUID()
   var name: String

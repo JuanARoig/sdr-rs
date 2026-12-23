@@ -158,6 +158,11 @@ pub enum Region {
 
 #[derive(Default, Clone, Debug)]
 pub struct Details {
+    pub frequencies: Vec<u32>,
+    pub clock: String,
+    pub tags: Vec<String>,
+    pub service: String,
+    pub rt_group: Option<u8>,
     pub pi: u16,
     pub pty: u8,
     pub traffic_program: bool,
@@ -292,7 +297,7 @@ impl Details {
             call
         };
         format!(
-            "PI {:04X} {id}\nPTY {} · {}{}\nTraffic program {} · Announcement {} · Music {}\n{} valid groups · Last {}{} · {} ms ago",
+            "PI {:04X} {id}\nPTY {} · {}{}\nTraffic program {} · Announcement {} · Music {}\n{} valid groups · Last {}{} · {} ms ago{}{}{}",
             self.pi,
             self.pty,
             self.program(region),
@@ -308,9 +313,34 @@ impl Details {
             self.groups,
             self.last_group,
             if self.version_b { 'B' } else { 'A' },
-            self.age_ms
+            self.age_ms,
+            if self.clock.is_empty() {
+                String::new()
+            } else {
+                format!("\nBroadcast clock {}", self.clock)
+            },
+            if self.frequencies.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nAlternate MHz {}",
+                    self.frequencies
+                        .iter()
+                        .map(|v| format!("{:.1}", *v as f32 / 1e6))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
+            if self.tags.is_empty() {
+                String::new()
+            } else {
+                format!("\nRT+ {}", self.tags.join("  "))
+            }
         )
     }
+}
+pub(crate) fn alternative(code: u8) -> u32 {
+    87_500_000 + 100_000 * u32::from(code)
 }
 pub struct Decoder {
     details: Details,
@@ -459,9 +489,69 @@ impl Decoder {
         self.details.groups = self.details.groups.saturating_add(1);
         self.details.last_group = (b >> 12) as u8;
         self.details.version_b = b & 2048 != 0;
+        if self.details.rt_group == Some((b >> 11) as u8) {
+            self.details.tags.clear();
+            if b & 8 != 0 {
+                for (kind, pos, len) in [
+                    (
+                        ((b & 7) << 3) | (c >> 13),
+                        (c >> 7) & 63,
+                        ((c >> 1) & 63) + 1,
+                    ),
+                    (((c & 1) << 5) | (d >> 11), (d >> 5) & 63, (d & 31) + 1),
+                ] {
+                    if kind != 0
+                        && let Some(bytes) =
+                            self.complete_text.get(pos as usize..(pos + len) as usize)
+                    {
+                        let label = match kind {
+                            1 => "Title",
+                            2 => "Album",
+                            4 => "Artist",
+                            _ => "Text",
+                        };
+                        let s = String::from_utf8_lossy(bytes);
+                        if !s.trim().is_empty() {
+                            self.details.tags.push(format!("{label} {}", s.trim()));
+                        }
+                    }
+                }
+            }
+        }
         match b >> 12 {
+            3 if b & 2048 == 0 && d == 0x4bd7 => self.details.rt_group = Some((b & 31) as u8),
+            4 if b & 2048 == 0 => {
+                let day = (u32::from(b & 3) << 15) | u32::from(c >> 1);
+                let hour = ((c & 1) << 4) | (d >> 12);
+                let min = (d >> 6) & 63;
+                let delta = i64::from(d & 31) * 1800 * if d & 32 == 0 { 1 } else { -1 };
+                if hour < 24
+                    && min < 60
+                    && let Some(time) = chrono::DateTime::from_timestamp(
+                        (i64::from(day) - 40587) * 86400
+                            + i64::from(hour) * 3600
+                            + i64::from(min) * 60
+                            + delta,
+                        0,
+                    )
+                {
+                    self.details.clock = time.format("%Y-%m-%d %H:%M").to_string();
+                }
+            }
             0 => {
                 self.ages[0] = 0;
+                if b & 2048 == 0 {
+                    for af in c.to_be_bytes() {
+                        if (1..=204).contains(&af) {
+                            let hz = alternative(af);
+                            if !self.details.frequencies.contains(&hz)
+                                && self.details.frequencies.len() < 25
+                            {
+                                self.details.frequencies.push(hz);
+                            }
+                        }
+                    }
+                }
                 self.details.music = Some(b & 8 != 0);
                 self.details.traffic = Some(b & 16 != 0);
                 let start = 2 * (b & 3) as usize;
@@ -469,6 +559,9 @@ impl Decoder {
                 self.ps_mask |= 1 << (b & 3);
                 if self.ps_mask == 15 {
                     self.complete_ps = self.service;
+                    self.details.service = String::from_utf8_lossy(&self.service)
+                        .trim_matches(|ch: char| ch.is_whitespace() || ch.is_control())
+                        .to_owned();
                     self.ps_mask = 0;
                 }
             }
@@ -480,6 +573,7 @@ impl Decoder {
                     self.text.fill(b' ');
                     self.text_mask = 0;
                     self.complete_text.fill(b' ');
+                    self.details.tags.clear();
                     self.text_flag = flag;
                 }
                 let index = (b & 15) as usize;
@@ -666,4 +760,22 @@ mod tests {
             assert_eq!(rx.symbols().len(), 256);
         }
     }
+}
+
+#[test]
+fn extended_fields_follow_valid_groups() {
+    let mut r = Decoder::default();
+    r.decode([9, 16, (124 << 8) | 124, 0]);
+    assert_eq!(r.details.frequencies, vec![99900000]);
+    assert_eq!(r.details.traffic, Some(true));
+    r.decode([9, 0x4001, (40587u32 << 1) as u16, (9 << 12) | (30 << 6) | 1]);
+    assert_eq!(r.details.clock, "1970-01-01 10:00");
+    r.decode([9, 0x3016, 0, 0x4bd7]);
+    r.decode([9, 0x2000, 0x4142, 0x430d]);
+    r.decode([9, 0xb008, 0x2004, 0]);
+    assert_eq!(r.details.tags, vec!["Title ABC"]);
+    r.decode([10, 0x0800, 0, 0]);
+    assert!(
+        r.details.tags.is_empty() && r.details.frequencies.is_empty() && r.details.clock.is_empty()
+    );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "sdr-rs"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Independent Rust port of the SDR++ software-defined radio receiver"
@@ -24,11 +24,13 @@ crate-type = ["cdylib"]
 [features]
 default = ["gui", "audio", "rtl"]
 rtl = ["dep:rtlsdr-nusb", "dep:jni"]
-gui = ["dep:eframe", "dep:android-activity"]
+gui = ["dep:eframe", "dep:android-activity", "dep:sgp4", "dep:image"]
 audio = ["dep:cpal", "dep:ringbuf"]
 soapy = ["dep:soapysdr"]
 
 [dependencies]
+sgp4 = { version = "2.4", optional = true, default-features = false, features = ["std", "alloc"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "bmp"] }
 quick-xml = "0.41"
 libloading = "0.8.9"
 m17core = "0.1.0"

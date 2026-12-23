@@ -153,6 +153,9 @@ impl Library {
         self.active = self.active.min(self.lists.len() - 1);
         self.lists[self.active].items.append(old);
     }
+    pub(super) fn current_mut(&mut self) -> &mut List {
+        &mut self.lists[self.active]
+    }
     pub fn current(&self) -> &List {
         &self.lists[self.active]
     }

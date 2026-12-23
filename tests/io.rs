@@ -1555,10 +1555,10 @@ fn live_history_is_opt_in_and_saves_while_tuned() -> Result<()> {
         },
     );
     let send = |msg| session.commands.send(msg).unwrap();
-    let notice = || -> Result<String> {
+    let notice = || -> Result<Result<std::path::PathBuf, String>> {
         loop {
             match session.events.recv_timeout(Duration::from_secs(6))? {
-                Event::Warning(w) => return Ok(w),
+                Event::ReplaySaved(result) => return Ok(result),
                 Event::Ended(report) => anyhow::bail!("Ended early {report:?}"),
                 _ => {}
             }
@@ -1566,7 +1566,7 @@ fn live_history_is_opt_in_and_saves_while_tuned() -> Result<()> {
     };
     let path = folder.join("audio.wav");
     send(Control::SaveReplay(false, path.clone()));
-    assert!(notice()?.contains("No replay"));
+    assert!(notice()?.unwrap_err().contains("No replay"));
     assert!(!path.exists());
     send(Control::Replay(Config {
         seconds: 15,
@@ -1576,16 +1576,18 @@ fn live_history_is_opt_in_and_saves_while_tuned() -> Result<()> {
         session.display.recv_timeout(Duration::from_secs(2))?;
     }
     send(Control::SaveReplay(false, path.clone()));
-    assert!(notice()?.starts_with("Saved"));
+    assert_eq!(notice()?, Ok(path.clone()));
     let wav = hound::WavReader::open(&path)?;
     assert_eq!(wav.spec().sample_rate, 48000);
     assert!(wav.duration() > 0);
     drop(wav);
     send(Control::SaveReplay(false, path.clone()));
-    assert!(notice()?.contains("failed"));
+    assert!(notice()?.unwrap_err().contains("failed"));
     let iq = folder.join("iq.wav");
     send(Control::SaveReplay(true, iq.clone()));
-    assert!(notice()?.starts_with("Saved"));
+    // A stop immediately after the tap must still report the completed write.
+    send(Control::Stop);
+    assert_eq!(notice()?, Ok(iq.clone()));
     drop(session);
     let mut settings = Settings {
         audio: false,
@@ -1602,5 +1604,140 @@ fn live_history_is_opt_in_and_saves_while_tuned() -> Result<()> {
     fs::remove_file(path)?;
     fs::remove_file(iq)?;
     fs::remove_dir(folder)?;
+    Ok(())
+}
+
+/// Run with a 12-second or longer DAB/DAB+ Mode I multiplex WAV and the desktop helper.
+#[test]
+#[ignore = "requires SDR_RS_DAB_TEST and the sdr-rs-dab decoder"]
+fn dab_service_audio() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("sdrrs-service-{}.wav", std::process::id()));
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_sdr-rs"));
+    cmd.args([
+        "--seconds",
+        "12",
+        "--source",
+        "wav",
+        "--decoder",
+        "dab",
+        "--dab-audio",
+        "--address",
+    ])
+    .arg(std::env::var("SDR_RS_DAB_TEST")?)
+    .arg("--audio-out")
+    .arg(&path);
+    if let Ok(label) = std::env::var("SDR_RS_DAB_LABEL") {
+        cmd.arg("--dab-service").arg(label);
+    }
+    let result = cmd.output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut wav = hound::WavReader::open(&path)?;
+    assert_eq!((wav.spec().channels, wav.spec().sample_rate), (2, 48000));
+    assert_eq!(wav.duration(), 576000);
+    let mut active = [0usize; 2];
+    for (i, v) in wav.samples::<i16>().enumerate() {
+        if v?.unsigned_abs() > 5 {
+            active[i % 2] += 1;
+        }
+    }
+    drop(wav);
+    fs::remove_file(path)?;
+    assert!(active.iter().all(|&n| n > 48000), "{active:?}");
+    Ok(())
+}
+
+#[test]
+fn pause_and_seek_keep_trigger_and_sigmf_recording_live() -> Result<()> {
+    use sdr_rs::{
+        archive,
+        engine::{Control, Display},
+        monitor::Gate,
+        replay::Config,
+    };
+    let dir = std::env::temp_dir().join(format!("sdr-listening-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let meta = dir.join("samples.sigmf-meta");
+    let cfg = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    let center = cfg.tuning.center;
+    let session = Session::start(
+        cfg,
+        RunOptions {
+            realtime: true,
+            seconds: Some(8.),
+            ..Default::default()
+        },
+    );
+    let send = |cmd| session.commands.send(cmd).unwrap();
+    let until = |ready: fn(&Display) -> bool| -> Result<Display> {
+        for _ in 0..32 {
+            let display = session.display.recv_timeout(Duration::from_secs(4))?;
+            if ready(&display) {
+                return Ok(display);
+            }
+        }
+        anyhow::bail!("Timed out waiting for monitor state")
+    };
+    send(Control::Replay(Config {
+        iq: false,
+        seconds: 15,
+    }));
+    send(Control::SigMf(Some(meta.clone())));
+    send(Control::Trigger(Some(Gate {
+        folder: dir.clone(),
+        index: 0,
+        threshold: -120.,
+        pre: 2,
+        tail: 1,
+    })));
+    send(Control::Shift(0, true));
+    let paused = until(|d| {
+        d.capturing && d.shift.0 >= 100 && d.shift.1 && d.shift.2 && d.trigger_file.is_some()
+    })?;
+    assert_eq!(paused.channel_hz.first(), Some(&Some(center)));
+    send(Control::Shift(paused.shift.0, false));
+    send(Control::Doppler(Some((0, -750))));
+    let resumed = until(|d| d.capturing && !d.shift.1 && d.shift.2 && d.shift.0 > 0)?;
+    assert!(resumed.samples > paused.samples);
+    assert_eq!(resumed.trigger_file, paused.trigger_file);
+    send(Control::Shift(0, false));
+    send(Control::Doppler(None));
+    send(Control::SigMf(None));
+    send(Control::Trigger(None));
+    let disarmed = until(|d| !d.capturing && d.shift == (0, false, false))?;
+    assert!(disarmed.trigger_file.is_none());
+    assert!(
+        !session
+            .events
+            .try_iter()
+            .any(|msg| matches!(msg,Event::Warning(s) if s.starts_with("Recording "))),
+        "Trigger status must not persist as a warning"
+    );
+    send(Control::Stop);
+    loop {
+        if let Event::Ended(result) = session.events.recv_timeout(Duration::from_secs(5))? {
+            result?;
+            break;
+        }
+    }
+    drop(session);
+    let wav = fs::read_dir(&dir)?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "wav"))
+        .expect("trigger recording");
+    assert!(hound::WavReader::open(wav)?.duration() > 1000);
+    let mut source = SourceConfig::default();
+    assert_eq!(archive::load(&meta, &mut source)?, center);
+    let mut data = [C::default(); 1024];
+    assert_eq!(source.open()?.read(&mut data)?, data.len());
+    assert!(data.iter().any(|s| s.norm() > 0.001));
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

@@ -54,6 +54,8 @@ struct Spectrum: View {
   let mode: Int
   let bandwidth: Int
   let step: Int
+  let rate: Int
+  let second: Int?
   let tune: (Int) -> Void
   @State private var zoom = 1.0
   @GestureState private var magnification = 1.0
@@ -61,13 +63,14 @@ struct Spectrum: View {
   @State private var pinching = false
   private var capture: Int { Int(sdr_capture_center(UInt32(hz))) }
   private let span = 1_024_000
-  private var visibleSpan: Int { Int(Double(span) / min(16, max(1, zoom * magnification))) }
+  private var inputSpan: Int { rate > 0 ? rate : span }
+  private var visibleSpan: Int { Int(Double(inputSpan) / min(16, max(1, zoom * magnification))) }
   private var center: Int {
-    let margin = (span - visibleSpan) / 2
+    let margin = (inputSpan - visibleSpan) / 2
     return min(capture + margin, max(capture - margin, hz))
   }
   private func x(_ width: CGFloat, _ bin: Int) -> CGFloat {
-    let delta = capture - span / 2 - center + bin * span / Trace.width
+    let delta = capture - inputSpan / 2 - center + bin * inputSpan / Trace.width
     return width * (0.5 + CGFloat(delta) / CGFloat(visibleSpan))
   }
 
@@ -82,6 +85,11 @@ struct Spectrum: View {
         let passband = marker + w * shift / CGFloat(visibleSpan)
         let bw = max(2, w * CGFloat(bandwidth) / CGFloat(visibleSpan))
         let mint = appearance == 1 ? Color(red: 0, green: 0.39, blue: 0.34) : Color(red: 0.28, green: 0.93, blue: 0.80)
+        if let offset = second {
+          let mark = marker + w * CGFloat(offset) / CGFloat(visibleSpan)
+          rule(&c, mark, 0, mark, h, .orange)
+          if mark > 0 && mark < w { label(&c, "2", mark, 12) }
+        }
         let ticks = w < 550 ? 4 : 8
         for n in 0...ticks {
           let x = w * CGFloat(n) / CGFloat(ticks)

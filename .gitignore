@@ -14,3 +14,5 @@ android/app/src/main/jniLibs/
 # Xcode local state
 xcuserdata/
 *.xcworkspace/
+
+/tools/dab/target/

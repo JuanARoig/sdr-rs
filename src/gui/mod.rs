@@ -7,13 +7,16 @@ mod controls;
 mod devices;
 mod instances;
 mod module_view;
+mod orbit;
 mod picker;
+mod pictures;
 mod planner;
 mod preview;
 mod remote;
 mod scope;
 #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
 mod soapy;
+mod tools;
 use crate::{
     dsp::{Mode, Vfo},
     engine::{Control, Event, RunOptions, Session, Settings, select_frequency, tunable},
@@ -229,6 +232,8 @@ impl Default for Preferences {
     }
 }
 struct Radio {
+    tools: tools::Tools,
+    assistance: Vec<(f32, String)>,
     draft_job: crate::schedule::Job,
     armed: bool,
     stream_status: std::collections::BTreeMap<usize, &'static str>,
@@ -531,6 +536,8 @@ impl Radio {
             throughput: 0.,
             levels: vec![],
             stations: vec![],
+            tools: Default::default(),
+            assistance: vec![],
             tones: vec![],
             scanning_range: false,
             device_menu: None,
@@ -606,6 +613,7 @@ impl Radio {
         false
     }
     fn start(&mut self) {
+        self.tools.retry = None;
         let config = &self.prefs.settings.source;
         #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
         if config.kind == Input::Soapy && self.soapy.busy() {
@@ -617,6 +625,7 @@ impl Radio {
             return;
         }
         if !self.waiting_usb() {
+            self.tools.reset();
             self.scope = Default::default();
             self.samples = 0;
             self.decoded.clear();
@@ -716,6 +725,7 @@ impl Radio {
         }
     }
     fn stop(&mut self) {
+        self.tools.retry = None;
         self.armed = false;
         #[cfg(all(target_os = "android", feature = "rtl"))]
         if self.usb.waiting() {
@@ -868,13 +878,28 @@ impl Radio {
                 Event::Recording(paths) => self.recording = paths,
                 #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
                 Event::BackgroundAudio(on) => self.prefs.settings.audio = on,
-                Event::Warning(w) => self.note = w,
+                Event::ReplaySaved(Ok(path)) => self.note = format!("Saved {}", path.display()),
+                Event::ReplaySaved(Err(w)) | Event::Warning(w) => self.note = w,
                 Event::Remote(t) => {
                     self.active = self.active.min(t.vfos.len() - 1);
                     sync_colors(&mut self.prefs.colors, t.vfos.len());
                     self.prefs.settings.tuning = t;
                 }
                 Event::Ended(res) => {
+                    if !self.stopping
+                        && self.tools.reconnect
+                        && matches!(
+                            self.prefs.settings.source.kind,
+                            Input::Rtl
+                                | Input::Native
+                                | Input::RtlTcp
+                                | Input::Sdrpp
+                                | Input::Spyserver
+                        )
+                        && (res.is_err() || self.samples > 0)
+                    {
+                        self.tools.failed(self.samples, &self.prefs.settings.source);
+                    }
                     self.armed = false;
                     self.primary_pending = false;
                     self.primary_draft = None;
@@ -909,13 +934,25 @@ impl Radio {
                 *start = std::time::Instant::now();
                 *count = 0;
             }
+            self.assistance = frame.assistance;
             self.tones = frame.tones;
+            self.tools.channel_hz = frame.channel_hz;
             self.details = frame.details;
             self.levels = frame.levels;
             self.stations = frame.stations;
             self.rds_symbols = frame.rds_symbols;
             self.scan_state = frame.scan_state;
             self.samples = frame.samples;
+            self.tools.history(
+                &frame.bins,
+                frame.samples,
+                self.rate,
+                self.prefs.replay.seconds,
+                self.prefs.settings.tuning.center,
+            );
+            self.tools.shift = frame.shift;
+            self.tools.trigger_file = frame.trigger_file;
+            self.tools.capturing = frame.capturing;
             self.scope.push(&frame.bins, &self.prefs);
             self.stream_status = frame.stream_status;
             self.overlays = frame.overlays;
@@ -929,6 +966,10 @@ impl Radio {
             self.throughput = frame.throughput;
         }
         if ended {
+            self.tools.channel_hz.clear();
+            self.tools.trigger_file = None;
+            self.tools.shift = (0, false, false);
+            self.tools.capturing = false;
             self.prefs.settings.source.bias_tee = false;
             self.confirm_bias = false;
             self.scanning_range = false;
@@ -973,7 +1014,12 @@ impl Radio {
         if let Some((i, deadline)) = self.scan {
             if self.prefs.library.current().items.is_empty() {
                 self.scan = None;
-            } else if self
+                return;
+            }
+            if !self.current_sample(self.active) {
+                return;
+            }
+            if self
                 .levels
                 .get(self.active)
                 .is_some_and(|&db| db >= self.prefs.scan_db)
@@ -1025,6 +1071,8 @@ impl eframe::App for Radio {
             );
         }
         let old = self.prefs.settings.tuning.clone();
+        self.tools_tick(ctx);
+        self.orbit_tick();
         self.scanner();
         let screen = ctx.screen_rect();
         let compact = screen.width() < 540.;
@@ -1077,8 +1125,17 @@ impl eframe::App for Radio {
                 if live && let Some(snr) = self.scope.snr.get(self.active) {
                     ui.monospace(format!("Est. SNR {snr:.1} dB"));
                 }
-                if let Some(Some(station)) = self.stations.get(self.active) {
+                if self.current_sample(self.active)
+                    && let Some(Some(station)) = self.stations.get(self.active)
+                {
                     ui.colored_label(ink(ui, MINT), format!("RDS  {station}"));
+                }
+                if let Some(label) = crate::monitor::trigger_label(
+                    live,
+                    self.tools.shift.2,
+                    self.tools.trigger_file.as_deref(),
+                ) {
+                    ui.colored_label(ink(ui, Color32::LIGHT_RED), label);
                 }
                 if self.recording != Paths::default() {
                     ui.colored_label(ink(ui, Color32::LIGHT_RED), "● REC");

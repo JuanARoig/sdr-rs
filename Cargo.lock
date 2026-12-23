@@ -1292,6 +1292,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2418,7 +2420,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdr-rs"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "android-activity",
  "anyhow",
@@ -2429,6 +2431,7 @@ dependencies = [
  "ctrlc",
  "eframe",
  "hound",
+ "image",
  "jni 0.22.5",
  "libloading",
  "m17core",
@@ -2438,6 +2441,7 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
+ "sgp4",
  "soapysdr",
  "zstd",
 ]
@@ -2489,6 +2493,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sgp4"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9467b9a7be8485ed8be0f336d399c8f32c0fcd60686e7dd2ed3dab75c9a73eb3"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

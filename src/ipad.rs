@@ -90,6 +90,52 @@ fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<
     Ok(settings)
 }
 
+fn secondary(
+    settings: &mut Settings,
+    relative: i32,
+    mode: u32,
+    level: f32,
+    rate: u32,
+) -> Result<()> {
+    if mode == u32::MAX {
+        return Ok(());
+    }
+    ensure!((0.0..=1.).contains(&level), "Invalid second channel volume");
+    let mode = *Mode::ALL
+        .get(mode as usize)
+        .ok_or_else(|| anyhow::anyhow!("Unknown channel mode"))?;
+    let first = &settings.tuning.vfos[0];
+    let offset = first
+        .offset
+        .checked_add(relative)
+        .ok_or_else(|| anyhow::anyhow!("Invalid channel offset"))?;
+    let channel = Vfo {
+        offset,
+        mode,
+        bandwidth: mode.bandwidth(),
+        volume: level,
+        muted: level == 0.,
+        ..Default::default()
+    };
+    ensure!(
+        channel.in_capture(rate),
+        "Second channel outside receiver bandwidth"
+    );
+    settings.tuning.vfos.push(channel);
+    Ok(())
+}
+#[test]
+fn network_pair_in_passband() -> Result<()> {
+    for kind in [Input::Rtl, Input::Sdrpp, Input::RtlTcp, Input::Demo] {
+        let mut s = receiver(99900000, 1, 0.5, -1, kind)?;
+        secondary(&mut s, -245000, 0, 0.15, RATE)?;
+        assert_eq!(s.tuning.vfos[1].offset, 0);
+        assert_eq!(s.tuning.vfos[1].mode, Mode::NFM);
+        assert!(secondary(&mut s, 500000, 1, 0.1, RATE).is_err());
+        assert_eq!(s.tuning.vfos.len(), 2);
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,11 +218,53 @@ mod model_comparison {
         let path = std::path::Path::new("verification/logs/vectors.txt");
         let (mut rings, mut tunings, mut centers) = (0, 0, 0);
         let (mut history, mut jobs, mut media) = (0, 0, 0);
+        let mut listening = 0;
         let (mut rates, mut returns) = (0, 0);
         for row in std::fs::read_to_string(path).unwrap().lines() {
             let v = row.split_whitespace().collect::<Vec<_>>();
             let n = |i: usize| v[i].parse::<u64>().unwrap();
+            if matches!(
+                v[0],
+                "lag" | "clip" | "retry" | "cw" | "af" | "sample" | "indicator" | "tail"
+            ) {
+                listening += 1;
+            }
             match v[0] {
+                "sample" => assert_eq!(
+                    crate::scan::current_sample((n(2) != 0).then(|| n(2)), n(1)),
+                    v[3] == "true",
+                    "{row}"
+                ),
+                "indicator" => assert_eq!(
+                    crate::monitor::trigger_label(
+                        v[1] == "true",
+                        v[2] == "true",
+                        (v[3] == "true").then_some(std::path::Path::new("test.wav"))
+                    )
+                    .is_some(),
+                    v[4] == "true",
+                    "{row}"
+                ),
+                "tail" => assert_eq!(
+                    crate::monitor::tail_done(n(1), n(2) as u32),
+                    v[3] == "true",
+                    "{row}"
+                ),
+                "lag" => assert_eq!(crate::monitor::clamp_delay(n(1), n(2), n(3)), n(4)),
+                "clip" => {
+                    let actual = crate::archive::selection(1000, n(1), n(2), n(3) as u32);
+                    if n(5) == 0 {
+                        assert!(actual.is_err())
+                    } else {
+                        assert_eq!(actual.unwrap(), (n(4) as u32, n(5) as u32));
+                    }
+                }
+                "af" => assert_eq!(u64::from(crate::rds::alternative(n(1) as u8)), n(2)),
+                "cw" => assert_eq!(
+                    crate::listen::symbol(n(1) as usize, v[2] == "true"),
+                    n(3) as usize
+                ),
+                "retry" => assert_eq!(crate::monitor::retry(n(1) as u32), n(2)),
                 "h" => {
                     let (skip, keep) = crate::replay::retention(n(1) as usize, n(2) as usize);
                     assert_eq!((skip, keep), (n(3) as usize, n(4) as usize), "{row}");
@@ -273,6 +361,8 @@ mod model_comparison {
                 _ => panic!("unknown reference {row}"),
             }
         }
+        assert_eq!(listening, 656);
+        println!("matched Lean: {listening} listening and recording cases");
         assert_eq!((history, jobs, media), (297, 120, 8));
         println!(
             "matched Lean: {history} history windows, {jobs} scheduled starts and {media} Android commands"

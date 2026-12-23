@@ -64,6 +64,7 @@ impl Radio {
                 });
             });
         });
+        self.orbit_ui(ui);
         ui.collapsing("Schedule", |ui| {
             let mut remove = None;
             for (index, j) in self.prefs.jobs.iter().enumerate() {
@@ -171,4 +172,16 @@ impl Radio {
             }
         });
     }
+}
+
+pub(super) fn rate(ui: &mut egui::Ui, rate: &mut u32) {
+    choice(
+        ui,
+        "WAV audio rate (Hz)",
+        rate,
+        &[
+            8000, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 96000, 192000,
+        ],
+    );
+    ui.small("Rates above 48 kHz use resampled audio.");
 }

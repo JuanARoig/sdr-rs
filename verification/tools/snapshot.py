@@ -101,6 +101,9 @@ def files():
     for name in [
         "Cargo.toml",
         "Cargo.lock",
+        "tools/dab/Cargo.toml",
+        "tools/dab/Cargo.lock",
+        "tools/dab/src/main.rs",
         "vendor/rtlsdr-nusb-android/Cargo.toml",
         "android/build.sh",
         "android/drivers.sh",

@@ -1156,6 +1156,7 @@ impl Radio {
         }
     }
     fn source_controls(&mut self, ui: &mut Ui) {
+        self.reconnect_ui(ui);
         let live = self.session.is_some() || self.waiting_usb();
         let s = &mut self.prefs.settings;
         let src = &mut s.source;
@@ -1238,9 +1239,19 @@ impl Radio {
                     {
                         self.note = e.to_string();
                     }
-                    ui.label("File path or drop file");
+                    ui.label("WAV, raw or SigMF file");
                     let changed = ui.text_edit_singleline(&mut src.address).changed()
                         | picker::browse(ui, &mut src.address, false);
+                    if ui.button("Read SigMF metadata").clicked() {
+                        let filename = src.address.clone();
+                        match crate::archive::load(std::path::Path::new(&filename), src) {
+                            Ok(hz) => {
+                                s.tuning.center = hz;
+                                self.note = format!("SigMF at {hz} Hz");
+                            }
+                            Err(e) => self.note = e.to_string(),
+                        }
+                    }
                     let detect = ui
                         .checkbox(
                             &mut self.prefs.detect_center,
@@ -1837,6 +1848,29 @@ impl Radio {
         if matches!(v.mode, Mode::WFM | Mode::NFM) {
             ui.checkbox(&mut v.fm_follow_bandwidth, "FM deviation follows bandwidth");
         }
+        if v.mode != Mode::RAW {
+            ui.add(Slider::new(&mut v.adaptive, 0..=100).text("Adaptive noise reduction"));
+        }
+        if matches!(v.mode, Mode::WFM | Mode::NFM | Mode::AM) {
+            ui.checkbox(&mut v.afc, "Automatic frequency correction");
+            if v.afc
+                && let Some((hz, _)) = self.assistance.get(index)
+            {
+                ui.label(format!("Carrier offset {hz:+.0} Hz"));
+            }
+        }
+        if v.mode == Mode::CW {
+            let mut on = v.morse_wpm > 0;
+            if ui.checkbox(&mut on, "Decode Morse").changed() {
+                v.morse_wpm = if on { 20 } else { 0 };
+            }
+            if on {
+                ui.add(Slider::new(&mut v.morse_wpm, 5..=50).text("Words per minute"));
+                if let Some((_, s)) = self.assistance.get(index) {
+                    ui.monospace(s);
+                }
+            }
+        }
         if v.mode == Mode::RAW {
             ui.checkbox(&mut v.raw_rate_lock, "Match audio rate (up to 192 kHz)");
             let x = &self.prefs.settings.extra;
@@ -1855,7 +1889,7 @@ impl Radio {
                 None if self.session.is_some() => "Monitor inactive".into(),
                 None => format!("Configured monitor {monitor} Hz"),
             };
-            ui.small(format!("{device}. Audio recordings and plugins use 48000 Hz. Record I/Q to preserve the capture rate."));
+            ui.small(format!("{device}. The mixer and plugins use 48000 Hz. Record I/Q to preserve the capture rate."));
         }
         ui.horizontal(|ui| {
             ui.label("Bandwidth");
@@ -2130,6 +2164,7 @@ impl Radio {
         }
     }
     fn record_controls(&mut self, ui: &mut Ui) {
+        self.archive_ui(ui);
         self.planning(ui);
         #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
         if ui
@@ -2270,7 +2305,7 @@ impl Radio {
                             }
                         });
                     }
-                    ui.checkbox(&mut job.options.muted, "Mute recording");
+                    super::planner::rate(ui,&mut job.options.audio_rate);ui.checkbox(&mut job.options.muted, "Mute recording");
                     ui.checkbox(&mut job.options.mono, "Mono");
                     ui.add(Slider::new(&mut job.options.gain_db, -120.0..=24.).text("Gain (dB)"));
                     let removable = self.session.is_none() || i >= s.extra.rig_recorder;
@@ -2299,8 +2334,9 @@ impl Radio {
         });
         ui.add_enabled_ui(self.recording == Paths::default(), |ui| {
             let options = &mut self.prefs.settings.recording;
+            super::planner::rate(ui, &mut options.audio_rate);
             ui.small(format!(
-                "Audio WAV 48000 Hz. Baseband I/Q {} S/s.",
+                "Baseband I/Q {} S/s.",
                 if self.session.is_some() {
                     self.rate
                 } else {
@@ -2439,6 +2475,7 @@ impl Radio {
         );
     }
     fn range_controls(&mut self, ui: &mut Ui) {
+        self.watch_ui(ui);
         let plan = &mut self.prefs.scan_range;
         ui.add_enabled_ui(!self.scanning_range, |ui| {
             for (label, value, min) in [
@@ -2716,6 +2753,9 @@ impl Radio {
 }
 impl Radio {
     fn decoder_controls(&mut self, ui: &mut Ui, only: Option<usize>) {
+        if only.unwrap_or(0) == 0 && !cfg!(target_os = "android") {
+            self.tools.images.ui(ui, &self.prefs.record_dir);
+        }
         let grouped = !self.prefs.separate_panels;
         ui.add_enabled_ui(!self.stopping && !self.waiting_usb(), |ui| {
             let t = &mut self.prefs.settings.tuning;
@@ -3029,7 +3069,7 @@ impl Radio {
             for (id, label) in [
                 (Kind::Off, "Off"),
                 (Kind::Vor, "VOR"),
-                (Kind::Dab, "DAB/DAB+ FIC"),
+                (Kind::Dab, "DAB/DAB+"),
                 (Kind::Hrpt, "NOAA HRPT"),
                 (Kind::Falcon9, "Falcon 9 video"),
                 (Kind::KgStv, "KG-STV"),
@@ -3061,12 +3101,21 @@ impl Radio {
             }
             Kind::Dab => {
                 ui.small("Mode I at 2.048 MS/s. Service labels and CRC-checked FIBs.");
+                if !cfg!(target_os = "android") {
+                    ui.checkbox(&mut x.dab_audio, "Play with sdr-rs-dab");
+                    if x.dab_audio {
+                        ui.label("Service label (blank for first audio service)");
+                        ui.text_edit_singleline(&mut x.dab_service);
+                    }
+                }
             }
             Kind::Hrpt => {
                 ui.small("3 MS/s. NOAA AVHRR channels 1–5, RGB 221 preview and five-channel 10-bit words (big endian).");
             }
             Kind::KgStv => {
-                ui.small("1,200 Bd. KGSSTV header bytes.");
+                ui.small(
+                    "1,200 Bd headers. Decode a USB-mode audio WAV in Satellite and KG-STV images.",
+                );
             }
             Kind::Ryfi => {
                 ui.small("1 MS/s. Packets with a two-byte length prefix.");
@@ -3201,6 +3250,7 @@ impl Radio {
         }
     }
     fn setup_controls(&mut self, ui: &mut Ui) {
+        self.portable_ui(ui);
         self.plugin_controls(ui, None);
         ui.collapsing("Menu order", |ui| {
             ui.checkbox(&mut self.prefs.lock_menu, "Lock menu order");

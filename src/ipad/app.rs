@@ -15,6 +15,7 @@ use std::{
 
 #[derive(Default)]
 struct Panel {
+    rate: u32,
     session: Option<Session>,
     input: Option<Input>,
     note: String,
@@ -43,6 +44,9 @@ pub struct Dial {
     mode: u32,
     volume: f32,
     gain: i32,
+    relative: i32,
+    secondary_mode: u32,
+    secondary_level: f32,
 }
 
 #[unsafe(no_mangle)]
@@ -53,15 +57,35 @@ unsafe extern "C" fn sdr_begin(source: u32, dial: Dial, audio: bool, file: *cons
             0 => Input::Rtl,
             1 => Input::Demo,
             2 if !file.is_null() => Input::Wav,
+            3 if !file.is_null() => Input::RtlTcp,
+            4 if !file.is_null() => Input::Sdrpp,
             _ => bail!("Select a receiver"),
         };
         let mut settings = receiver(dial.hz, dial.mode, dial.volume, dial.gain, input)?;
         settings.audio = audio;
-        if input == Input::Wav {
+        super::secondary(
+            &mut settings,
+            dial.relative,
+            dial.secondary_mode,
+            dial.secondary_level,
+            super::RATE,
+        )?;
+        if matches!(input, Input::Wav | Input::RtlTcp | Input::Sdrpp) {
             // SAFETY: Swift passes a NUL-terminated file path for this call.
             settings.source.address = unsafe { CStr::from_ptr(file) }.to_str()?.to_owned();
         }
+        if matches!(input, Input::RtlTcp | Input::Sdrpp) {
+            let a = settings.source.address.trim();
+            ensure!(
+                a.rsplit_once(':').is_some_and(
+                    |(host, port)| !host.is_empty() && port.parse::<u16>().is_ok_and(|n| n > 0)
+                ),
+                "Enter host:port"
+            );
+            settings.source.address = a.to_owned();
+        }
         *p = Panel {
+            rate: super::RATE,
             input: Some(input),
             session: Some(Session::start(
                 settings,
@@ -93,7 +117,14 @@ extern "C" fn sdr_adjust(dial: Dial, gain_changed: bool) -> bool {
         let Some(input) = p.input else {
             bail!("Receiver stopped")
         };
-        let settings = receiver(dial.hz, dial.mode, dial.volume, dial.gain, input)?;
+        let mut settings = receiver(dial.hz, dial.mode, dial.volume, dial.gain, input)?;
+        super::secondary(
+            &mut settings,
+            dial.relative,
+            dial.secondary_mode,
+            dial.secondary_level,
+            p.rate,
+        )?;
         if gain_changed && input == Input::Rtl {
             p.send(Control::Rtl(settings.source))?;
         }
@@ -164,10 +195,14 @@ pub struct Readout {
     samples: u64,
     level: f32,
     state: u32,
+    rate: u32,
+    second_level: f32,
     bins: [f32; FFT],
     station: [u8; 128],
     message: [u8; 512],
     recording: bool,
+    replay_result: u8,
+    replay_error: [u8; 256],
 }
 
 fn text(dst: &mut [u8], s: &str) {
@@ -185,11 +220,21 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
     PANEL.with_borrow_mut(|p| {
         let mut changed = false;
         let mut ended = false;
+        out.replay_result = 0;
         if let Some(s) = &p.session {
             for e in s.events.try_iter() {
                 match e {
-                    Event::Started(_) => p.started = true,
+                    Event::Started(rate) => {
+                        p.started = true;
+                        p.rate = rate;
+                        out.rate = rate;
+                    }
                     Event::Recording(paths) => p.recording = paths != Paths::default(),
+                    Event::ReplaySaved(Ok(_)) => out.replay_result = 1,
+                    Event::ReplaySaved(Err(error)) => {
+                        out.replay_result = 2;
+                        text(&mut out.replay_error, &error);
+                    }
                     Event::Warning(info) => p.note = info,
                     Event::Ended(result) => {
                         ended = true;
@@ -209,6 +254,7 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                 if !ended {
                     out.samples = d.samples;
                 }
+                out.second_level = d.levels.get(1).copied().unwrap_or(-140.);
                 out.level = d.levels.first().copied().unwrap_or(-140.);
                 let station = d.stations.first().and_then(|s| s.as_deref()).unwrap_or("");
                 text(&mut out.station, station);

@@ -85,6 +85,9 @@ impl Route {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vfo {
+    pub adaptive: u8,
+    pub afc: bool,
+    pub morse_wpm: u8,
     pub disabled: bool,
     pub name: String,
     /// Decoder and I/Q-only receivers stay out of the mixed audio bus.
@@ -198,6 +201,9 @@ impl ModeSettings {
 impl Default for Vfo {
     fn default() -> Self {
         Self {
+            adaptive: 0,
+            afc: false,
+            morse_wpm: 0,
             fm_follow_bandwidth: false,
             disabled: false,
             raw_rate_lock: false,
@@ -372,7 +378,7 @@ impl HalfBand {
 
 // Windowed-sinc polyphase FIR. Integer scheduling avoids drift for arbitrary device rates.
 // Each bank filters and interpolates in the same dot product, after coarse decimation.
-struct Resampler {
+pub(crate) struct Resampler {
     history: Vec<C>,
     bank: Vec<Vec<f32>>,
     cursor: usize,
@@ -381,7 +387,7 @@ struct Resampler {
     output: u64,
 }
 impl Resampler {
-    fn new(input: u32, divider: u32, output: u32, cutoff: f32, taps: usize) -> Self {
+    pub(crate) fn new(input: u32, divider: u32, output: u32, cutoff: f32, taps: usize) -> Self {
         let input_rate = input as f32 / divider as f32;
         let fc = (cutoff / input_rate)
             .min(0.475)
@@ -417,7 +423,7 @@ impl Resampler {
         }
     }
     #[inline]
-    fn push(&mut self, x: C, mut emit: impl FnMut(C)) {
+    pub(crate) fn push(&mut self, x: C, mut emit: impl FnMut(C)) {
         let n = self.history.len() / 2;
         self.history[self.cursor] = x;
         self.history[self.cursor + n] = x;
@@ -557,6 +563,8 @@ impl Detector {
 }
 
 pub struct Channel {
+    tracker: crate::listen::Tracker,
+    listener: crate::listen::Listen,
     config: Vfo,
     blanker: Blanker,
     mixer: Osc,
@@ -616,6 +624,8 @@ impl Channel {
             filter.clock = (intermediate / channel.input) * AUDIO_RATE as u64;
         }
         Self {
+            tracker: Default::default(),
+            listener: Default::default(),
             // At 48 kHz the FIR alone cannot resolve a 50 Hz channel.
             // Four cascaded poles give approximately -3 dB at half-width.
             narrow_cw: (config.mode == Mode::CW && bw < 100).then(|| {
@@ -659,6 +669,12 @@ impl Channel {
         {
             *self = Self::with_phase(config, rate, self.frame_phase)
         } else {
+            if config.afc != c.afc {
+                self.tracker = Default::default();
+            }
+            if config.morse_wpm != c.morse_wpm || config.adaptive != c.adaptive {
+                self.listener = Default::default();
+            }
             if config.blanker_db != c.blanker_db {
                 self.blanker = Blanker::default();
             }
@@ -674,6 +690,14 @@ impl Channel {
                 self.pending = Some([0.; 2]);
             }
         }
+    }
+    pub(crate) fn doppler(&mut self, delta: i32) {
+        let v = &self.config;
+        let shift = v.offset as f32 + v.mode.shift(v.bandwidth) + delta as f32;
+        self.mixer.step = C::from_polar(1., -TAU * shift / self.channel.input as f32);
+    }
+    pub fn assistance(&self) -> (f32, String) {
+        (self.tracker.hz, self.listener.text().to_string())
     }
     pub fn station(&self) -> Option<String> {
         self.detector
@@ -719,6 +743,7 @@ impl Channel {
             config,
             rate,
             audio,
+            tracker,
             narrow_cw,
             ..
         } = self;
@@ -744,6 +769,9 @@ impl Channel {
                         iq = *stage;
                     }
                 }
+                if config.afc && matches!(config.mode, Mode::NFM | Mode::WFM | Mode::AM) {
+                    iq = tracker.apply(iq, *rate, config.bandwidth);
+                }
                 let detected = detector.detect(iq, config, bfo, *rate as f32);
                 if let Some(filter) = audio {
                     filter.push(detected, |s| out.push(detector.finish(s, config)));
@@ -758,6 +786,18 @@ impl Channel {
             self.pending = out.pop();
         }
         debug_assert_eq!(out.len(), due);
+        if config.mode != Mode::RAW && (config.adaptive != 0 || config.morse_wpm != 0) {
+            self.listener.process(
+                out,
+                config.adaptive,
+                if config.mode == Mode::CW {
+                    config.morse_wpm
+                } else {
+                    0
+                },
+                config.pitch,
+            );
+        }
     }
 }
 
@@ -897,6 +937,10 @@ pub(crate) struct Tap {
     pub(crate) offset: i32,
 }
 impl Tap {
+    pub(crate) fn doppler(&mut self, delta: i32, rate: u32) {
+        self.mixer.step =
+            C::from_polar(1., -TAU * (self.offset as f32 + delta as f32) / rate as f32);
+    }
     /// Real ADC inputs can tune up to Nyquist. Only the positive-frequency
     /// part of the output passband is independent near DC or the band edge.
     pub(crate) fn real(input: u32, output: u32, offset: i32) -> anyhow::Result<Self> {
@@ -933,11 +977,12 @@ impl Tap {
     pub(crate) fn process(&mut self, input: &[C], out: &mut Vec<C>) {
         out.clear();
         'sample: for &s in input {
-            let mut x = if self.offset == 0 {
-                s
-            } else {
-                s * self.mixer.tick()
-            };
+            let mut x =
+                if self.offset == 0 && self.mixer.step == C::ONE && self.mixer.value == C::ONE {
+                    s
+                } else {
+                    s * self.mixer.tick()
+                };
             for stage in &mut self.stages {
                 // Emit on the second tick to preserve floor(n / divider).
                 let Some(y) = stage.push(x) else {

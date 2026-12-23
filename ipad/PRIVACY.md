@@ -6,6 +6,8 @@ The app reads samples through the RTLBridge driver when you start USB reception.
 
 The app uses file metadata to work with local files and the system clock to time reception and playback. It does not send that information off the device.
 
+When you select a network receiver, the app connects to the server you enter. The server can see your network address and tuning requests. Use a trusted network. USB and file playback need no server.
+
 Links to the App Store and GitHub open external services with their own privacy policies. RTLBridge is a separate app.
 
 For questions, [contact the project on GitHub](https://github.com/JuanARoig/sdr-rs/issues). Issues are public. Please leave out personal details and recordings.

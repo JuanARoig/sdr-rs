@@ -172,6 +172,9 @@ struct Args {
     record_gain_db: f32,
     #[arg(long, default_value = "pcm16")]
     audio_format: Encoding,
+    /// WAV output sample rate. The audio mixer runs at 48 kHz.
+    #[arg(long, default_value_t = 48000)]
+    record_rate: u32,
     #[arg(long, default_value = "float32")]
     iq_format: Encoding,
     /// Record a single VFO (numbered from 1). Default captures the full mix.
@@ -248,7 +251,18 @@ fn main() -> Result<()> {
     if std::env::args_os().len() == 1 {
         return sdr_rs::gui::desktop();
     }
-    let a = Args::parse();
+    let mut a = Args::parse();
+    if matches!(a.source, Input::Raw | Input::Wav)
+        && (a.address.ends_with(".sigmf-meta") || a.address.ends_with(".sigmf-data"))
+    {
+        let mut cfg = SourceConfig::default();
+        let hz = sdr_rs::archive::load(std::path::Path::new(&a.address), &mut cfg)?;
+        a.source = cfg.kind;
+        a.format = cfg.format;
+        a.rate = cfg.rate;
+        a.address = cfg.address;
+        a.center.get_or_insert(hz);
+    }
     if a.list_devices {
         let devices = if a.source == Input::Native {
             sdr_rs::source::enumerate(&a.address)?
@@ -402,6 +416,7 @@ fn main() -> Result<()> {
             muted: false,
             gain_db: a.record_gain_db,
             audio: a.audio_format,
+            audio_rate: a.record_rate,
             iq: a.iq_format,
             mono: a.mono,
             vfo: a.record_vfo.map(|i| i.get() - 1),
@@ -493,7 +508,7 @@ fn main() -> Result<()> {
             audio: path(a.audio_out, true)?,
             iq: path(a.iq_out, false)?,
         },
-        realtime: a.realtime || a.schedule.is_some(),
+        realtime: a.realtime || a.schedule.is_some() || settings.extra.dab_audio,
         #[cfg(all(target_os = "android", feature = "rtl"))]
         usb: None,
         #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
@@ -533,7 +548,8 @@ fn main() -> Result<()> {
             Event::Primary(_) | Event::Stream(_, _) => {}
             Event::HardwareRestored(_) | Event::RspModel(_) => {}
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),
-            Event::Warning(msg) => eprintln!("{msg}"),
+            Event::ReplaySaved(Ok(path)) => eprintln!("Saved {}", path.display()),
+            Event::ReplaySaved(Err(msg)) | Event::Warning(msg) => eprintln!("{msg}"),
             Event::Decoded(update) => eprintln!("{}", update.message),
             Event::Menu(_) => {}
             Event::ScanStopped => eprintln!("Scan stopped"),

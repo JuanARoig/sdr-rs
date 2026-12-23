@@ -18,6 +18,7 @@ mod dab;
 mod digital;
 mod fec;
 mod packets;
+mod program;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum Kind {
     Vor,
@@ -233,6 +234,7 @@ impl FalconOutput {
     }
 }
 pub(crate) struct Decoder {
+    program: Option<program::Program>,
     falcon: FalconOutput,
     written: u64,
     fast_lock: bool,
@@ -247,6 +249,9 @@ pub(crate) struct Decoder {
     center: u64,
 }
 impl Decoder {
+    pub(crate) fn doppler(&mut self, delta: i32) {
+        self.tap.doppler(delta, self.input);
+    }
     pub fn new(opt: &Options, input: u32, t: &Tuning) -> Result<Option<Self>> {
         if opt.decoder_disabled || opt.decoder == Kind::Off {
             return Ok(None);
@@ -280,6 +285,7 @@ impl Decoder {
             .transpose()
             .context("Create a new decoder file")?;
         Ok(Some(Self {
+            program: program::Program::start(opt)?,
             falcon,
             written: 0,
             fast_lock: false,
@@ -429,6 +435,7 @@ impl Decoder {
         frames: &mut [Frame],
     ) -> Result<Option<Update>> {
         if self.tap.offset != v.offset || center != self.center {
+            self.program = program::Program::start(&self.opt)?;
             (self.tap, self.receiver) = Self::setup(&self.opt, self.input, v.offset)?;
             if let Receiver::Tv(tv) = &mut self.receiver {
                 tv.fast = self.fast_lock;
@@ -441,6 +448,9 @@ impl Decoder {
         match &mut self.receiver {
             Receiver::Digital(d) => {
                 update = d.push(&self.buffer, &mut self.file)?;
+                if let Some(program) = &mut self.program {
+                    program.play(&self.buffer, v, frames)?;
+                }
                 if let Some(p) = d.falcon_packets() {
                     self.falcon.ingest(p, &mut update)?;
                 }
@@ -958,7 +968,8 @@ impl Meteor {
             if self.time >= 4. {
                 let f = self.time - 4.;
                 let v = x * (1. - f) + self.prev * f;
-                let err = ((self.last - v) * self.middle.conj()).re.clamp(-1., 1.);
+                // Positive error advances the next sampling instant. The opposite sign locks to transitions.
+                let err = ((v - self.last) * self.middle.conj()).re.clamp(-1., 1.);
                 self.last = v;
                 self.period = (self.period + 0.00005 * err).clamp(-0.01, 0.01);
                 self.time = f + self.period + 0.025 * err;
@@ -1133,6 +1144,37 @@ mod tests {
                 assert_eq!(pages, ["POCSAG 128/3 HI"]);
             }
         }
+    }
+    #[test]
+    fn meteor_clock_tracks_symbol_centers_instead_of_transitions() {
+        // Triangular pulses with alternating phase, starting one sample late.
+        let mut receiver = Meteor {
+            power: 1.,
+            ..Default::default()
+        };
+        let signal: Vec<_> = (0..12000)
+            .map(|i| {
+                let y = match i % 8 {
+                    0 | 4 => 0.,
+                    1 | 3 => 0.5,
+                    2 => 1.,
+                    6 => -1.,
+                    _ => -0.5,
+                };
+                C::new(y, y)
+            })
+            .collect();
+        for chunk in signal.chunks(137) {
+            receiver.push(chunk);
+        }
+        assert!(
+            receiver
+                .points
+                .iter()
+                .rev()
+                .take(500)
+                .all(|s| s.norm() > 1.2)
+        );
     }
     #[test]
     fn quadrant_corrections_and_scope() {

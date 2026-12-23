@@ -10,6 +10,14 @@
 
 Run `sdr-rs --help` for input, output and recording options. Choose the bind address explicitly before sharing a receiver.
 
+## Audio and I/Q files
+
+Use `--record-rate 44100` with `--audio-out station.wav` for 44.1 kHz WAV audio. The default is 48 kHz.
+
+Open a SigMF capture with `sdr-rs --source raw --address capture.sigmf-meta`. Keep the matching `.sigmf-data` file beside it.
+
+With the [desktop helper](v0.19.0.md#desktop-decoders) installed, add `--decoder dab --dab-audio` for the first audio service or specify a label with `--dab-service "BBC Radio 2"`.
+
 ## Instant replay and schedules
 
 On desktop and Android, open **Controls->Recorder**. **Instant replay** keeps the most recent 15 to 60 seconds of mixed audio in memory. Enable I/Q separately. Changing the center frequency clears I/Q history. Save either buffer as a stereo WAV in the output directory.

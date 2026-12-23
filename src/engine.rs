@@ -260,6 +260,10 @@ pub enum Control {
     Begin,
     Tune(Tuning),
     Replay(crate::replay::Config),
+    Doppler(Option<(usize, i32)>),
+    SigMf(Option<std::path::PathBuf>),
+    Shift(u32, bool),
+    Trigger(Option<crate::monitor::Gate>),
     SaveReplay(bool, std::path::PathBuf),
     Schedule(Vec<crate::schedule::Job>, std::path::PathBuf),
     Record(Paths, RecordOptions),
@@ -290,10 +294,18 @@ pub enum Event {
     ScanStopped,
     Remote(Tuning),
     Recording(Paths),
+    /// Sent after the WAV is finalized or a save fails, including during shutdown.
+    ReplaySaved(Result<std::path::PathBuf, String>),
     Warning(String),
     Ended(Result<Report>),
 }
 pub struct Display {
+    /// Dial frequency of each enabled channel when this sample block was processed.
+    pub channel_hz: Vec<Option<u64>>,
+    pub capturing: bool,
+    pub trigger_file: Option<std::path::PathBuf>,
+    pub shift: (u32, bool, bool),
+    pub assistance: Vec<(f32, String)>,
     pub rds_symbols: Vec<Vec<f32>>,
     pub scan_state: Option<(u64, &'static str)>,
     pub stream_status: std::collections::BTreeMap<usize, &'static str>,
@@ -666,8 +678,12 @@ fn run(
         events.send(Event::Rig(rig.is_some(), client.is_some()))?;
     }
     let mut channels = Vec::<Option<Channel>>::new();
+    let mut doppler = None;
     let mut scratch = Vec::new();
     let mut mix = Vec::<Frame>::new();
+    let mut capture: Option<crate::archive::Capture> = None;
+    let mut shift = crate::monitor::Shift::default();
+    let mut trigger: Option<crate::monitor::Trigger> = None;
     let mut replay = crate::replay::Replay::default();
     let mut planner = crate::schedule::Planner::default();
     let mut recorded_mix = Vec::<Frame>::new();
@@ -1065,14 +1081,37 @@ fn run(
                     tuning = t;
                     changed = true;
                 }
+                Control::Doppler(track) => doppler = track,
+                Control::SigMf(path) => {
+                    if let Some(previous) = capture.take()
+                        && let Err(e) = previous.finish()
+                    {
+                        events.send(Event::Warning(format!("Finalize SigMF: {e}")))?;
+                    }
+                    if let Some(p) = path {
+                        match crate::archive::Capture::create(&p, tuning.center, rate) {
+                            Ok(c) => capture = Some(c),
+                            Err(e) => events.send(Event::Warning(format!("SigMF: {e}")))?,
+                        }
+                    }
+                }
+                Control::Shift(ms, paused) => shift.seek(ms, paused),
+                Control::Trigger(gate) => {
+                    match gate.map(crate::monitor::Trigger::new).transpose() {
+                        Ok(t) => trigger = t,
+                        Err(e) => events.send(Event::Warning(e.to_string()))?,
+                    }
+                }
                 Control::Replay(cfg) => {
                     if let Err(e) = replay.configure(cfg, rate) {
                         events.send(Event::Warning(e.to_string()))?;
+                    } else {
+                        shift.clear(cfg.seconds);
                     }
                 }
                 Control::SaveReplay(iq, path) => {
                     if let Err(e) = replay.save(iq, rate, path) {
-                        events.send(Event::Warning(e.to_string()))?;
+                        events.send(Event::ReplaySaved(Err(e.to_string())))?;
                     }
                 }
                 Control::Schedule(jobs, dir) => {
@@ -1207,10 +1246,9 @@ fn run(
             }
         }
         if let Some(saved) = replay.result(false) {
-            events.send(Event::Warning(match saved {
-                Ok(p) => format!("Saved {}", p.display()),
-                Err(e) => format!("Replay failed ({e:#})"),
-            }))?;
+            events.send(Event::ReplaySaved(
+                saved.map_err(|e| format!("Replay failed ({e:#})")),
+            ))?;
         }
         match planner.tick(
             chrono::Utc::now().timestamp(),
@@ -1310,6 +1348,15 @@ fn run(
             }
         }
         if changed {
+            if trigger
+                .as_ref()
+                .is_some_and(|g| tuning.vfos.get(g.index()).is_none_or(|v| v.disabled))
+            {
+                trigger = None;
+                events.send(Event::Warning(
+                    "Signal trigger disarmed because the channel is unavailable".into(),
+                ))?;
+            }
             ensure!(
                 decoders.iter().all(|(_, d)| d.index < tuning.vfos.len())
                     && recorders
@@ -1566,12 +1613,19 @@ fn run(
                 }
                 continue;
             };
+            let delta = doppler
+                .filter(|(id, _)| *id == i)
+                .map_or(0, |(_, hz)| hz.clamp(-100000, 100000));
+            ch.doppler(delta);
             ch.process(iq, &mut scratch);
             ensure!(
                 scratch.len() == due,
                 "Channel audio clock lost synchronization"
             );
             for (id, d) in &mut decoders {
+                if i == d.index {
+                    d.doppler(delta);
+                }
                 if i == d.index
                     && let Some(mut update) =
                         d.process(iq, &tuning.vfos[i], tuning.center, &mut scratch)?
@@ -1592,6 +1646,19 @@ fn run(
                 }
             }
             let available = ready_for_recording(&companion, Some(i));
+            if let Some(gate) = &mut trigger
+                && gate.index() == i
+            {
+                let hz = tuning
+                    .center
+                    .saturating_add_signed(tuning.vfos[i].offset as i64);
+                if let Err(e) =
+                    gate.feed(hz, ch.level(), if available { &scratch } else { &silent })
+                {
+                    trigger = None;
+                    events.send(Event::Warning(format!("Trigger stopped: {e}")))?;
+                }
+            }
             if let Err(e) = planner.write(
                 i,
                 &tuning,
@@ -1697,6 +1764,18 @@ fn run(
         for r in recorders.iter_mut().filter(|r| r.selected().is_none()) {
             r.write(record_iq, &recorded_mix)?;
         }
+        if capture.as_ref().is_some_and(|c| c.hz != tuning.center) {
+            if let Some(c) = capture.take() {
+                c.finish()?;
+            }
+            events.send(Event::Warning("Stopped SigMF on retune".into()))?;
+        }
+        if let Some(c) = &mut capture
+            && let Err(e) = c.write(record_iq)
+        {
+            capture = None;
+            events.send(Event::Warning(format!("SigMF stopped: {e}")))?;
+        }
         replay.push(&recorded_mix, record_iq);
         let record_audio: &[Frame] = if record_vfo.is_some() {
             &selected
@@ -1769,9 +1848,13 @@ fn run(
                 *x = x.clamp(-1., 1.);
             }
             if let Some(w) = wide.get_mut(&format!("portaudio:{id:?}")) {
-                p.write(w.finish(port_frames), true)?;
+                let hz = w.rate;
+                let data = w.finish(port_frames);
+                let delayed = shift.feed(&format!("portaudio:{id:?}"), hz, data);
+                p.write(delayed.as_deref().unwrap_or(data), true)?;
             } else {
-                p.write(port_frames, false)?;
+                let delayed = shift.feed(&format!("portaudio:{id:?}"), AUDIO_RATE, port_frames);
+                p.write(delayed.as_deref().unwrap_or(port_frames), false)?;
             }
         }
         #[cfg(feature = "audio")]
@@ -1785,16 +1868,24 @@ fn run(
             } else {
                 (bus.frames.as_slice(), AUDIO_RATE)
             };
+            let delayed = shift.feed(name, hz, samples);
             if let Some(s) = &mut bus.speaker
-                && let Err(e) = s.write(samples, hz)
+                && let Err(e) = s.write(delayed.as_deref().unwrap_or(samples), hz)
             {
                 events.send(Event::Warning(e.to_string()))?;
                 bus.speaker = None;
             }
         }
+        shift.advance(due);
         if Instant::now() >= screen {
             if display
                 .try_send(Display {
+                    channel_hz: tuning
+                        .vfos
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| (!v.disabled).then(|| dial(&tuning, i + 1)))
+                        .collect(),
                     skipped_displays,
                     active_returns: active_plugins.2.clone(),
                     #[cfg(feature = "audio")]
@@ -1881,6 +1972,16 @@ fn run(
                         .iter()
                         .map(|ch| ch.as_ref().map_or(-150., Channel::level))
                         .collect(),
+                    capturing: capture.is_some(),
+                    trigger_file: trigger
+                        .as_ref()
+                        .and_then(|gate| gate.recording())
+                        .map(ToOwned::to_owned),
+                    shift: (shift.delay_ms, shift.pause, trigger.is_some()),
+                    assistance: channels
+                        .iter()
+                        .map(|c| c.as_ref().map(Channel::assistance).unwrap_or_default())
+                        .collect(),
                     tones: channels
                         .iter()
                         .map(|ch| ch.as_ref().and_then(Channel::tone))
@@ -1906,8 +2007,19 @@ fn run(
         r.set(Paths::default(), rate)?;
     }
     planner.finish(rate)?;
+    if let Some(c) = capture {
+        c.finish()?;
+    }
     if let Some(result) = replay.result(true) {
-        result?;
+        match result {
+            Ok(path) => events.send(Event::ReplaySaved(Ok(path)))?,
+            Err(error) => {
+                events.send(Event::ReplaySaved(Err(format!(
+                    "Replay failed ({error:#})"
+                ))))?;
+                return Err(error);
+            }
+        }
     }
     recorder.set(Paths::default(), rate)?;
     #[cfg(feature = "audio")]

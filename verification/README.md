@@ -1,5 +1,12 @@
 # Lean verification of sdr-rs
 
+[Listening](Radio/Listening.lean) covers rewind limits, clip endpoints, pre-roll, scanner frequency matching, trigger recording status, quiet intervals, RDS alternative frequencies, Morse symbol indices, reconnect delays, Doppler bounds, channel offsets and recording clocks. The comparison checks 656 cases against Rust. Compiler checks cover the order of validation and use in scan logging, bookmark creation, trigger filenames, SigMF loading, WAV export, audio replay, portable settings and Meteor conversion. The proofs do not cover RF performance, codec output, satellite position accuracy or external programs.
+
+The optional recording tests use local files. With the [desktop decoders](../docs/v0.19.0.md#desktop-decoders) on your PATH, set the following environment variables before running each test.
+
+- Set `SDR_RS_DAB_TEST` to a Mode I multiplex I/Q WAV with at least 12 seconds of active audio. Optionally set `SDR_RS_DAB_LABEL` to a service name. Run `cargo test --locked --release --test io -- --ignored --exact dab_service_audio`.
+- Set `SDR_RS_KGSTV_TEST` to a KG-STV audio WAV and `SDR_RS_METEOR_TEST` to a 72 kBd NRZ-M soft symbol file. Run `cargo test --locked --release --lib reconstruct_both_formats -- --ignored`.
+
 [History](Radio/History.lean) models replay retention, job timing and conflicts, WAV splitting, notification commands, tuning bounds and protection of active recordings. The Rust comparison checks replay lengths, timing decisions and command decoding. Android lifecycle and Swift file operations need separate tests.
 
 [Delivery](Radio/Delivery.lean) covers receiver rate choices, recording dependencies, draft edits, menu permutations, capacity and sample clocks. The comparison runs 20 rate selections and 2,312 recording decisions against the Rust functions. GUI event tests and an opt-in SDR++ integration test cover the interface and live routing separately.
@@ -12,7 +19,7 @@
 
 [Contributor guide](../CONTRIBUTING.md)
 
-The checked snapshot covers all 63 first-party Rust files in `src/`, `tests/` and `examples/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
+The checked snapshot covers all 74 first-party Rust files in `src/`, `tests/`, `examples/` and `tools/dab/src/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
 
 [Panels](Radio/Panels.lean) models channel edge selection, panning at the edge of the display and the receiver's stopped state after a rig client disconnects. It also covers waterfall indexing, HRPT image offsets, device selection, output changes, RAW bandwidth, mono mixing, bridge buffering, decoder plots and plugin controls. The compiler checks cover operation order separately. The Rust tests exercise pointer gestures and socket connections.
 
@@ -32,7 +39,7 @@ GitHub Actions runs the full proof check before building any platform. The check
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) evaluates 10,001 cases covering 297 replay windows, 120 schedule decisions, eight Android commands, 6,336 tuning choices, 900 USB ring windows, eight iPad capture centers, 20 sample rate selections and 2,312 recording decisions. The [Rust comparison](../src/ipad.rs) checks the results and compares fixed-input scanner acceptance with 3,168 of the tuning choices. The comparison runs explicitly because a normal Cargo test does not install Lean. These are sampled comparisons, not an equivalence proof.
+[Vectors.lean](Vectors.lean) evaluates 10,657 cases covering 297 replay windows, 120 schedule decisions, eight Android commands, 6,336 tuning choices, 900 USB ring windows, eight iPad capture centers, 20 sample rate selections, 2,312 recording decisions and 656 listening cases. The [Rust comparison](../src/ipad.rs) checks the results and compares fixed-input scanner acceptance with 3,168 of the tuning choices. The comparison runs explicitly because a normal Cargo test does not install Lean. These are sampled comparisons, not an equivalence proof.
 
 ### Regenerate the compiler data
 
@@ -41,6 +48,7 @@ The original export used rustc 1.100.1 on Apple silicon with Xcode and the `aarc
 ```sh
 rustup target add aarch64-linux-android aarch64-apple-ios
 cargo fetch --locked
+cargo fetch --locked --manifest-path tools/dab/Cargo.toml
 bash verification/check.sh --regenerate
 git diff -- verification
 ```
@@ -49,7 +57,7 @@ Regeneration checks [Bindings](Radio/Bindings.lean), the [module list](Radio.lea
 
 ## What the compiler data establishes
 
-The [extractor](tools/extract.py) reads Rust MIR for the desktop all-features, default, core, iPadOS and Android libraries, the macOS and Android USB driver libraries, both CLI configurations, all three Rust example plugins, the unit tests and both integration test binaries. [inventory.tsv](inventory.tsv) lists each body, its block and edge counts, and its graph identifier. Bodies that differ only in names or statements share a graph. The same function may appear in several configurations.
+The [extractor](tools/extract.py) reads Rust MIR for the desktop all-features, default, core, iPadOS and Android libraries, the macOS and Android USB driver libraries, both CLI configurations, all three Rust example plugins, the DAB helper, the unit tests and both integration test binaries. [inventory.tsv](inventory.tsv) lists each body, its block and edge counts, and its graph identifier. Bodies that differ only in names or statements share a graph. The same function may appear in several configurations.
 
 * [Flow](Radio/Flow.lean) checks the entry block, every local edge destination, and the separation of normal and cleanup code. Its induction proof shows that no finite continuation after an in-function unwind edge can reach a normal return in that function. A panic can still happen.
 * The [operation-order certificates](guard-sites.json) show that every path from entry to a marked operation passes a specified site. Examples include settings validation before receiver setup, a VFO lookup before writing tuning fields, a packet length comparison before buffer resizing, exclusive file creation before WAV writer construction, and requesting a stop before joining the worker. Android gates also check reply decoding before taking ownership of a descriptor, USB identity validation before building a descriptor, stream acquisition before startup and the repetition check before returning a successful read. Two further gates check that the callback fills its output with silence before attempting a queue pop and the receiver writes the chosen audio stream to the recorder before sending speaker frames. The v0.3.0 additions cover configuration construction before live driver updates on both platforms, scan validation before scanner construction, a channel level read before scan observation, and a capacity check before WAV encoding. The nine v0.4.0 checks cover FFT readiness and passband calculation before search and skipping, list validation before file creation, bounded reading before list import, an empty-block check before TCP enqueueing, encoding before sending a remote action, packet reception before decompression, a widget count check before insertion and a recording gain comparison before WAV creation. This proves ordering, without asserting that a check succeeds or an external call behaves correctly.

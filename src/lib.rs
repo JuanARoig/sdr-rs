@@ -1,5 +1,6 @@
 #[cfg(any(test, all(target_os = "android", feature = "rtl", feature = "gui")))]
 mod android_usb;
+pub mod archive;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod decoder;
@@ -9,6 +10,8 @@ pub mod filters;
 pub mod frontend;
 #[cfg(any(target_os = "ios", test))]
 mod ipad;
+mod listen;
+pub mod monitor;
 mod native;
 pub mod options;
 pub mod plugins;

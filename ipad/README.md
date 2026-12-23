@@ -1,6 +1,6 @@
 # sdr-rs for iPad
 
-Use an M-series iPad running iPadOS 26 or later and an RTL2832U receiver supported by [RTLBridge](https://apps.apple.com/app/id6823332375). The Nooelec NESDR SMArt v5 works with this driver.
+For USB reception, use an M-series iPad running iPadOS 26 or later and an RTL2832U receiver supported by [RTLBridge](https://apps.apple.com/app/id6823332375). The Nooelec NESDR SMArt v5 works with this driver.
 
 ## Listen to 99.9 FM
 
@@ -10,11 +10,19 @@ Use an M-series iPad running iPadOS 26 or later and an RTL2832U receiver support
 
 Tap the frequency to enter MHz. Tap the spectrum to tune, drag horizontally to change frequency in steps or pinch to zoom. Drag the divider to change the waterfall height. Use **Bookmarks** to name and recall a frequency and mode.
 
-Tap **Audio** or **I/Q** to start a WAV recording. **Instant replay** can keep the last 15 to 60 seconds for saving. Stop reception and open **Recordings** to play, share or delete a file. The same recordings appear in Files under On My iPad > sdr-rs.
+Tap **Audio** or **I/Q** to start a WAV recording. Under **Instant replay**, select 15 to 60 seconds. Turn on **Keep I/Q** to save raw samples too. Tap **Save recent audio** or **Save recent I/Q**. A confirmation appears above the controls. Stop reception and open **Recordings** to play, share or delete a file. The same recordings appear in Files under On My iPad > sdr-rs.
 
 Stop reception before unplugging the receiver. The app stops when it enters the background.
 
 The driver handles USB transfers. sdr-rs reads I/Q directly from its shared memory at 1.024 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
+
+## Network receivers
+
+Stop reception. Select **rtl_tcp** or **SDR++ server**, enter the host and port and tap **Start**. For example, use `192.168.1.10:1234` for rtl_tcp or `192.168.1.10:5259` for SDR++. Allow local network access when prompted. Use a trusted network. Network reception works without RTLBridge.
+
+## Listen to two channels
+
+Open **Second channel** and turn on **Mix second channel**. Set the offset from the main frequency, mode and volume. Both signals must fit in the receiver bandwidth. The second channel moves with the main frequency.
 
 ## GitHub downloads
 
@@ -38,6 +46,8 @@ Choose your team under **Signing & Capabilities**. Use a unique bundle ID and ke
 Run `bash ipad/check.sh` to check the C transport with a mock driver and build unsigned apps for the device and simulator. The simulator supports **Demo**. Direct USB needs a physical iPad.
 
 ## Tests
+
+On an 11-inch M4 iPad Pro, v0.19.0 played KISS99.9 clearly at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB through the RTLBridge driver. Both 15-second audio and I/Q replays played clearly. Each save took one tap. In the final three-minute live test, the audio queue dropped 3,457 frames at startup (78 ms at 44.1 kHz). It reported no further drops or missing frames.
 
 On an 11-inch M4 iPad Pro, v0.18.0 played KISS99.9 clearly at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB through the RTLBridge driver. RDS identified the station. In the first 25 seconds, sdr-rs played 1,098,752 audio frames at 44.1 kHz with none missing or dropped.
 

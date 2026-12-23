@@ -54,6 +54,7 @@ impl Encoding {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RecordOptions {
+    pub audio_rate: u32,
     pub muted: bool,
     pub gain_db: f32,
     pub audio: Encoding,
@@ -68,6 +69,7 @@ pub struct RecordOptions {
 impl Default for RecordOptions {
     fn default() -> Self {
         Self {
+            audio_rate: AUDIO_RATE,
             muted: false,
             gain_db: 0.,
             audio: Encoding::Pcm16,
@@ -135,6 +137,8 @@ pub struct Recorders {
     paths: Paths,
     opts: RecordOptions,
     gate: SilenceGate,
+    converter: Option<crate::dsp::Resampler>,
+    converted: Vec<Frame>,
 }
 impl Recorders {
     pub fn meter(&mut self) -> Meter {
@@ -198,6 +202,13 @@ impl Recorders {
                 && opts.hang_ms <= 60000,
             "Invalid recording gain or silence gate"
         );
+        ensure!(
+            matches!(
+                opts.audio_rate,
+                8000 | 12000 | 16000 | 22050 | 24000 | 32000 | 44100 | 48000 | 96000 | 192000
+            ),
+            "Invalid recorder rate"
+        );
         let change_audio = paths.audio != self.paths.audio;
         let change_iq = paths.iq != self.paths.iq;
         if let (Some(audio), Some(iq)) = (&paths.audio, &paths.iq)
@@ -217,7 +228,7 @@ impl Recorders {
         let audio = if change_audio && let Some(path) = &paths.audio {
             Some(wav(
                 path,
-                AUDIO_RATE,
+                opts.audio_rate,
                 opts.audio,
                 if opts.mono { 1 } else { 2 },
             )?)
@@ -248,6 +259,15 @@ impl Recorders {
         let mut retired = [None, None];
         if paths.audio != self.paths.audio {
             self.gate = SilenceGate::default();
+            self.converter = (audio.is_some() && opts.audio_rate != AUDIO_RATE).then(|| {
+                crate::dsp::Resampler::new(
+                    AUDIO_RATE,
+                    1,
+                    opts.audio_rate,
+                    0.45 * opts.audio_rate.min(AUDIO_RATE) as f32,
+                    127,
+                )
+            });
             self.peaks = [0.; 2];
             retired[0] = std::mem::replace(&mut self.audio, audio);
         }
@@ -273,9 +293,18 @@ impl Recorders {
             }
         }
         if let Some(w) = &mut self.audio {
+            let audio = if let Some(filter) = &mut self.converter {
+                self.converted.clear();
+                for &[a, b] in audio {
+                    filter.push(C::new(a, b), |s| self.converted.push([s.re, s.im]));
+                }
+                &self.converted[..]
+            } else {
+                audio
+            };
             capacity(w, audio.len())?;
             let threshold = 10f32.powf(self.opts.threshold_db / 20.);
-            let hang = self.opts.hang_ms * (AUDIO_RATE / 1000);
+            let hang = ((self.opts.hang_ms as u64 * self.opts.audio_rate as u64) / 1000) as u32;
             let gain = if self.opts.muted {
                 0.
             } else {
