@@ -218,7 +218,7 @@ struct ReceiverView: View {
   private let interruption = NotificationCenter.default.publisher(
     for: AVAudioSession.interruptionNotification)
 
-  var body: some View {
+  private var receiverPanel: some View {
     GeometryReader { area in
       ScrollView {
         VStack(spacing: 16) {
@@ -289,6 +289,10 @@ struct ReceiverView: View {
     .background(backdrop.ignoresSafeArea())
     .preferredColorScheme(appearance == 1 ? .light : .dark)
     .tint(accent)
+  }
+
+  var body: some View {
+    receiverPanel
     .onReceive(clock) { _ in if rx.active { rx.poll() } }
     .onReceive(interruption) { notification in
       if (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
@@ -340,25 +344,29 @@ struct ReceiverView: View {
       if state == 0 && rx.source == 2 { rx.source = 0 }
     }
     #if targetEnvironment(simulator)
-      .onAppear {
-        guard !autoStarted else { return }
-        autoStarted = true
-        let args = ProcessInfo.processInfo.arguments
-        if args.contains("--network-pair") {
-          rx.source = 4
-          rx.address = "127.0.0.1:15259"
-          rx.second = true
-          rx.start(audio: false)
-        } else if args.contains("--replay") {
-          rx.source = 2
-          rx.muted = true
-          rx.start(replay: URL.documentsDirectory.appending(path: "station.wav"))
-        } else if args.contains("--usb") {
-          rx.start(audio: false)
-        }
-      }
+      .onAppear { startSimulatorSession() }
     #endif
   }
+
+  #if targetEnvironment(simulator)
+    private func startSimulatorSession() {
+      guard !autoStarted else { return }
+      autoStarted = true
+      let args = ProcessInfo.processInfo.arguments
+      if args.contains("--network-pair") {
+        rx.source = 4
+        rx.address = "127.0.0.1:15259"
+        rx.second = true
+        rx.start(audio: false)
+      } else if args.contains("--replay") {
+        rx.source = 2
+        rx.muted = true
+        rx.start(replay: URL.documentsDirectory.appending(path: "station.wav"))
+      } else if args.contains("--usb") {
+        rx.start(audio: false)
+      }
+    }
+  #endif
 
   private var replayControls: some View {
     VStack(alignment: .leading, spacing: 14) {
