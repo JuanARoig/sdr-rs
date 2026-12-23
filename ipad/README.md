@@ -20,7 +20,7 @@ With **Instant replay** enabled, use **Pause**, **-5 s** and **Live** below the 
 
 Tap the lock to prevent accidental tuning. To scan, unlock tuning and use one channel. Start USB or network reception, tap **Scan** and choose a range or your saved bookmarks. **Next** skips a signal. **Stop scan** keeps the current station.
 
-Open **Receiver options** for automatic squelch, USB reconnection, WAV splitting, free space and sample counters. Automatic squelch and USB reconnection are off by default. If the USB connection drops while listening, reconnection makes up to eight attempts. Tap **Cancel** to stop trying. The app stops when it enters the background.
+Open **Receiver options** for automatic squelch, USB reconnection, WAV splitting, free space and sample counters. Under **Split WAV**, **Off** keeps one file per recording. Choose a size to start a new numbered file at each limit. Automatic squelch and USB reconnection are off by default. If the USB connection drops while listening, reconnection makes up to eight attempts. Tap **Cancel** to stop trying. The app stops when it enters the background.
 
 The driver handles USB transfers. sdr-rs reads I/Q directly from its shared memory at 1.024 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
 

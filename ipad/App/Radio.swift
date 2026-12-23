@@ -358,9 +358,11 @@ struct ReceiverView: View {
       Text("Receiver").font(.headline)
       Toggle("Automatic squelch", isOn: $rx.automatic).disabled(rx.scanning)
       if rx.source == 0 { Toggle("Reconnect USB", isOn: $rx.retryUSB) }
-      Picker("Split WAV", selection: $rx.splitMiB) {
-        Text("Off").tag(UInt32(0))
-        ForEach([64, 256, 1024, 2048], id: \.self) { size in Text("\(size) MiB").tag(UInt32(size)) }
+      LabeledContent("Split WAV") {
+        Picker("Split WAV", selection: $rx.splitMiB) {
+          Text("Off").tag(UInt32(0))
+          ForEach([64, 256, 1024, 2048], id: \.self) { size in Text("\(size) MiB").tag(UInt32(size)) }
+        }.labelsHidden().pickerStyle(.menu)
       }.disabled(rx.recording != nil)
       if let bytes = remainingSpace {
         Text(String(format: "%.2f GiB free", Double(bytes)/1073741824))
@@ -473,7 +475,9 @@ struct ReceiverView: View {
       guard !autoStarted else { return }
       autoStarted = true
       let args = ProcessInfo.processInfo.arguments
-      if args.contains("--network-pair") {
+      if args.contains("--receiver-options") {
+        showReceiver = true
+      } else if args.contains("--network-pair") {
         rx.source = 4
         rx.address = "127.0.0.1:15259"
         rx.second = true
@@ -787,8 +791,10 @@ private struct ScanPanel: View {
         TextField("End MHz", text: $high)
         Text("MHz")
       }.textFieldStyle(.roundedBorder).keyboardType(.decimalPad)
-      Picker("Step", selection: $spacing) {
-        ForEach([1, 5, 10, 25, 50, 100, 200, 500], id: \.self) { k in Text("\(k) kHz").tag(k) }
+      LabeledContent("Scan step") {
+        Picker("Scan step", selection: $spacing) {
+          ForEach([1, 5, 10, 25, 50, 100, 200, 500], id: \.self) { k in Text("\(k) kHz").tag(k) }
+        }.labelsHidden().pickerStyle(.menu)
       }
       Toggle("Adaptive scan", isOn: $adaptive)
       if !adaptive {

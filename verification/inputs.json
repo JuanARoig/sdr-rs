@@ -58,7 +58,7 @@
   "examples/channel_gain.rs": "faa72dce4fa98d9fd5d16b6cde9f5e1b4fa414807039db6dc5839774eec542ad",
   "examples/receiver.rs": "543da64c035e9c8d5cc0efd21dd31539bc02b9fffdc5aa2c80138e60f0bc0f00",
   "ipad/App/Library.swift": "5c45903cd8025d07c70ab6fb97da02cdb55bba4cb106f3b0faa675bca24c7fdd",
-  "ipad/App/Radio.swift": "e62d3c7f5af8a330664c5ebb652ede1d6c51a0b4946f8f84a7b026ec805ea648",
+  "ipad/App/Radio.swift": "2c8edff8c7ca61aca4235964d701496f528d456029a04e101b3e089bd3239b9f",
   "ipad/App/Spectrum.swift": "b700e89374a531ed0a0b6df4a540921832510666c6e4b8a0b9ca4d0303cadddb",
   "ipad/Assets.xcassets/AppIcon.appiconset/Contents.json": "fba5be622eb1ee8e0bef75edc7a5e172b5da8ba14c461c0694f7065aa8cf40e7",
   "ipad/Assets.xcassets/AppIcon.appiconset/receiver.png": "4efd9c52b464c8e147d3256c1d5e55fe4a42ab99d391511e2b0ff821263470c0",
