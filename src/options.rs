@@ -9,6 +9,8 @@ pub struct Options {
     pub recorder_name: String,
     #[arg(skip)]
     pub decoder_name: String,
+    #[arg(skip)]
+    pub decoder_disabled: bool,
     #[arg(long)]
     pub rig_meteor: Option<usize>,
     /// One-based VFO for rigctl. Zero keeps the rig client on center and server on VFO 1.
@@ -149,6 +151,7 @@ impl Default for Options {
         Self {
             recorder_name: String::new(),
             decoder_name: String::new(),
+            decoder_disabled: false,
             rig_meteor: None,
             streams: vec![],
             speaker_rates: Default::default(),
@@ -253,7 +256,7 @@ impl Default for DecoderProfile {
 impl DecoderProfile {
     pub fn capture(o: &Options) -> Self {
         Self {
-            enabled: true,
+            enabled: !o.decoder_disabled,
             name: o.decoder_name.clone(),
             decoder: o.decoder,
             decoder_vfo: o.decoder_vfo,
@@ -279,6 +282,7 @@ impl DecoderProfile {
     pub fn options(&self) -> Options {
         Options {
             decoder_name: self.name.clone(),
+            decoder_disabled: !self.enabled,
             decoder: self.decoder,
             decoder_vfo: self.decoder_vfo,
             falcon_live: self.falcon_live,
@@ -328,3 +332,6 @@ fn parse_route(s: &str) -> Result<crate::stream::Route, String> {
     }
     Ok(r)
 }
+
+/// Additional recorder and decoder slots and per-host plugin instances.
+pub const MAX_INSTANCES: usize = 32;

@@ -140,7 +140,9 @@ fn wfm_recovers_a_left_only_signal() {
 
 #[test]
 fn all_modes_obey_the_same_clock_on_uneven_blocks() {
-    for rate in [8000, 48000, 96000, 250003, 1024000, 2048000, 50000000] {
+    for rate in [
+        8000, 48000, 96000, 250003, 1024000, 2048000, 50000000, 61440000,
+    ] {
         let input: Vec<_> = (0..4201)
             .map(|i| C::from_polar(0.2, i as f32 * 0.1))
             .collect();

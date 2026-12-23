@@ -1,8 +1,17 @@
+import Radio.Delivery
 import Radio.Operation
 import Radio.Bindings
 open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 
 def main : IO Unit := do
+  for running in [false,true] do
+    for i in [0:10] do
+      let r := Radio.Delivery.chosenRate [7999,8000,768000,2048000,50000000,61000000,61440000,61440001] i running
+      IO.println s!"s {i} {running} {r.getD 0}"
+    for target in [0:34] do
+      for selected in [0:34] do
+        let stop := Radio.Delivery.blocks target selected running
+        IO.println s!"b {target} {selected} {running} {stop}"
   let cap : Nat := 2097152
   let top : Nat := 2^64-1
   for w in [0,1,2,3,cap-1,cap,cap+1,cap+2,2*cap-2,2*cap,2*cap+1,3*cap+113,top-1,top] do
@@ -15,7 +24,7 @@ def main : IO Unit := do
   for (m, id) in Radio.Bindings.receiverModes.zipIdx do
     for bw in [50,101,2700,180000,350000,bandwidth m] do
       let (l, r) := radii m bw
-      for rate in ([8001,48000,48001,1024000,50000000] : List Int) do
+      for rate in ([8001,48000,48001,1024000,50000000,61440000] : List Int) do
         let lo : Int := l - rate/2
         let hi : Int := rate/2 - r
         let base : Int := 99900000

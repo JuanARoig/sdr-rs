@@ -128,13 +128,58 @@ def diagnostics(dest):
     print("SDRplay requires the vendor service and API 3.15. Detection does not open hardware.")
 
 
+def setup(args):
+    """Resolve a matching local desktop runtime. No downloads or package installs."""
+    if not args.sdrpp:
+        raise SystemExit("--setup requires --sdrpp pointing to the matching source checkout")
+    args.targets = list(dict.fromkeys(["bridge", "panel", *args.targets]))
+    for name in ("VOLK_INCLUDE", "FFTW_INCLUDE"):
+        if os.environ.get(name):
+            args.include.append(Path(os.environ[name]))
+    for folder in (Path("/opt/homebrew/include"), Path("/usr/local/include")):
+        if folder.is_dir() and folder not in args.include:
+            args.include.append(folder)
+    if MAC and args.runtime is None:
+        header = args.sdrpp / "core/src/version.h"
+        if not header.is_file():
+            raise SystemExit(f"Missing {header}")
+        match = re.search(r'#define\s+VERSION_STR\s+"([^"]+)"', header.read_text())
+        if not match:
+            raise SystemExit("Missing SDR++ header version")
+        for root in (Path("/Applications"), Path.home()/"Applications"):
+            for app in (f"SDR++ {match[1]}.app", "SDR++.app"):
+                candidate = root/app/"Contents"
+                if not candidate.is_dir():
+                    continue
+                try:
+                    runtime_info(candidate, args.sdrpp)
+                except SystemExit:
+                    continue
+                args.runtime = candidate
+                break
+            if args.runtime is not None:
+                break
+        if args.runtime is None:
+            raise SystemExit(f"No matching SDR++ {match[1]} installation. Specify --runtime explicitly.")
+    if args.runtime is not None:
+        info = runtime_info(args.runtime, args.sdrpp)
+        if "network_source" not in info["modules"]:
+            raise SystemExit("Install the SDR++ network_source module before setup.")
+        installed = args.dest/"sdrpp-runtime"
+        if installed.exists():
+            runtime_info(installed, args.sdrpp)
+        else:
+            args.install_runtime = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="*", metavar="bridge|panel|harogic|rfnm|rtsa")
     parser.add_argument("--sdrpp", type=Path)
+    parser.add_argument("--setup", action="store_true", help="Check and install both desktop adapters and a matching portable runtime when available")
     parser.add_argument("--check", action="store_true", help="Check adapters, runtime and header version without installing")
     parser.add_argument("--install-runtime", action="store_true", help="Copy a trusted complete runtime into the adapter folder")
-    parser.add_argument("--runtime", type=Path, default=Path("/Applications/SDR++.app/Contents"))
+    parser.add_argument("--runtime", type=Path)
     parser.add_argument("--include", action="append", type=Path, default=[])
     parser.add_argument("--link", action="append", type=Path, default=[])
     parser.add_argument("--firmware", type=Path, help="Trusted SDDC FX3 image")
@@ -144,6 +189,10 @@ def main():
     args = parser.parse_args()
     if not args.dest.is_absolute():
         parser.error("Use an absolute destination")
+    if args.setup:
+        setup(args)
+    if args.runtime is None:
+        args.runtime = Path("/Applications/SDR++.app/Contents")
     if args.check or (not args.targets and not args.firmware and not args.install_runtime):
         diagnostics(args.dest)
         if args.check:

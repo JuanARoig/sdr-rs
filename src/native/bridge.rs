@@ -7,7 +7,7 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 const CAP: usize = 262144;
-pub(super) const MAX_RETURNS: usize = 17;
+pub(super) const MAX_RETURNS: usize = 33;
 // One socket per return keeps busy I/Q traffic out of the audio queues.
 // Unnumbered audio destinations refer to successive VFOs, starting at 1.
 pub(super) fn routes(mode: &str, channels: usize) -> Result<Vec<(usize, String)>> {
@@ -40,7 +40,10 @@ pub(super) fn routes(mode: &str, channels: usize) -> Result<Vec<(usize, String)>
             "Missing or duplicate audio VFO {id}"
         );
         ensure!(
-            !name.trim().is_empty() && names.insert(name),
+            !name.trim().is_empty()
+                && name.len() <= 256
+                && !name.chars().any(char::is_control)
+                && names.insert(name),
             "Empty or duplicate audio stream"
         );
         routes.push((id, format!("audio={name}")));
@@ -50,6 +53,9 @@ pub(super) fn routes(mode: &str, channels: usize) -> Result<Vec<(usize, String)>
 const AUDIO_PRIME: usize = 2400;
 const IQ_PRIME: usize = 32768;
 pub(crate) struct Bridge {
+    pub(super) label: String,
+    pub(super) mode: String,
+    pub(super) disconnected: bool,
     listener: TcpListener,
     peer: Option<TcpStream>,
     tuning: Option<(u64, i32)>,
@@ -65,6 +71,29 @@ pub(crate) struct Bridge {
 }
 impl Bridge {
     pub fn listen(slot: usize, mode: &str, child: &mut std::process::Command) -> Result<Self> {
+        let mut stream = Self::bind(mode)?;
+        let suffix = if slot == 0 {
+            String::new()
+        } else {
+            format!("_{slot}")
+        };
+        stream.label = format!("sdr-rs bridge{suffix}");
+        child
+            .env(
+                format!("SDR_RS_BRIDGE_PORT{suffix}"),
+                stream.listener.local_addr()?.port().to_string(),
+            )
+            .env(format!("SDR_RS_BRIDGE_RETURN{suffix}"), mode);
+        Ok(stream)
+    }
+    pub(super) fn live(dir: &std::path::Path, mode: &str) -> Result<Self> {
+        let mut stream = Self::bind(mode)?;
+        let port = stream.listener.local_addr()?.port();
+        stream.label = format!("sdr-rs bridge@{port}");
+        std::fs::write(dir.join(format!("route-{port}")), format!("{mode}\n"))?;
+        Ok(stream)
+    }
+    fn bind(mode: &str) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let audio = mode
@@ -74,18 +103,10 @@ impl Bridge {
             mode.is_empty() || mode == "iq" || audio,
             "Use iq or audio=STREAM"
         );
-        let suffix = if slot == 0 {
-            String::new()
-        } else {
-            format!("_{slot}")
-        };
-        child
-            .env(
-                format!("SDR_RS_BRIDGE_PORT{suffix}"),
-                listener.local_addr()?.port().to_string(),
-            )
-            .env(format!("SDR_RS_BRIDGE_RETURN{suffix}"), mode);
         Ok(Self {
+            label: String::new(),
+            mode: mode.into(),
+            disconnected: false,
             listener,
             peer: None,
             tuning: None,
@@ -99,6 +120,30 @@ impl Bridge {
             primed: false,
             last_frame: None,
         })
+    }
+    pub(super) fn reassign(&mut self) {
+        self.tuning = None;
+        self.samples.clear();
+        self.primed = false;
+        self.last_frame = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+    // Losing a single return must not bring down the module host or make
+    // the recorder silently switch to local demodulation.
+    pub fn advance(&mut self, hz: u64, offset: i32) -> Result<()> {
+        if self.disconnected {
+            return Ok(());
+        }
+        if let Err(e) = self.tick(hz, offset) {
+            self.disconnected = true;
+            self.reassign();
+            self.peer = None;
+            bail!(
+                "Return {} disconnected ({e}). Reapply routes to reconnect.",
+                self.mode
+            );
+        }
+        Ok(())
     }
     pub fn tick(&mut self, hz: u64, offset: i32) -> Result<()> {
         if self.peer.is_none() {
@@ -320,5 +365,62 @@ fn stale_return_is_not_recordable() -> Result<()> {
     let mut out = [[0.1; 2]; 32];
     bridge.audio(&mut out);
     assert!(bridge.samples.is_empty() && out == [[0.1; 2]; 32]);
+    Ok(())
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn impact(old: &str, next: &str, channels: usize) -> Result<String> {
+    let before = routes(old, channels)?;
+    let after = routes(next, channels)?;
+    if before.contains(&(0, "iq".into())) != after.contains(&(0, "iq".into())) {
+        return Ok("Changing the I/Q source affects all channels and recordings. Newly connected streams wait for samples.".into());
+    }
+    let mut changed = Vec::new();
+    for row in before.iter().chain(&after) {
+        if row.0 != 0 && !(before.contains(row) && after.contains(row)) && !changed.contains(&row.0)
+        {
+            changed.push(row.0);
+        }
+    }
+    changed.sort_unstable();
+    if changed.is_empty() {
+        return Ok("All current stream assignments are unchanged.".into());
+    }
+    Ok(format!(
+        "Audio changes on VFOs {}. Affected audio and mix recordings may pause while buffering. I/Q capture continues.",
+        changed
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+#[cfg(feature = "gui")]
+#[test]
+fn route_preview_identifies_only_changed_channels() {
+    let msg = impact("audio=A,audio2=B", "audio3=A,audio2=B", 3).unwrap();
+    assert!(msg.contains("1, 3") && !msg.contains("2"));
+    assert!(impact("", "iq", 2).unwrap().contains("all channels"));
+    assert!(impact("", "audio=A,audio=A", 2).is_err());
+}
+
+#[test]
+fn route_capacity_and_reassignment() -> Result<()> {
+    let mut list = vec!["iq".to_string()];
+    list.extend((1..=32).map(|i| format!("audio{i}=Name{i}")));
+    assert_eq!(routes(&list.join(","), 32)?.len(), MAX_RETURNS);
+    list.push("audio33=extra".into());
+    assert!(routes(&list.join(","), 33).is_err());
+    let mut a = Bridge::bind("audio=A")?;
+    let mut b = Bridge::bind("audio=B")?;
+    for q in [&mut a, &mut b] {
+        q.primed = true;
+        q.last_frame = Some(std::time::Instant::now());
+        q.samples.push_back([0.25, 0.25]);
+        q.tuning = Some((99900000, 0));
+    }
+    a.reassign();
+    assert!(a.buffering() && a.samples.is_empty() && a.tuning.is_none());
+    assert!(!b.buffering() && b.samples.len() == 1);
     Ok(())
 }

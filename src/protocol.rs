@@ -517,6 +517,56 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn remote_rate_round_trip_before_opening_hardware() -> Result<()> {
+        for (address, index, expected) in [
+            ("hackrf", 1, 4_000_000),
+            ("plutosdr", 1, 1_500_000),
+            ("plutosdr", 121, 61_440_000),
+            ("pluto-ip", 120, 61_000_000),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let worker = thread::spawn(move || {
+                let _ = session(
+                    listener.accept().unwrap().0,
+                    &SourceConfig {
+                        kind: crate::source::Input::Native,
+                        address: address.into(),
+                        rate: 2_000_000,
+                        ..Default::default()
+                    },
+                );
+            });
+            let socket = TcpStream::connect(addr)?;
+            socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut client = Client::open(
+                socket,
+                &SourceConfig {
+                    remote_setup: true,
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(client.rate(), 2_000_000);
+            let label = remote::Value::Text(remote::RATE_LABEL.into());
+            client.action(remote::Action(
+                remote::RATE_LABEL.into(),
+                remote::Value::Int(index),
+            ))?;
+            assert_eq!(client.rate(), expected);
+            assert!(
+                client
+                    .menu()
+                    .unwrap()
+                    .iter()
+                    .any(|w| w.args.first() == Some(&label)
+                        && w.args.get(1) == Some(&remote::Value::Int(index)))
+            );
+            drop(client);
+            worker.join().unwrap();
+        }
+        Ok(())
+    }
+    #[test]
     fn compressed_formats_and_menu_actions() -> Result<()> {
         for pcm in [Pcm::I8, Pcm::I16, Pcm::F32] {
             let listener = TcpListener::bind("127.0.0.1:0")?;

@@ -116,6 +116,8 @@ struct Bookmark {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
+    #[serde(skip)]
+    import_notes: Vec<String>,
     instances: instances::Manager,
     receivers: devices::Profiles,
     theme: u8,
@@ -167,6 +169,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: 0,
+            import_notes: vec![],
             instances: Default::default(),
             receivers: Default::default(),
             resource_dir: String::new(),
@@ -220,6 +223,7 @@ struct Radio {
     plots: Vec<(usize, Vec<f32>)>,
     buffering: Vec<usize>,
     return_status: String,
+    monitor_rates: Vec<Option<u32>>,
     refresh: Option<(std::time::Instant, u32, f32, u64)>,
     companion_config: (Vec<String>, String),
     rigs: (bool, bool),
@@ -291,6 +295,8 @@ struct Radio {
     list_path: String,
     show_controls: bool,
     resizing: bool,
+    #[cfg(test)]
+    transport_test: Vec<egui::Rect>,
     #[cfg(test)]
     headings: std::collections::BTreeMap<usize, egui::Rect>,
     dragging_panel: Option<usize>,
@@ -478,7 +484,7 @@ impl Radio {
             plugin_path: String::new(),
             converter_name: String::new(),
             rate: (prefs.settings.source.rate / prefs.settings.extra.decimate)
-                .clamp(8000, 50000000),
+                .clamp(8000, crate::source::MAX_IQ_RATE),
             prefs,
             dir,
             session: None,
@@ -493,6 +499,7 @@ impl Radio {
             plots: vec![],
             buffering: vec![],
             return_status: String::new(),
+            monitor_rates: vec![],
             refresh: None,
             companion_config: Default::default(),
             live_streams: Default::default(),
@@ -532,6 +539,8 @@ impl Radio {
             name: String::new(),
             deleting: false,
             list_path: "stations.json".into(),
+            #[cfg(test)]
+            transport_test: vec![],
             #[cfg(test)]
             headings: Default::default(),
             show_controls,
@@ -692,7 +701,7 @@ impl Radio {
         }
         let Some(s) = &self.session else {
             self.rate = (self.prefs.settings.source.rate / self.prefs.settings.extra.decimate)
-                .clamp(8000, 50000000);
+                .clamp(8000, crate::source::MAX_IQ_RATE);
             if self
                 .idle_rig
                 .as_ref()
@@ -808,6 +817,7 @@ impl Radio {
                     self.plots.clear();
                     self.buffering.clear();
                     self.return_status.clear();
+                    self.monitor_rates.clear();
                     self.refresh = None;
                     self.stream_drafts.clear();
                     self.rsp_model = None;
@@ -845,6 +855,8 @@ impl Radio {
             self.plots = frame.plots;
             self.buffering = frame.buffering;
             self.return_status = frame.return_status;
+            self.monitor_rates = frame.monitor_rates;
+            self.companion_config.1 = frame.active_returns;
             self.monitors = frame.monitors;
             self.meters = frame.meters;
             self.throughput = frame.throughput;
@@ -951,16 +963,7 @@ impl eframe::App for Radio {
         let compact = screen.width() < 540.;
         let was_center = self.prefs.center_mode;
         egui::TopBottomPanel::top("transport").show(ctx, |ui| {
-            if ui.available_width() < 430. || ctx.screen_rect().height() < 350. {
-                egui::ScrollArea::horizontal()
-                    .id_salt("compact-transport")
-                    .show(ui, |ui| {
-                        ui.set_min_width(1100.);
-                        self.header(ui, true);
-                    });
-            } else {
-                self.header(ui, compact);
-            }
+            self.header(ui, compact);
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             if ctx.screen_rect().height() < 350. {
@@ -1524,6 +1527,102 @@ mod interaction_tests {
             assert_eq!(s.app.prefs.settings.tuning.center, 99900000);
         }
         assert_eq!(s.app.prefs.order[2], order[0]);
+    }
+    #[test]
+    fn separate_channel_settings_follow_their_own_monitor() {
+        let mut s = Screen::new("own-monitor");
+        s.app.prefs.separate_panels = true;
+        s.app.prefs.settings.tuning.vfos.push(Vfo {
+            mode: Mode::RAW,
+            raw_rate_lock: true,
+            ..Default::default()
+        });
+        s.app.monitor_rates = vec![Some(48000), Some(96000)];
+        let _ = s.ctx.run(RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| s.app.channel_controls(ui, 1));
+        });
+        let radios = &s.app.prefs.settings.tuning.vfos;
+        assert_eq!(s.app.active, 0);
+        assert_eq!(radios[0].bandwidth, 150000);
+        assert_eq!(radios[1].bandwidth, 96000);
+    }
+    #[test]
+    fn narrow_transport_keeps_start_mute_and_frequency_visible() {
+        let mut s = Screen::new("narrow");
+        for (width, large) in [(320., false), (360., false), (412., false), (320., true)] {
+            s.width = width;
+            if large {
+                s.ctx.style_mut(|style| {
+                    style
+                        .text_styles
+                        .get_mut(&egui::TextStyle::Button)
+                        .unwrap()
+                        .size = 20.;
+                    style
+                        .text_styles
+                        .get_mut(&egui::TextStyle::Heading)
+                        .unwrap()
+                        .size = 28.;
+                });
+            }
+            s.frame(vec![]);
+            s.frame(vec![]);
+            let rects = &s.app.transport_test;
+            assert_eq!(rects.len(), 3);
+            for r in rects {
+                assert!(
+                    r.left() >= 0. && r.right() <= width && r.bottom() < 175.,
+                    "{width} {r:?}"
+                );
+            }
+            let pos = rects[1].center();
+            s.frame(vec![Event::PointerMoved(pos)]);
+            let old = s.app.prefs.settings.tuning.vfos[0].muted;
+            for pressed in [true, false] {
+                s.frame(vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            assert_ne!(s.app.prefs.settings.tuning.vfos[0].muted, old);
+        }
+    }
+    #[test]
+    fn drag_a_recorder_between_main_sections_and_restore() {
+        let mut s = Screen::new("mixed-drag");
+        s.app.prefs.separate_panels = true;
+        s.app.prefs.lock_menu = false;
+        s.app.prefs.open.fill(false);
+        s.app.layout_epoch += 1;
+        s.frame(vec![]);
+        s.frame(vec![]);
+        let from = s.app.headings[&10].center();
+        let to = s.app.headings[&3].center() + vec2(0., 3.);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        for event in [
+            Event::PointerMoved(from),
+            button(from, true),
+            Event::PointerMoved(to),
+            button(to, false),
+        ] {
+            s.frame(vec![event]);
+        }
+        let order = s.app.prefs.instance_order.clone();
+        assert!(
+            order.windows(2).any(|w| w == ["panel3", "recorder0"]),
+            "{order:?}"
+        );
+        s.app.prefs = serde_json::from_slice(&serde_json::to_vec(&s.app.prefs).unwrap()).unwrap();
+        s.frame(vec![]);
+        assert_eq!(s.app.prefs.instance_order, order);
+        assert_eq!(s.app.prefs.settings.tuning.center, 99900000);
     }
     #[test]
     fn drag_has_a_fixed_origin_and_absolute_grid() {

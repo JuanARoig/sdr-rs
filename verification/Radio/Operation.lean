@@ -83,13 +83,13 @@ theorem floatRecorder (code : Nat) : sampleBits code = some (32,true) ↔ code =
   split <;> simp_all <;> omega
 
 theorem stereoInputRange (lo hi rate : Nat)
-    (h : max 8000 lo ≤ rate ∧ rate ≤ min 50000000 hi) :
-    8000 ≤ rate ∧ rate ≤ 50000000 ∧ lo ≤ rate ∧ rate ≤ hi := by omega
+    (h : max 8000 lo ≤ rate ∧ rate ≤ min 61440000 hi) :
+    8000 ≤ rate ∧ rate ≤ 61440000 ∧ lo ≤ rate ∧ rate ≤ hi := by omega
 
 theorem discoveryIndex (count i : Nat) (h : count ≤ 16) (v : i < count) :
     i < 16 := by omega
 
-theorem liveAppend (n : Nat) (room : n < 16) : n+1 ≤ 16 := by omega
+theorem liveAppend (n : Nat) (room : n < MAX_INSTANCES) : n+1 ≤ MAX_INSTANCES := by omega
 
 theorem liveRemove (n reserved i j : Nat) (valid : 1 ≤ i ∧ i ≤ n)
     (later : i < j ∧ j ≤ n) (lock : reserved < i) :
@@ -139,7 +139,7 @@ theorem uniqueAudioRoute (a b : Nat) (ha : 0 < a) (hb : 0 < b) (hne : a ≠ b) :
     a-1 ≠ b-1 := by omega
 
 theorem bridgeCapacity (n : Nat) (h : n < MAX_RETURNS) :
-    n+1 ≤ 17 := by unfold MAX_RETURNS at h; omega
+    n+1 ≤ 33 := by unfold MAX_RETURNS at h; omega
 
 theorem videoRange (n : Nat) (h : 965 ≤ n) :
     25 + 5*188 ≤ n ∧ 965 - 25 = 940 := by omega

@@ -74,9 +74,10 @@ theorem gainGrid (lo request hi step : Nat) (bound : lo ≤ request)
   rw [Nat.mul_comm step] at eq
   omega
 
-theorem moduleBounds (extra index points : Nat) (cap : extra ≤ 16)
+theorem moduleBounds (extra index points : Nat) (cap : extra ≤ MAX_INSTANCES)
     (marker : index < 16) (plot : points ≤ 512) :
     1 + extra ≤ MAX_RETURNS ∧ index + 1 ≤ 16 ∧ 4 * points ≤ 2048 := by
+  unfold MAX_INSTANCES at cap
   unfold MAX_RETURNS
   omega
 

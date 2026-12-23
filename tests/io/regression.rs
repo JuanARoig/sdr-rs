@@ -167,7 +167,7 @@ fn duplicate_live_recording_filename_does_not_stop_radio() {
 fn tuning_limits_property() {
     let mut n = 0;
     for rate in [
-        8000, 8001, 48000, 96000, 192000, 250000, 1024000, 2048000, 50000000,
+        8000, 8001, 48000, 96000, 192000, 250000, 1024000, 2048000, 50000000, 61440000,
     ] {
         for mode in Mode::ALL {
             for bandwidth in [100, 101, 2399, 12500, 180000, 350000] {

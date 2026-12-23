@@ -98,6 +98,8 @@ pub(super) struct Library {
     pub labels: Labels,
     #[serde(skip)]
     selected: std::collections::BTreeSet<usize>,
+    #[serde(skip)]
+    edit: Option<(usize, Bookmark)>,
     pub lists: Vec<List>,
     active: usize,
 }
@@ -108,6 +110,7 @@ impl Default for Library {
             active: 0,
             labels: Labels::Top,
             selected: Default::default(),
+            edit: None,
         }
     }
 }
@@ -304,6 +307,7 @@ impl Radio {
             }
         });
         if old != lib.active {
+            lib.edit = None;
             lib.selected.clear();
             self.scan = None;
             self.deleting = false;
@@ -311,6 +315,7 @@ impl Radio {
         if self.deleting {
             ui.horizontal(|ui| {
                 if ui.button("Confirm deletion").clicked() {
+                    lib.edit = None;
                     lib.lists.remove(lib.active);
                     lib.active = 0;
                     lib.selected.clear();
@@ -361,6 +366,7 @@ impl Radio {
             }
         });
         if let Some((to, remove)) = action {
+            lib.edit = None;
             lib.bulk(to, remove);
             if remove {
                 self.scan = None;
@@ -422,7 +428,16 @@ impl Radio {
                     if ui.small_button("Tune").clicked() {
                         recall = Some(i);
                     }
-                    ui.menu_button("Edit", |ui| {
+                    if ui.button("Edit").clicked() {
+                        lib.edit = Some((i, b.clone()));
+                    }
+                });
+                let mut finish = None;
+                if let Some((index, draft)) = lib.edit.as_mut()
+                    && *index == i
+                {
+                    let b = draft;
+                    ui.group(|ui| {
                         ui.text_edit_singleline(&mut b.name);
                         ui.add(
                             egui::DragValue::new(&mut b.hz)
@@ -447,12 +462,28 @@ impl Radio {
                                 .range(b.mode.min_bandwidth()..=b.mode.max_bandwidth())
                                 .suffix(" Hz BW"),
                         );
-                        if ui.button("Remove station").clicked() {
-                            remove = Some(i);
-                            ui.close();
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let valid = !b.name.trim().is_empty()
+                                && (b.mode.min_bandwidth()..=b.mode.max_bandwidth())
+                                    .contains(&b.bw);
+                            if ui.add_enabled(valid, egui::Button::new("Apply")).clicked() {
+                                finish = Some(true);
+                            }
+                            if ui.button("Cancel").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
+                                finish = Some(false);
+                            }
+                            if ui.button("Remove station").clicked() {
+                                remove = Some(i);
+                                finish = Some(false);
+                            }
+                        });
                     });
-                });
+                }
+                if let Some(apply) = finish {
+                    finish_edit(b, &mut lib.edit, apply);
+                }
             });
         }
         if let Some(i) = remove {
@@ -604,4 +635,37 @@ fn batch_conflicts_and_failed_files_do_not_lose_lists() {
     assert!(result.contains("(2)"));
     assert!(lib.batch(&vec![path.clone(); 65]).is_err());
     fs::remove_file(path).unwrap();
+}
+
+fn finish_edit(saved: &mut Bookmark, pending: &mut Option<(usize, Bookmark)>, apply: bool) {
+    if let Some((_, draft)) = pending.take()
+        && apply
+    {
+        *saved = draft;
+    }
+}
+#[test]
+fn bookmark_cancel_does_not_commit_mode_or_default_width() {
+    let mut saved = Bookmark {
+        name: "FM".into(),
+        hz: 99900000,
+        mode: Mode::WFM,
+        bw: 180000,
+    };
+    let draft = Bookmark {
+        name: "Voice".into(),
+        hz: 120000000,
+        mode: Mode::AM,
+        bw: 10000,
+    };
+    let mut edit = Some((0, draft.clone()));
+    let before = serde_json::to_value(&saved).unwrap();
+    finish_edit(&mut saved, &mut edit, false);
+    assert_eq!(serde_json::to_value(&saved).unwrap(), before);
+    assert!(edit.is_none());
+    finish_edit(&mut saved, &mut Some((0, draft.clone())), true);
+    assert_eq!(
+        serde_json::to_value(&saved).unwrap(),
+        serde_json::to_value(&draft).unwrap()
+    );
 }

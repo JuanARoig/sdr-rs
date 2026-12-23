@@ -83,7 +83,7 @@ theorem mixStep (s a b rate d : Nat) (hr : 0 < rate) (hd : 0 < d)
   dsimp only
   split <;> omega
 
-theorem engineTicks {s rate n : Nat} (hs : s < rate) (hu : rate ≤ 50000000)
+theorem engineTicks {s rate n : Nat} (hs : s < rate) (hu : rate ≤ 61440000)
     (hl : rate ≥ 8000) (hn : n ≤ 32768) :
     s+n*48000 < 2^64 ∧ frames s n rate < 2^32 ∧ (s+n*48000)%rate < rate := by
   unfold frames

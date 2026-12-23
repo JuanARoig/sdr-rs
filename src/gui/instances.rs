@@ -3,6 +3,8 @@ use super::*;
 use crate::options::Options;
 #[derive(Clone, Serialize, Deserialize)]
 struct Instance {
+    #[serde(default)]
+    uid: u64,
     module: String,
     name: String,
     enabled: bool,
@@ -17,13 +19,80 @@ pub(super) struct Manager {
     approved: bool,
     #[serde(skip)]
     available: Vec<String>,
+    #[serde(default)]
+    sequence: u64,
+    #[serde(skip)]
+    checked: Option<(Vec<String>, String, usize, String)>,
 }
 impl Manager {
+    pub(super) fn headings(&mut self) -> Vec<(String, String)> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.sequence = self
+            .items
+            .iter()
+            .map(|i| i.uid)
+            .max()
+            .unwrap_or(0)
+            .max(self.sequence);
+        self.items
+            .iter_mut()
+            .map(|i| {
+                if i.uid == 0 || !seen.insert(i.uid) {
+                    loop {
+                        self.sequence = self.sequence.wrapping_add(1);
+                        if self.sequence != 0 && seen.insert(self.sequence) {
+                            break;
+                        }
+                    }
+                    i.uid = self.sequence;
+                }
+                (
+                    format!("plugin{}", i.uid),
+                    format!(
+                        "{} {}",
+                        if i.companion { "SDR++" } else { "Plugin" },
+                        i.name
+                    ),
+                )
+            })
+            .collect()
+    }
+    pub(super) fn panel(&mut self, ui: &mut egui::Ui, uid: u64) {
+        if let Some(i) = self.items.iter_mut().find(|v| v.uid == uid) {
+            ui.text_edit_singleline(&mut i.name);
+            ui.label(&i.module);
+            if ui.checkbox(&mut i.enabled, "Enabled").changed() && i.enabled {
+                self.approved = false;
+            }
+            if !self.approved && i.enabled {
+                ui.small("Review enabled plugins in Setup and plugins.");
+            }
+            if i.source {
+                ui.small("Changes take effect on Start.");
+            }
+        }
+    }
+    pub(super) fn live_slot(&self, uid: u64) -> Option<(usize, String)> {
+        let mut dsp = 0;
+        for i in self.items.iter().filter(|i| i.enabled && !i.companion) {
+            if !i.source {
+                dsp += 1;
+            }
+            if i.uid == uid {
+                let name = std::path::Path::new(&i.module)
+                    .file_stem()?
+                    .to_string_lossy()
+                    .into_owned();
+                return Some((if i.source { 0 } else { dsp }, name));
+            }
+        }
+        None
+    }
     pub fn empty(&self) -> bool {
         self.items.is_empty()
     }
     pub fn can_add(&self) -> bool {
-        self.items.iter().filter(|i| !i.companion).count() < 16
+        self.items.iter().filter(|i| !i.companion).count() < crate::options::MAX_INSTANCES
     }
     pub fn add(&mut self, path: String) {
         let name = std::path::Path::new(&path)
@@ -32,6 +101,7 @@ impl Manager {
             .to_string_lossy()
             .into_owned();
         self.items.push(Instance {
+            uid: 0,
             module: path,
             name,
             enabled: true,
@@ -56,10 +126,34 @@ impl Manager {
             }
         }
     }
+    pub(super) fn inspect(&mut self, ui: &mut egui::Ui, mode: &str, channels: usize) {
+        let selected: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| i.enabled && i.companion)
+            .map(|i| format!("{}={}", i.module, i.name))
+            .collect();
+        if !selected.is_empty() || !mode.trim().is_empty() || self.checked.is_some() {
+            let manual = ui.button("Check runtime and modules").clicked();
+            if manual
+                || self
+                    .checked
+                    .as_ref()
+                    .is_none_or(|(v, m, n, _)| v != &selected || m != mode || *n != channels)
+            {
+                let result = crate::native::host::preflight(&selected, mode, channels)
+                    .unwrap_or_else(|e| format!("Setup needed. {e:#}"));
+                self.checked = Some((selected, mode.into(), channels, result));
+            }
+            if let Some((_, _, _, msg)) = &self.checked {
+                ui.small(msg);
+            }
+        }
+    }
     pub fn show(&mut self, ui: &mut egui::Ui, note: &mut String) {
         let companion = self.items.iter().filter(|i| i.companion).count();
         ui.small(format!(
-            "Native plugins   {}/16    SDR++   {companion}/16",
+            "Native plugins   {}/32    SDR++   {companion}/32",
             self.items.len() - companion
         ));
         if crate::native::host::panel_path().is_none() {
@@ -69,12 +163,13 @@ impl Manager {
             ui.small("Install the SDR++ bridge for live tuning and sample return.");
         }
         if ui.button("Find SDR++ modules").clicked() {
+            self.checked = Some((vec![], "refresh".into(), 0, String::new()));
             match crate::native::host::installed() {
                 Ok(ids) => self.available = ids,
                 Err(e) => *note = e.to_string(),
             }
         }
-        if self.items.iter().filter(|i| i.companion).count() < 16 {
+        if self.items.iter().filter(|i| i.companion).count() < crate::options::MAX_INSTANCES {
             ui.menu_button("Add SDR++ module", |ui| {
                 for id in std::iter::once(&String::new()).chain(self.available.iter()) {
                     if ui
@@ -86,6 +181,7 @@ impl Manager {
                             n += 1;
                         }
                         self.items.push(Instance {
+                            uid: 0,
                             module: id.clone(),
                             name: format!("{id} {n}"),
                             enabled: true,
@@ -146,9 +242,10 @@ impl Manager {
                 .iter()
                 .filter(|i| i.companion == self.items[n].companion)
                 .count()
-                < 16
+                < crate::options::MAX_INSTANCES
         {
             let mut item = self.items[n].clone();
+            item.uid = 0;
             item.enabled = false;
             let base = item.name.clone();
             for index in 2..=self.items.len() + 2 {
@@ -179,6 +276,7 @@ fn persistence_does_not_authorize_code() {
     let mut m = Manager::default();
     m.add("/tmp/example.so".into());
     m.items.push(Instance {
+        uid: 0,
         module: "radio".into(),
         name: "Voice".into(),
         enabled: true,
@@ -195,4 +293,22 @@ fn persistence_does_not_authorize_code() {
     restored.apply(&mut o);
     assert_eq!(o.sdrpp_plugins, ["radio=Voice"]);
     assert!(o.plugins.is_empty());
+}
+
+#[test]
+fn plugin_panel_keys_follow_instances() {
+    let mut manager = Manager::default();
+    manager.add("one.so".into());
+    manager.add("two.so".into());
+    let h = manager.headings();
+    manager.items.swap(0, 1);
+    manager.items[0].name = "Renamed".into();
+    let mut copy: Manager =
+        serde_json::from_str(&serde_json::to_string(&manager).unwrap()).unwrap();
+    assert_eq!(copy.headings()[0].0, h[1].0);
+    copy.items.remove(0);
+    copy.add("three.so".into());
+    let after = copy.headings();
+    assert_eq!(after[0].0, h[0].0);
+    assert_ne!(after[1].0, h[1].0);
 }

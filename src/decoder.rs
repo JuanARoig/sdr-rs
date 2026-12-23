@@ -248,7 +248,7 @@ pub(crate) struct Decoder {
 }
 impl Decoder {
     pub fn new(opt: &Options, input: u32, t: &Tuning) -> Result<Option<Self>> {
-        if opt.decoder == Kind::Off {
+        if opt.decoder_disabled || opt.decoder == Kind::Off {
             return Ok(None);
         }
         let index = opt

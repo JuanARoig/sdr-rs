@@ -495,7 +495,7 @@ impl Device {
                 set(
                     adc,
                     c"rf_bandwidth".as_ptr(),
-                    i64::from(h.rf_filter.unwrap_or(self.rate)),
+                    i64::from(super::pluto::bandwidth(self.rate, h.rf_filter)),
                 ),
                 "Pluto bandwidth",
             )?;

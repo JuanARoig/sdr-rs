@@ -635,3 +635,64 @@ pub(crate) fn usrp_menu(c: &SourceConfig) -> Result<crate::remote::DeviceMenu> {
         result
     }
 }
+
+/// Query the selected device while reception is stopped. Never start RX or
+/// change its tuning just to populate a rate selector.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn air_rates(c: &SourceConfig) -> Result<Vec<u32>> {
+    let name = c.address.as_str();
+    ensure!(
+        matches!(name, "airspy" | "airspyhf" | "hydrasdr"),
+        "Expected an Airspy-family receiver"
+    );
+    let lib = super::callback::library(name)?;
+    let serial = (!c.hardware.serial.is_empty())
+        .then(|| u64::from_str_radix(c.hardware.serial.trim_start_matches("0x"), 16))
+        .transpose()?;
+    // SAFETY: same handle ABI as callback::open. The first call requests
+    // the count, the second supplies exactly that many u32 slots.
+    unsafe {
+        let close = api!(lib,format!("{name}_close"),(Handle)->i32);
+        let query = api!(lib,format!("{name}_get_samplerates"),(Handle,*mut u32,u32)->i32);
+        let mut dev = null_mut();
+        let exit = if name == "airspy" {
+            let exit = api!(lib,"airspy_exit",()->i32);
+            status(api!(lib,"airspy_init",()->i32)(), "Airspy init")?;
+            Some(exit)
+        } else {
+            None
+        };
+        let result = (|| -> Result<Vec<u32>> {
+            let rc = if let Some(sn) = serial {
+                api!(lib,format!("{name}_open_sn"),(*mut Handle,u64)->i32)(&mut dev, sn)
+            } else {
+                api!(lib,format!("{name}_open"),(*mut Handle)->i32)(&mut dev)
+            };
+            if rc != 0 {
+                dev = null_mut();
+                bail!("Open {name} for rate discovery returned {rc}")
+            }
+            ensure!(!dev.is_null(), "Missing receiver handle");
+            let mut count = 0u32;
+            status(query(dev, &mut count, 0), "Read sample rate count")?;
+            ensure!(
+                (1..=256).contains(&count),
+                "Invalid sample rate count {count}"
+            );
+            let mut rates = vec![0; count as usize];
+            status(query(dev, rates.as_mut_ptr(), count), "Read sample rates")?;
+            rates.retain(|v| crate::source::validate_rate(*v).is_ok());
+            rates.sort_unstable();
+            rates.dedup();
+            ensure!(!rates.is_empty(), "No supported sample rates");
+            Ok(rates)
+        })();
+        if !dev.is_null() {
+            close(dev);
+        }
+        if let Some(exit) = exit {
+            exit();
+        }
+        result
+    }
+}

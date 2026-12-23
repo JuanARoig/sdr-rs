@@ -12,7 +12,9 @@ sdr-rs --plugin "$PWD/target/release/examples/libchannel_gain.dylib" --seconds 1
 
 Linux and FreeBSD use `libchannel_gain.so`. Windows uses `channel_gain.dll`. Repeat `--plugin` to chain instances.
 
-In **Setup and plugins**, select a trusted library by absolute path and press **Add instance**. **Install copy** copies it to the application's plugins folder without overwriting an existing file. You can name, enable, disable, reorder and remove instances. During reception, click **Apply plugin changes** to reload processing plugins. Changing the SDR++ module list restarts its companion process. Input changes take effect the next time you press **Start**. The app saves up to 16 DSP instances and 16 SDR++ instances. Review the saved list and check **Trust enabled plugins for this session** after each launch. Libraries run with your account's privileges.
+In **Setup and plugins**, enter the absolute path to a trusted library. **Install Rust plugin** copies it into the application's plugins folder without overwriting files. Press **Add instance** to use it. You can name, enable, reorder, duplicate and remove instances. The app saves up to 32 native plugins and 32 SDR++ modules.
+
+Review the enabled libraries and check **Trust enabled plugins for this session** after each launch. Libraries run with your account's privileges. During reception, **Apply plugin changes** reloads the processing plugins. Changes to the I/Q input take effect on the next **Start**.
 
 The [receiver example](../examples/receiver.rs) generates a carrier 1 kHz above center. In the GUI select **Demo**, add the library and check **Use as I/Q input**. Start reception to see the amplitude slider and carrier switch. Only one input plugin can be active. The same example also implements read-only sinks. This command loads two separate instances on macOS.
 
@@ -71,15 +73,30 @@ To try the example, load the receiver as both source and sink. The sink plots th
 
 ## SDR++ C++ modules
 
-On macOS, install both adapters with the headers matching your SDR++ installation.
+Use the source checkout for your installed SDR++ version. To build the panel and bridge together, run
 
 ```sh
-python3 tools/adapters.py bridge panel --sdrpp /path/to/SDRPlusPlus --include /path/to/volk/include --include /path/to/fftw/include
+python3 tools/adapters.py --setup --sdrpp /path/to/SDRPlusPlus
 ```
 
-Restart sdr-rs after installation. Set `SDR_RS_PANEL_MODULE` to an empty string to keep the separate window. A portable runtime can go in `sdrpp-runtime` beside the sdr-rs executable. You can also set `SDR_RS_CPP_RUNTIME` to another directory.
+On macOS the installer looks for a matching app in `/Applications` and `~/Applications`. To select a portable runtime, add `--runtime /path/to/runtime`. The installer checks the version and architecture, then copies the runtime if the destination has none. Use `--replace` to update the adapters. An existing runtime stays in place.
 
-Under **Setup and plugins**, click **Find SDR++ modules** and then **Add SDR++ module**. Choose an installed module or enter its ID. From the command line use `--sdrpp-plugin meteor_demodulator=Meteor`. Use the module ID without the file extension and a unique instance name. Repeat for additional instances.
+The compiler needs the SDR++ headers, VOLK, FFTW, GLFW and OpenGL. Use `--include` for each additional header directory and `--link` for each required library. On Windows use a compiler and import libraries compatible with the installed core. On Linux and FreeBSD you can use a system installation with the matching headers.
+
+Under **Setup and plugins**, press **Find SDR++ modules** and **Add SDR++ module**. To install a separate processing or output module, enter its absolute path under **Plugin library**, press **Install SDR++ module**, then refresh the list. Keep the original filename. The installer leaves existing files alone.
+
+Give each instance a unique name. The app checks the selected modules and returns as you edit them. Press **Check runtime and modules** to repeat the checks after installing files. The command line accepts `--sdrpp-plugin meteor_demodulator=Meteor`. Repeat the option for more instances.
+
+### Compatibility with sdr-rs v0.17.0
+
+| SDR++ installation | What works |
+| --- | --- |
+| Matching desktop core, resources, network source and modules | Separate window with one-way I/Q input |
+| Matching core with the bridge | Live tuning and I/Q or 48 kHz stereo returns |
+| Matching core with the panel | Embedded controls and live instance changes |
+| SDR++ 1.3.2 with both v0.17.0 adapters | Live module replacement and routing, tested on Apple silicon with Meteor and Radio |
+
+Rebuild both adapters when upgrading from v0.16.x. A version and architecture match cannot guarantee compatibility with third-party C++ libraries.
 
 The host requires a compatible SDR++ core, resources, modules and their dependencies. Use a matching desktop installation or set `SDR_RS_CPP_RUNTIME` to an absolute directory with the following contents.
 
@@ -111,9 +128,15 @@ sdr-rs --vfo nfm:60000 --sdrpp-plugin radio=Voice --sdrpp-plugin radio=Weather \
 
 In **Setup and plugins**, leave **SDR++ returns** blank for tuning only. Enter `iq` to use SDR++ frontend samples before spectrum analysis. Add `audio=Voice` to replace VFO 1 audio with the 48 kHz stereo stream named Voice. The SDR++ radio follows that VFO's offset. In the example, Weather follows VFO 2.
 
-Separate entries with commas. Unnumbered audio entries start at VFO 1 and advance in order. Use a number such as `audio2` to select a specific VFO. Each stream name and destination must be unique. Names are case sensitive. The bridge supports up to 17 simultaneous returns.
+Separate entries with commas. Unnumbered audio entries start at VFO 1 and advance in order. Use a number such as `audio2` to select a specific VFO. Each stream name and destination must be unique. Names are case sensitive. The bridge supports up to 33 simultaneous returns.
 
-The return path adds buffering. While waiting for enough samples, sdr-rs uses its local signal. After tuning, it discards frames tagged with the previous tuning. The status bar shows when a requested return is active. Affected recordings pause during buffering or if a return stops for a second. They resume when fresh data is available.
+### Changing modules during reception
+
+With the current panel and bridge, press **Apply plugin changes** to add, remove or replace modules and change returns. Detach a module's audio return before replacing its source under the same name. The other modules keep running. Removing the last module closes the companion.
+
+Moving an existing return to another VFO reuses its connection. New returns need time to fill their buffers. The preview lists the affected VFOs. While a return is unavailable, the monitor uses the local signal and recordings that need the return pause. A change to one audio return can pause the mix. Other channels and baseband I/Q keep recording. Changing the I/Q return affects all channels. Tuning discards stale frames.
+
+In a separate window, stop reception before adding or removing modules or return connections. Stop and start again after replacing an adapter on disk.
 
 ### Optional embedded view
 
@@ -128,7 +151,7 @@ export SDR_RS_PANEL_MODULE="$PWD/target/sdr_rs_view.dylib"
 cargo run --release --locked
 ```
 
-Add an SDR++ processing module in the GUI and start reception. The adapter sends frames over loopback TCP and receives pointer events, scrolling, navigation keys, modifiers, pasted text and composed characters from the panel. Rebuild the adapter for live module changes. Adding or removing an instance keeps the other modules running. Changing return routes or replacing a module under the same name requires a restart. It requires a compatible core that exports the ImGui hooks. Set `SDR_RS_PANEL_MODULE` to an empty string to force a separate window. Unset it to resume automatic discovery. The adapter was tested on Apple silicon.
+Add an SDR++ processing module in the GUI and start reception. The adapter sends frames over loopback TCP and receives pointer events, scrolling, navigation keys, modifiers, pasted text and composed characters from the panel. The core must export the ImGui hooks. Set `SDR_RS_PANEL_MODULE` to an empty string to force a separate window. Unset it to resume automatic discovery. The adapter was tested on Apple silicon.
 
 ### Check a local SDR++ runtime
 

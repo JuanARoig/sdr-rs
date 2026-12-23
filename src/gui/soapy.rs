@@ -84,7 +84,7 @@ impl Picker {
                 .show_ui(ui, |ui| {
                     for r in &c.rates {
                         let min = (r.minimum.ceil() as u32).max(8000);
-                        let max = (r.maximum.floor() as u32).min(50000000);
+                        let max = (r.maximum.floor() as u32).min(crate::source::MAX_IQ_RATE);
                         if min > max {
                             continue;
                         }

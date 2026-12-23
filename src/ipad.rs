@@ -171,10 +171,31 @@ mod model_comparison {
     fn lean_vs_rust() {
         let path = std::path::Path::new("verification/logs/vectors.txt");
         let (mut rings, mut tunings, mut centers) = (0, 0, 0);
+        let (mut rates, mut returns) = (0, 0);
         for row in std::fs::read_to_string(path).unwrap().lines() {
             let v = row.split_whitespace().collect::<Vec<_>>();
             let n = |i: usize| v[i].parse::<u64>().unwrap();
             match v[0] {
+                "s" => {
+                    let menu = [
+                        7999, 8000, 768000, 2048000, 50000000, 61000000, 61440000, 61440001,
+                    ];
+                    assert_eq!(
+                        crate::remote::chosen_rate(&menu, n(1) as i32, v[2] == "true").unwrap_or(0),
+                        n(3) as u32,
+                        "{row}"
+                    );
+                    rates += 1;
+                }
+                "b" => {
+                    let selected = (n(2) as usize).checked_sub(1);
+                    assert_eq!(
+                        crate::engine::blocks_recording(n(1) as usize, selected, v[3] == "true"),
+                        v[4] == "true",
+                        "{row}"
+                    );
+                    returns += 1;
+                }
                 "r" => {
                     let w = Window::plan(n(1), n(2), n(3) as usize).unwrap();
                     assert_eq!((w.start, w.end), (n(4), n(5)), "{row}");
@@ -226,8 +247,10 @@ mod model_comparison {
                 _ => panic!("unknown reference {row}"),
             }
         }
+        assert_eq!((rates, returns), (20, 2312));
+        println!("matched Lean: {rates} sample rates, {returns} recording decisions");
         println!("matched Lean: {rings} ring windows, {tunings} tunings, {centers} iPad centers");
-        assert_eq!((rings, tunings, centers), (900, 5280, 8));
+        assert_eq!((rings, tunings, centers), (900, 6336, 8));
     }
 
     #[test]

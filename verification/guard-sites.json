@@ -178,7 +178,7 @@
   [
     "remoteSourceIndex",
     "desktop",
-    "fn remote::<impl at src/remote.rs:329:1: 329:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
+    "fn remote::<impl at src/remote.rs:361:1: 361:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
     [
       86
     ],
@@ -189,12 +189,12 @@
   [
     "companionBeforeSpawn",
     "desktop",
-    "fn host::<impl at src/native/host.rs:402:1: 402:15>::open(_1: &[std::string::String], _2: u32, _3: u64, _4: std::option::Option<u16>, _5: &str, _6: usize) -> std::result::Result<std::option::Option<Companion>, anyhow::Error> {",
+    "fn host::<impl at src/native/host.rs:591:1: 591:15>::open(_1: &[std::string::String], _2: u32, _3: u64, _4: std::option::Option<u16>, _5: &str, _6: usize) -> std::result::Result<std::option::Option<Companion>, anyhow::Error> {",
     [
-      180
+      181
     ],
     [
-      338
+      339
     ]
   ],
   [
@@ -250,7 +250,7 @@
       0
     ],
     [
-      171
+      175
     ]
   ],
   [
@@ -313,12 +313,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1197
+      1201
     ],
     [
-      1234,
-      1235,
-      1282
+      1260,
+      1261,
+      1317
     ]
   ],
   [
@@ -326,10 +326,10 @@
     "desktop",
     "fn decoder::<impl at src/decoder.rs:249:1: 249:13>::new(_1: &options::Options, _2: u32, _3: &Tuning) -> std::result::Result<std::option::Option<decoder::Decoder>, anyhow::Error> {",
     [
-      10
+      11
     ],
     [
-      14
+      15
     ]
   ],
   [
@@ -396,10 +396,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1049
+      1053
     ],
     [
-      1057
+      1061
     ]
   ],
   [
@@ -423,9 +423,9 @@
     [
       73,
       79,
-      176,
-      183,
-      959
+      180,
+      187,
+      963
     ]
   ],
   [
@@ -433,13 +433,13 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1335,
-      1492,
-      1507
+      1372,
+      1531,
+      1543
     ],
     [
-      1612,
-      1620
+      1648,
+      1656
     ]
   ],
   [
@@ -447,10 +447,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1475
+      1512
     ],
     [
-      1479
+      1516
     ]
   ],
   [
@@ -467,7 +467,7 @@
   [
     "validateBeforeListExport",
     "desktop",
-    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:114:1: 114:13>::file(_1: &mut gui::bookmarks::Library, _2: std::path::PathBuf, _3: std::option::Option<Export>) -> std::result::Result<std::string::String, anyhow::Error> {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:117:1: 117:13>::file(_1: &mut gui::bookmarks::Library, _2: std::path::PathBuf, _3: std::option::Option<Export>) -> std::result::Result<std::string::String, anyhow::Error> {",
     [
       1
     ],
@@ -478,7 +478,7 @@
   [
     "limitBeforeListImport",
     "desktop",
-    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:114:1: 114:13>::file(_1: &mut gui::bookmarks::Library, _2: std::path::PathBuf, _3: std::option::Option<Export>) -> std::result::Result<std::string::String, anyhow::Error> {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:117:1: 117:13>::file(_1: &mut gui::bookmarks::Library, _2: std::path::PathBuf, _3: std::option::Option<Export>) -> std::result::Result<std::string::String, anyhow::Error> {",
     [
       37
     ],
@@ -559,10 +559,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1471
+      1508
     ],
     [
-      1472
+      1509
     ]
   ],
   [
@@ -584,7 +584,7 @@
   [
     "androidLiveConfig",
     "android",
-    "fn rtl::<impl at src/source.rs:809:5: 809:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:811:5: 811:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -595,7 +595,7 @@
   [
     "desktopLiveConfig",
     "desktop",
-    "fn rtl::<impl at src/source.rs:809:5: 809:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:811:5: 811:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -619,12 +619,12 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1335,
-      1492,
-      1507
+      1372,
+      1531,
+      1543
     ],
     [
-      1645
+      1681
     ]
   ],
   [
@@ -676,7 +676,7 @@
   [
     "usbReadBeforePeriodCheck",
     "android",
-    "fn rtl::<impl at src/source.rs:809:5: 809:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:811:5: 811:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       1
     ],
@@ -687,7 +687,7 @@
   [
     "usbPeriodCheckBeforeSuccess",
     "android",
-    "fn rtl::<impl at src/source.rs:809:5: 809:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:811:5: 811:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       13
     ],
@@ -720,7 +720,7 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:412:1: 412:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:418:1: 418:11>::start(_1: &mut gui::Radio) -> () {",
     [
       33
     ],
@@ -747,15 +747,15 @@
       0
     ],
     [
-      216,
-      284,
+      220,
       288,
-      428,
-      651,
-      1161,
-      1335,
-      1492,
-      1507
+      292,
+      432,
+      655,
+      1165,
+      1372,
+      1531,
+      1543
     ]
   ],
   [
@@ -783,7 +783,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:364:1: 364:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:367:1: 367:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -805,7 +805,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:412:1: 412:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:567:23: 567:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:418:1: 418:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:576:23: 576:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -860,13 +860,13 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1173
+      1177
     ],
     [
-      1335,
-      1492,
-      1507,
-      1645
+      1372,
+      1531,
+      1543,
+      1681
     ]
   ],
   [
@@ -874,12 +874,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      284,
       288,
-      651
+      292,
+      655
     ],
     [
-      1173
+      1177
     ]
   ],
   [
@@ -899,10 +899,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1342
+      1379
     ],
     [
-      1354
+      1391
     ]
   ],
   [
@@ -930,7 +930,7 @@
   [
     "desktopPlutoSize",
     "desktop",
-    "fn pluto::<impl at src/native/pluto.rs:67:1: 67:11>::refill(_1: &mut Pluto) -> std::result::Result<(), anyhow::Error> {",
+    "fn pluto::<impl at src/native/pluto.rs:72:1: 72:11>::refill(_1: &mut Pluto) -> std::result::Result<(), anyhow::Error> {",
     [
       22
     ],
@@ -941,7 +941,7 @@
   [
     "desktopPlutoFrame",
     "desktop",
-    "fn pluto::<impl at src/native/pluto.rs:67:1: 67:11>::refill(_1: &mut Pluto) -> std::result::Result<(), anyhow::Error> {",
+    "fn pluto::<impl at src/native/pluto.rs:72:1: 72:11>::refill(_1: &mut Pluto) -> std::result::Result<(), anyhow::Error> {",
     [
       27
     ],
@@ -988,10 +988,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1342
+      1379
     ],
     [
-      1354
+      1391
     ]
   ],
   [
@@ -1019,7 +1019,7 @@
   [
     "androidPlutoSize",
     "android",
-    "fn pluto::<impl at src/native/pluto.rs:67:1: 67:11>::refill(_1: &mut Pluto) -> std::result::Result<(), anyhow::Error> {",
+    "fn pluto::<impl at src/native/pluto.rs:72:1: 72:11>::refill(_1: &mut Pluto) -> std::result::Result<(), anyhow::Error> {",
     [
       22
     ],
@@ -1030,7 +1030,7 @@
   [
     "androidPlutoFrame",
     "android",
-    "fn pluto::<impl at src/native/pluto.rs:67:1: 67:11>::refill(_1: &mut Pluto) -> std::result::Result<(), anyhow::Error> {",
+    "fn pluto::<impl at src/native/pluto.rs:72:1: 72:11>::refill(_1: &mut Pluto) -> std::result::Result<(), anyhow::Error> {",
     [
       27
     ],
@@ -1096,12 +1096,12 @@
   [
     "serverPanel",
     "desktop",
-    "fn remote::<impl at src/remote.rs:329:1: 329:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
+    "fn remote::<impl at src/remote.rs:361:1: 361:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
     [
-      200
+      195
     ],
     [
-      232
+      227
     ]
   ],
   [
@@ -1321,7 +1321,7 @@
   [
     "desktopBulkCopy",
     "desktop",
-    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:114:1: 114:13>::bulk(_1: &mut gui::bookmarks::Library, _2: std::option::Option<usize>, _3: bool) -> () {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:117:1: 117:13>::bulk(_1: &mut gui::bookmarks::Library, _2: std::option::Option<usize>, _3: bool) -> () {",
     [
       21
     ],
@@ -1489,7 +1489,7 @@
   [
     "androidBulkCopy",
     "android",
-    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:114:1: 114:13>::bulk(_1: &mut gui::bookmarks::Library, _2: std::option::Option<usize>, _3: bool) -> () {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:117:1: 117:13>::bulk(_1: &mut gui::bookmarks::Library, _2: std::option::Option<usize>, _3: bool) -> () {",
     [
       21
     ],
@@ -1546,7 +1546,7 @@
   [
     "sourceCount",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:580:1: 580:37>::read(_1: &mut plugins::Input, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:586:1: 586:37>::read(_1: &mut plugins::Input, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       16
     ],
@@ -1557,7 +1557,7 @@
   [
     "sourceNonnegative",
     "desktop",
-    "fn plugins::<impl at src/plugins.rs:580:1: 580:37>::read(_1: &mut plugins::Input, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn plugins::<impl at src/plugins.rs:586:1: 586:37>::read(_1: &mut plugins::Input, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       10
     ],
@@ -1725,7 +1725,7 @@
   [
     "instanceConsent",
     "desktop",
-    "fn instances::<impl at src/gui/instances.rs:21:1: 21:13>::apply(_1: &Manager, _2: &mut options::Options) -> () {",
+    "fn instances::<impl at src/gui/instances.rs:27:1: 27:13>::apply(_1: &Manager, _2: &mut options::Options) -> () {",
     [
       0
     ],
@@ -1742,7 +1742,7 @@
       72
     ],
     [
-      273
+      291
     ]
   ],
   [
@@ -1881,7 +1881,7 @@
     ],
     [
       33,
-      78
+      83
     ]
   ],
   [
@@ -1892,7 +1892,7 @@
       54
     ],
     [
-      68
+      72
     ]
   ],
   [
@@ -2039,7 +2039,7 @@
   [
     "desktopSelectedStation",
     "desktop",
-    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:114:1: 114:13>::selected_export(_1: &gui::bookmarks::Library) -> std::result::Result<serde_json::Value, anyhow::Error> {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:117:1: 117:13>::selected_export(_1: &gui::bookmarks::Library) -> std::result::Result<serde_json::Value, anyhow::Error> {",
     [
       12
     ],
@@ -2050,7 +2050,7 @@
   [
     "desktopSelectionNonempty",
     "desktop",
-    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:114:1: 114:13>::selected_export(_1: &gui::bookmarks::Library) -> std::result::Result<serde_json::Value, anyhow::Error> {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:117:1: 117:13>::selected_export(_1: &gui::bookmarks::Library) -> std::result::Result<serde_json::Value, anyhow::Error> {",
     [
       10
     ],
@@ -2061,7 +2061,7 @@
   [
     "desktopBridgeCount",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:72:1: 72:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       18
     ],
@@ -2072,7 +2072,7 @@
   [
     "desktopBridgeGeneration",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:72:1: 72:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       27
     ],
@@ -2083,7 +2083,7 @@
   [
     "desktopBridgeLevel",
     "desktop",
-    "fn bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn bridge::<impl at src/native/bridge.rs:72:1: 72:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       49,
       52
@@ -2235,7 +2235,7 @@
       72
     ],
     [
-      273
+      291
     ]
   ],
   [
@@ -2374,7 +2374,7 @@
     ],
     [
       33,
-      78
+      83
     ]
   ],
   [
@@ -2385,7 +2385,7 @@
       54
     ],
     [
-      68
+      72
     ]
   ],
   [
@@ -2532,7 +2532,7 @@
   [
     "androidSelectedStation",
     "android",
-    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:114:1: 114:13>::selected_export(_1: &gui::bookmarks::Library) -> std::result::Result<serde_json::Value, anyhow::Error> {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:117:1: 117:13>::selected_export(_1: &gui::bookmarks::Library) -> std::result::Result<serde_json::Value, anyhow::Error> {",
     [
       12
     ],
@@ -2543,7 +2543,7 @@
   [
     "androidSelectionNonempty",
     "android",
-    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:114:1: 114:13>::selected_export(_1: &gui::bookmarks::Library) -> std::result::Result<serde_json::Value, anyhow::Error> {",
+    "fn gui::bookmarks::<impl at src/gui/bookmarks.rs:117:1: 117:13>::selected_export(_1: &gui::bookmarks::Library) -> std::result::Result<serde_json::Value, anyhow::Error> {",
     [
       10
     ],
@@ -2554,7 +2554,7 @@
   [
     "androidBridgeCount",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:72:1: 72:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       18
     ],
@@ -2565,7 +2565,7 @@
   [
     "androidBridgeGeneration",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:72:1: 72:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       27
     ],
@@ -2576,7 +2576,7 @@
   [
     "androidBridgeLevel",
     "android",
-    "fn native::bridge::<impl at src/native/bridge.rs:66:1: 66:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
+    "fn native::bridge::<impl at src/native/bridge.rs:72:1: 72:12>::parse(_1: &mut Bridge) -> std::result::Result<(), anyhow::Error> {",
     [
       49,
       52

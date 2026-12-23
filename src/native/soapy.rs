@@ -193,7 +193,9 @@ pub fn inspect(args: &str, ch: usize) -> Result<Capabilities> {
             let p = list(r.d, RX, ch, &mut n);
             if !p.is_null() {
                 for &hz in std::slice::from_raw_parts(p, n.min(4096)) {
-                    if hz.fract() == 0. && (8000.0..=50000000.0).contains(&hz) {
+                    if hz.fract() == 0.
+                        && (8000.0..=f64::from(crate::source::MAX_IQ_RATE)).contains(&hz)
+                    {
                         rates.push(Range {
                             minimum: hz,
                             maximum: hz,

@@ -17,6 +17,21 @@ fn read(path: &Path) -> Result<Value> {
     ensure!(v.is_object(), "Expected a JSON object");
     Ok(v)
 }
+fn decoder_kind(id: &str) -> Option<crate::decoder::Kind> {
+    match id {
+        "meteor_demodulator" => Some(crate::decoder::Kind::Meteor),
+        "atv_decoder" => Some(crate::decoder::Kind::Atv),
+        "pager_decoder" | "pocsag_decoder" => Some(crate::decoder::Kind::Pocsag),
+        "vor_receiver" => Some(crate::decoder::Kind::Vor),
+        "dab_decoder" => Some(crate::decoder::Kind::Dab),
+        "weather_sat_decoder" => Some(crate::decoder::Kind::Hrpt),
+        "falcon9_decoder" => Some(crate::decoder::Kind::Falcon9),
+        "kg_sstv_decoder" => Some(crate::decoder::Kind::KgStv),
+        "ryfi_decoder" => Some(crate::decoder::Kind::Ryfi),
+        "m17_decoder" => Some(crate::decoder::Kind::M17),
+        _ => None,
+    }
+}
 fn num(v: &Value, d: f64) -> f64 {
     v.as_f64().unwrap_or(d)
 }
@@ -74,7 +89,7 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
         for (name, m) in modules {
             let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
             // Keep radio indexing identical in both passes, including disabled entries.
-            if id != "radio" && !flag(&m["enabled"], true) {
+            if id != "radio" && decoder_kind(id).is_none() && !flag(&m["enabled"], true) {
                 continue;
             }
             let offset = num(&config["vfoOffsets"][name], 0.).round() as i32;
@@ -100,7 +115,9 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                         }
                     }
                     let r = &net[name];
-                    if r.is_object() {
+                    if r.is_object() && flag(&m["enabled"], true) {
+                        p.import_notes
+                            .push(format!("{name} audio route needs a local destination."));
                         let mut route = crate::stream::Route {
                             vfo: channel,
                             rate: num(&r["sampleRate"], 48000.).clamp(8000., 192000.) as u32,
@@ -120,7 +137,9 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                             p.settings.tuning.auxiliary(offset)
                         },
                         iq: true,
-                        rate: num(&r["samplerate"], 48000.).clamp(8000., 50000000.) as u32,
+                        rate: num(&r["samplerate"], 48000.)
+                            .clamp(8000., f64::from(crate::source::MAX_IQ_RATE))
+                            as u32,
                         udp: r["protocol"] == "UDP",
                         ..Default::default()
                     };
@@ -150,6 +169,9 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
                 | "ryfi_decoder"
                 | "m17_decoder" => {
                     let vfo = p.settings.tuning.auxiliary(offset);
+                    if !flag(&m["enabled"], true) {
+                        p.settings.tuning.vfos[vfo - 1].disabled = true;
+                    }
                     if decoder == 0 {
                         x.decoder_vfo = vfo;
                         x.decoder_name = name.clone();
@@ -772,41 +794,62 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     let mut names = vec![];
     let mut recorders = Vec::new();
     let mut decoders = Vec::new();
+    let mut decoder_names = Vec::new();
     if let Some(modules) = c["moduleInstances"].as_object() {
         for (name, m) in modules {
             let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
             // Keep radio indexing identical in both passes, including disabled entries.
-            if id != "radio" && !flag(&m["enabled"], true) {
+            if id != "radio" && decoder_kind(id).is_none() && !flag(&m["enabled"], true) {
+                if id == "recorder" {
+                    recorders.push(name.as_str());
+                    p.import_notes.push(format!(
+                        "{name} (recorder) kept stopped. Automatic recording stays off."
+                    ));
+                } else {
+                    p.import_notes
+                        .push(format!("Skipped {name} ({id}) because it was disabled."));
+                }
+                continue;
+            }
+            if let Some(kind) = decoder_kind(id) {
+                decoders.push(kind);
+                decoder_names.push(name.as_str());
+                if !flag(&m["enabled"], true) {
+                    p.import_notes.push(format!("{name} stays disabled."));
+                }
+                p.import_notes.push(format!("{name} ({id}) uses the built-in decoder. Check its settings and choose output paths locally."));
                 continue;
             }
             match id {
                 "radio" => names.push(name.as_str()),
                 "recorder" => recorders.push(name.as_str()),
-                "meteor_demodulator" => decoders.push(crate::decoder::Kind::Meteor),
-                "atv_decoder" => decoders.push(crate::decoder::Kind::Atv),
-                "pager_decoder" | "pocsag_decoder" => decoders.push(crate::decoder::Kind::Pocsag),
-                "vor_receiver" => decoders.push(crate::decoder::Kind::Vor),
-                "dab_decoder" => decoders.push(crate::decoder::Kind::Dab),
-                "weather_sat_decoder" => decoders.push(crate::decoder::Kind::Hrpt),
-                "falcon9_decoder" => decoders.push(crate::decoder::Kind::Falcon9),
-                "kg_sstv_decoder" => decoders.push(crate::decoder::Kind::KgStv),
-                "ryfi_decoder" => decoders.push(crate::decoder::Kind::Ryfi),
-                "m17_decoder" => decoders.push(crate::decoder::Kind::M17),
-                _ => {}
+                "frequency_manager" => p.import_notes.push(format!("{name} uses the shared bookmark library.")),
+                "iq_exporter" => p.import_notes.push(format!("{name} needs a local output destination.")),
+                "rigctl_server"|"rigctl_client"|"scanner"|"discord_integration" =>
+                    p.import_notes.push(format!("Skipped {name} ({id}). Configure the built-in tool locally.")),
+                _ if id.ends_with("_source") || id.ends_with("_sink") =>
+                    p.import_notes.push(format!("{name} ({id}) uses shared device settings. Separate plugin state was omitted.")),
+                _ => p.import_notes.push(format!("Skipped {name} ({id}). No supported module mapping.")),
             }
         }
     }
     ensure!(
-        decoders.len() <= 17 && recorders.len() <= 17,
-        "Profile has {} recorders and {} decoders. Each supports one main and 16 extra instances.",
+        decoders.len() <= 1 + crate::options::MAX_INSTANCES
+            && recorders.len() <= 1 + crate::options::MAX_INSTANCES,
+        "Profile has {} recorders and {} decoders. Each supports one main and 32 extra instances.",
         recorders.len(),
         decoders.len()
     );
     if let Some((first, rest)) = decoders.split_first() {
         s.extra.decoder = *first;
-        for kind in rest {
+        s.extra.decoder_name = decoder_names[0].to_owned();
+        let enabled = |i: usize| flag(&c["moduleInstances"][decoder_names[i]]["enabled"], true);
+        s.extra.decoder_disabled = !enabled(0);
+        for (index, kind) in rest.iter().enumerate() {
             let mut p = crate::options::DecoderProfile::capture(&s.extra);
             p.decoder = *kind;
+            p.name = decoder_names[index + 1].to_owned();
+            p.enabled = enabled(index + 1);
             s.extra.decoders.push(p);
         }
     }
@@ -830,7 +873,14 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                         .iter()
                         .position(|&n| n == name)
                         .map(|i| format!("recorder{i}"))
+                })
+                .or_else(|| {
+                    decoder_names
+                        .iter()
+                        .position(|&n| n == name)
+                        .map(|i| format!("decoder{i}"))
                 });
+            let instance = key.is_some();
             if let Some(key) = key
                 && !p.instance_open.contains_key(&key)
             {
@@ -844,13 +894,28 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 "Recorder" => 2,
                 "Scanner" => 3,
                 "Frequency Manager" => 4,
-                "Display" | "Band Plan" => 5,
+                "Display" | "Band Plan" | "Theme" | "VFO Color" => 5,
+                "Module Manager" => 8,
+                _ if decoder_names.contains(&name) => 7,
                 "Sinks" | "Rigctl Server" => 6,
                 "Radio" => 1,
                 _ if names.contains(&name) => 1,
                 _ if recorders.contains(&name) => 2,
-                _ => continue,
+                _ => {
+                    p.import_notes
+                        .push(format!("Skipped menu entry {name}. No matching section."));
+                    continue;
+                }
             };
+            if !instance {
+                let key = format!("panel{id}");
+                if !p.instance_order.contains(&key) {
+                    p.instance_order.push(key);
+                } else {
+                    p.import_notes
+                        .push(format!("{name} shares a section with another menu entry."));
+                }
+            }
             if !p.order.contains(&id) {
                 p.order.push(id);
                 p.open[id] = flag(&entry["open"], true);
@@ -1474,7 +1539,7 @@ pub(super) fn summary(current: &Preferences, next: &Preferences) -> String {
         cfg.extra.streams.len()
     );
     message.push_str(&format!(
-        "\nExtra recorders {}/16, extra decoders {}/16. Menu {:.0} px, {} and {}.",
+        "\nExtra recorders {}/32, extra decoders {}/32. Menu {:.0} px, {} and {}.",
         cfg.extra.recorders.len(),
         cfg.extra.decoders.len(),
         next.menu_width,
@@ -1482,9 +1547,11 @@ pub(super) fn summary(current: &Preferences, next: &Preferences) -> String {
         if next.lock_menu { "locked" } else { "unlocked" }
     ));
     if next.separate_panels {
-        message.push_str(
-            "\nRadio and recorder panel states imported. Other modules use grouped panels.",
-        );
+        message.push_str("\nSeparate panel layout enabled.");
+    }
+    for note in &next.import_notes {
+        message.push('\n');
+        message.push_str(note);
     }
     if cfg.source.kind != Input::Demo {
         let h = &cfg.source.hardware;
@@ -1541,17 +1608,17 @@ fn independent_menu_states_and_import_capacity() {
     let mut config = json!({"frequency":99900000,"menuWidth":590,"showMenu":false,"lockMenuOrder":true,
         "moduleInstances":{"A":{"module":"radio"},"B":{"module":"radio"}},
         "menuElements":[{"name":"B","open":true},{"name":"A","open":false}]});
-    for i in 0..17 {
+    for i in 0..33 {
         config["moduleInstances"][format!("Tape{i}")] = json!({"module":"recorder"});
     }
     let get = |value: &Value| convert(value, &Value::Null, &Value::Null, &Value::Null);
     let imported = get(&config).unwrap();
-    assert_eq!(imported.settings.extra.recorders.len(), 16);
+    assert_eq!(imported.settings.extra.recorders.len(), 32);
     assert!(imported.separate_panels && !imported.show_menu && imported.lock_menu);
     assert_eq!(imported.instance_order, ["radio1", "radio0"]);
     assert!(imported.instance_open["radio1"] && !imported.instance_open["radio0"]);
     assert_eq!(imported.menu_width, 590.);
-    config["moduleInstances"]["Tape17"] = json!({"module":"recorder"});
+    config["moduleInstances"]["Tape33"] = json!({"module":"recorder"});
     assert!(get(&config).is_err());
 }
 
@@ -1606,6 +1673,63 @@ fn disabled_radios_keep_identity_and_output_index() -> Result<()> {
     assert!(v[0].disabled && !v[1].disabled && p.separate_panels);
     assert_eq!((v[0].name.as_str(), v[0].offset), ("A", 12345));
     assert_eq!((v[1].name.as_str(), v[1].output.as_str()), ("B", "Desk"));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn mixed_menu_and_omissions_appear_in_preview() {
+    use serde_json::json;
+    let c = json!({"moduleInstances":{"RX":"radio","East":"meteor_demodulator","West":"dab_decoder","One":"recorder","Offline":{"module":"scanner","enabled":false},"My Tool":"some_external"},
+    "menuElements":[{"name":"Source"},{"name":"RX"},{"name":"Scanner"},{"name":"One"},{"name":"West","open":false},{"name":"Display"}]});
+    let p = convert(&c, &Value::Null, &Value::Null, &Value::Null).unwrap();
+    assert_eq!(
+        p.instance_order,
+        [
+            "panel0",
+            "radio0",
+            "panel3",
+            "recorder0",
+            "decoder1",
+            "panel5"
+        ]
+    );
+    assert_eq!(p.settings.extra.decoders[0].name, "West");
+    assert!(!p.instance_open["decoder1"]);
+    let text = summary(&Preferences::default(), &p);
+    assert!(
+        text.contains("Skipped Offline")
+            && text.contains("Skipped My Tool")
+            && text.contains("East (meteor_demodulator)")
+    );
+    assert!(!serde_json::to_string(&p).unwrap().contains("My Tool"));
+}
+
+#[test]
+fn disabled_decoders_survive_an_import_and_dont_start() -> Result<()> {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("sdr-rs-inactive-decoders-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let cfg = json!({"moduleInstances":{"A":{"module":"meteor_demodulator","enabled":false},"B":"pager_decoder","C":{"module":"dab_decoder","enabled":false}},
+        "vfoOffsets":{"A":4500,"B":-200,"C":1000},"menuElements":[{"name":"C","open":true},{"name":"B","open":false}]});
+    fs::write(dir.join("config.json"), cfg.to_string())?;
+    fs::write(
+        dir.join("meteor_demodulator_config.json"),
+        json!({"A":{"oqpsk":true}}).to_string(),
+    )?;
+    let p = load(&dir)?;
+    let s = &p.settings;
+    assert!(
+        s.extra.decoder_disabled
+            && s.extra.oqpsk
+            && s.extra.decoders[0].enabled
+            && !s.extra.decoders[1].enabled
+    );
+    assert_eq!(s.extra.decoders[0].name, "B");
+    assert_eq!(s.tuning.vfos[s.extra.decoder_vfo - 1].offset, 4500);
+    assert!(s.tuning.vfos[s.extra.decoder_vfo - 1].disabled);
+    assert!(crate::decoder::Decoder::new(&s.extra, 48000, &s.tuning)?.is_none());
+    assert!(p.instance_open["decoder2"] && !p.instance_open["decoder1"]);
     fs::remove_dir_all(dir)?;
     Ok(())
 }

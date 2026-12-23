@@ -574,12 +574,18 @@ fn channel_nine_udp_audio_and_separate_iq() -> Result<()> {
 
 #[test]
 fn pluto_iiod_discovery_tune_and_split_refill() -> Result<()> {
+    for rate in [2_000_000u32, 61_440_000] {
+        check_pluto_clock(rate)?;
+    }
+    Ok(())
+}
+fn check_pluto_clock(rate: u32) -> Result<()> {
     use std::io::{BufRead, BufReader};
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let mut cfg = SourceConfig {
         kind: Input::Native,
         address: "pluto-ip".into(),
-        rate: 2000000,
+        rate,
         center: 99900000,
         ..Default::default()
     };
@@ -597,9 +603,15 @@ fn pluto_iiod_discovery_tune_and_split_refill() -> Result<()> {
         request(&mut conn, "PRINT")?;
         let xml = "<context><device id='iio:device2' name='ad9361-phy'/><device id='iio:device7' name='cf-ad9361-lpc'/></context>";
         writeln!(conn.get_mut(), "{}\n{xml}", xml.len())?;
+        let hz = rate.to_string();
+        let width = if rate == 2_000_000 {
+            "2000000"
+        } else {
+            "52000000"
+        };
         for (key, v) in [
-            ("INPUT voltage0 sampling_frequency", "2000000"),
-            ("INPUT voltage0 rf_bandwidth", "2000000"),
+            ("INPUT voltage0 sampling_frequency", hz.as_str()),
+            ("INPUT voltage0 rf_bandwidth", width),
             ("OUTPUT altvoltage0 frequency", "99900000"),
         ] {
             request(&mut conn, &format!("WRITE iio:device2 {key} {}", v.len()))?;
@@ -1313,12 +1325,26 @@ mod live_companion {
         };
         config.extra.view_port = Some(listener.local_addr()?.port());
         let first = "meteor_demodulator=East".to_string();
+        let routing = std::env::var_os("SDR_RS_TEST_BRIDGE").is_some();
+        let audio = "radio=Voice".to_string();
         config.extra.sdrpp_plugins = vec![first.clone()];
+        let path = std::env::temp_dir().join(format!("sdr-rs-edit-{}.wav", std::process::id()));
+        if routing {
+            config.extra.sdrpp_plugins.push(audio.clone());
+            config.tuning.vfos.push(sdr_rs::dsp::Vfo {
+                offset: 30000,
+                ..Default::default()
+            });
+        }
         let session = Session::start(
             config,
             RunOptions {
                 realtime: true,
                 seconds: Some(30.),
+                record: super::Paths {
+                    audio: None,
+                    iq: routing.then(|| path.clone()),
+                },
                 ..Default::default()
             },
         );
@@ -1349,7 +1375,12 @@ mod live_companion {
         conn.set_nonblocking(false)?;
         conn.set_read_timeout(Some(Duration::from_secs(3)))?;
         let mut last = 0;
-        for batch in 0..3 {
+        let modes: &[&str] = if routing {
+            &["", "audio=Voice", "audio2=Voice", "audio2=Voice", ""]
+        } else {
+            &["", "", ""]
+        };
+        for (batch, mode) in modes.iter().enumerate() {
             for _ in 0..8 {
                 let mut req = [0i32; 8];
                 req[0] = -1;
@@ -1366,7 +1397,7 @@ mod live_companion {
             }
             let display = session.display.try_iter().last().unwrap();
             let samples = display.samples;
-            let expected = if batch == 1 { 2 } else { 1 };
+            let expected = if batch == 1 { 2 } else { 1 } + usize::from(routing);
             let mut count = display.companion_count;
             let deadline = Instant::now() + Duration::from_secs(5);
             while count != expected && Instant::now() < deadline {
@@ -1380,10 +1411,33 @@ mod live_companion {
             assert!(samples > last);
             eprintln!("phase {batch} samples {samples}");
             last = samples;
-            if batch < 2 {
-                let mut modules = vec![first.clone()];
+            if routing {
+                let deadline = Instant::now() + Duration::from_secs(4);
+                loop {
+                    check()?;
+                    let d = session.display.recv_timeout(Duration::from_secs(2))?;
+                    let status = &d.return_status;
+                    if (mode.is_empty() && status.contains("one-way"))
+                        || (!mode.is_empty()
+                            && status.contains("active")
+                            && status.ends_with(*mode))
+                    {
+                        break;
+                    }
+                    anyhow::ensure!(Instant::now() < deadline, "Missing {mode}, status {status}");
+                }
+            }
+            if let Some(next) = modes.get(batch + 1) {
+                let mut modules = vec![if batch >= 2 {
+                    "atv_decoder=East".into()
+                } else {
+                    first.clone()
+                }];
                 if batch == 0 {
                     modules.push("meteor_demodulator=West".into());
+                }
+                if routing {
+                    modules.push(audio.clone());
                 }
                 session
                     .commands
@@ -1391,10 +1445,24 @@ mod live_companion {
                         dsp: vec![],
                         modules,
                         view_port: None,
-                        return_mode: String::new(),
+                        return_mode: next.to_string(),
                     })
                     .unwrap();
             }
+        }
+        if routing {
+            session.commands.send(Control::Stop).unwrap();
+            let report = loop {
+                if let Event::Ended(result) = session.events.recv_timeout(Duration::from_secs(4))? {
+                    break result?;
+                }
+            };
+            let frames = hound::WavReader::open(&path)?.duration() as u64;
+            std::fs::remove_file(path)?;
+            assert_eq!(
+                frames, report.samples,
+                "Audio changes interrupted I/Q capture"
+            );
         }
         Ok(())
     }
@@ -1424,4 +1492,42 @@ fn raw_lock_checks_the_selected_monitor_rate() {
             assert!(message.contains("monitor rate"), "{message}");
         }
     }
+}
+
+#[test]
+fn thirty_three_recorder_slots_and_decoder_slots() -> Result<()> {
+    use sdr_rs::decoder::Kind;
+    use sdr_rs::options::{DecoderProfile, MAX_INSTANCES, RecorderProfile};
+    let mut s = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    s.extra.recorders = vec![RecorderProfile::default(); MAX_INSTANCES];
+    s.extra.decoder = Kind::Meteor;
+    s.extra.decoders = vec![DecoderProfile::capture(&s.extra); MAX_INSTANCES];
+    s.validate()?;
+    let mut excessive = s.clone();
+    excessive.extra.recorders.push(RecorderProfile::default());
+    assert!(excessive.validate().is_err());
+    let mut excessive = s.clone();
+    excessive.extra.decoders.push(DecoderProfile::default());
+    assert!(excessive.validate().is_err());
+    let session = Session::start(
+        s,
+        RunOptions {
+            seconds: Some(0.12),
+            ..Default::default()
+        },
+    );
+    let frame = session.display.recv_timeout(Duration::from_secs(10))?;
+    assert_eq!(frame.meters.len(), MAX_INSTANCES + 1);
+    assert_eq!(frame.monitors.len(), MAX_INSTANCES + 1);
+    assert!(frame.monitor_rates.iter().all(Option::is_none));
+    loop {
+        if let Event::Ended(result) = session.events.recv_timeout(Duration::from_secs(10))? {
+            assert!(result?.samples > 0);
+            break;
+        }
+    }
+    Ok(())
 }

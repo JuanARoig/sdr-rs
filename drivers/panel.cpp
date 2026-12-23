@@ -42,7 +42,7 @@ struct GLFWwindow;
 extern "C" GLFWwindow *glfwGetCurrentContext();
 extern "C" void glfwHideWindow(GLFWwindow *);
 extern "C" void glfwShowWindow(GLFWwindow *);
-SDRPP_MOD_INFO = {"sdr_rs_view", "Embedded sdr-rs panel", "sdr-rs contributors", 0, 9, 0, 1};
+SDRPP_MOD_INFO = {"sdr_rs_view", "Embedded sdr-rs panel", "sdr-rs contributors", 0, 17, 0, 1};
 
 namespace {
 class View final : public ModuleManager::Instance {
@@ -71,29 +71,53 @@ class View final : public ModuleManager::Instance {
         if (!fs::exists(request, ec)) return;
         auto &manager = core::moduleManager;
         std::vector<std::string> created;
+        std::vector<std::pair<std::string, std::string>> removed;
         std::string error;
         try {
             std::ifstream input(request);
-            auto changes = json::parse(input);
+            const auto changes = json::parse(input);
             input.close();
-            for (const auto &name : changes.at("remove"))
-                if (!manager.instances.count(name.get<std::string>()))
-                    throw std::runtime_error("Instance already removed. Restart the companion");
-            for (const auto &item : changes.at("add")) {
-                auto id = item.at("id").get<std::string>();
-                auto name = item.at("name").get<std::string>();
+            const auto drop = changes.at("remove").get<std::vector<std::string>>();
+            for (const auto& name : drop)
+                if (!manager.instances.count(name))
+                    throw std::runtime_error("Instance already removed: " + name);
+            // Resolve dependencies first, while the old instances still run.
+            for (const auto& item : changes.at("add")) {
+                const auto id = item.at("id").get<std::string>();
                 if (!manager.modules.count(id)) manager.loadModule(item.at("path").get<std::string>());
-                if (!manager.modules.count(id) || manager.createInstance(name, id) != 0)
+                if (!manager.modules.count(id)) throw std::runtime_error("Cannot load " + id);
+                if (id == "sdr_rs_bridge" && manager.modules.at(id).info->versionMinor < 17)
+                    throw std::runtime_error("Rebuild the bridge for live route changes");
+            }
+            auto removeOne = [&](const std::string& name) {
+                const auto id = manager.getInstanceModuleName(name);
+                if (manager.deleteInstance(name) != 0)
+                    throw std::runtime_error("Cannot remove " + name);
+                removed.emplace_back(name, id);
+            };
+            for (const auto& item : changes.at("add")) {
+                const auto id = item.at("id").get<std::string>();
+                const auto name = item.at("name").get<std::string>();
+                if (std::find(drop.begin(), drop.end(), name) != drop.end()) removeOne(name);
+                if (manager.createInstance(name, id) != 0)
                     throw std::runtime_error("Cannot add " + name + ". Check dependencies and instance limits");
                 created.push_back(name);
                 manager.postInit(name);
+                if (id == "sdr_rs_bridge" && !manager.instanceEnabled(name))
+                    throw std::runtime_error("Cannot bind the requested stream. Check its name and 48 kHz rate");
             }
-            for (const auto &name : changes.at("remove"))
-                if (manager.deleteInstance(name.get<std::string>()) != 0)
-                    throw std::runtime_error("Module requires a restart");
-        } catch (const std::exception &e) {
+            for (const auto& name : drop)
+                if (std::find(created.begin(), created.end(), name) == created.end()) removeOne(name);
+        } catch (const std::exception& e) {
             error = e.what();
-            for (auto it = created.rbegin(); it != created.rend(); ++it) manager.deleteInstance(*it);
+            for (auto it = created.rbegin(); it != created.rend(); ++it)
+                manager.deleteInstance(*it);
+            for (auto it = removed.rbegin(); it != removed.rend(); ++it) {
+                if (manager.createInstance(it->first, it->second) == 0)
+                    manager.postInit(it->first);
+                else
+                    error += ". Could not restore " + it->first + ", restart reception";
+            }
         }
         fs::remove(request, ec);
         std::ofstream(inbox / "result.tmp") << error;
@@ -209,7 +233,7 @@ public:
         if (pre) {
             if (const char *dir = std::getenv("SDR_RS_INSTANCE_DIR")) {
                 inbox = dir;
-                std::ofstream(inbox / "ready") << "1";
+                std::ofstream(inbox / "ready") << "2";
             }
         }
     }

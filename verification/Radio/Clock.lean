@@ -75,16 +75,16 @@ theorem phaseIndex {t i o phases : Nat} (cap : t < i + o)
   exact Nat.mul_lt_mul_of_pos_right h hp
 
 theorem dividerStep {sample d target : Nat} (ht : target ≥ 48000)
-    (hs : sample ≤ 50000000) (guard : sample/(d*2) ≥ target) : d*2 ≤ 1041 := by
+    (hs : sample ≤ 61440000) (guard : sample/(d*2) ≥ target) : d*2 ≤ 1280 := by
   have e := Nat.div_mul_le_self sample (d*2)
   have w := Nat.mul_le_mul_right (d*2) (show 48000 ≤ sample/(d*2) by omega)
   omega
 
-theorem clockFits {d o i r p : Nat} (hd : d ≤ 1041) (ho : o ≤ 240000)
-    (hi : i ≤ 50000000) (hr : r < i) (hp : p ≤ 64) :
+theorem clockFits {d o i r p : Nat} (hd : d ≤ 1280) (ho : o ≤ 240000)
+    (hi : i ≤ 61440000) (hr : r < i) (hp : p ≤ 64) :
     o*d < 2^32 ∧ r+o*d < 2^64 ∧ (r+o*d)*p < 2^64 := by
   have bound := Nat.mul_le_mul ho hd
-  have w := Nat.mul_le_mul (show r+o*d ≤ 300000000 by omega) hp
+  have w := Nat.mul_le_mul (show r+o*d ≤ 368640000 by omega) hp
   omega
 
 theorem speakerFits {r rate : Nat} (hr : r < 48000) (hd : rate ≤ 4294919296) :

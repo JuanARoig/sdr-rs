@@ -123,7 +123,7 @@ impl Settings {
         ensure!(x.rig_vfo <= self.tuning.vfos.len(), "Missing rig VFO");
         if let Some(id) = x.rig_meteor {
             let valid = if id == 0 {
-                x.decoder == crate::decoder::Kind::Meteor
+                !x.decoder_disabled && x.decoder == crate::decoder::Kind::Meteor
             } else {
                 x.decoders
                     .get(id - 1)
@@ -137,8 +137,9 @@ impl Settings {
         }
 
         ensure!(
-            x.recorders.len() <= 16 && x.decoders.len() <= 16,
-            "Up to 16 extra instances of each type"
+            x.recorders.len() <= crate::options::MAX_INSTANCES
+                && x.decoders.len() <= crate::options::MAX_INSTANCES,
+            "Up to 32 extra instances of each type"
         );
         ensure!(
             (8..=65507).contains(&x.udp_packet),
@@ -302,6 +303,8 @@ pub struct Display {
     pub return_status: String,
     pub skipped_displays: u64,
     pub companion_count: usize,
+    pub active_returns: String,
+    pub monitor_rates: Vec<Option<u32>>,
     pub meters: Vec<crate::sink::Meter>,
     pub monitors: Vec<crate::decoder::Live>,
     pub throughput: f64,
@@ -405,6 +408,11 @@ fn open_input(
         selected
     })
 }
+/// Target zero is full-band I/Q. Audio returns are numbered from one.
+/// A mixed recording depends on every audio return.
+pub(crate) fn blocks_recording(target: usize, selected: Option<usize>, buffering: bool) -> bool {
+    buffering && (target == 0 || selected.is_none_or(|i| i == target - 1))
+}
 fn run(
     mut settings: Settings,
     opts: RunOptions,
@@ -471,7 +479,11 @@ fn run(
     let mut active_plugins = (
         x.plugins.clone(),
         x.sdrpp_plugins.clone(),
-        x.sdrpp_return.clone(),
+        if x.sdrpp_plugins.is_empty() {
+            String::new()
+        } else {
+            x.sdrpp_return.clone()
+        },
     );
     let mut receiver = Some(src);
     let panels = |src: &mut Option<crate::frontend::Front>, filters: &crate::plugins::Chain| {
@@ -533,6 +545,7 @@ fn run(
     }
     let mut iq_tap: Option<crate::dsp::Tap> = None;
     let mut exported = Vec::new();
+    let mut lost_returns = Vec::new();
     let mut companion = crate::native::host::Companion::open(
         &x.sdrpp_plugins,
         rate,
@@ -695,11 +708,14 @@ fn run(
                             .transpose()?;
                         if let Some(host) = companion.as_mut()
                             && !modules.is_empty()
-                            && active_plugins.2 == return_mode
                             && view_port.is_none()
-                            && active_plugins.1 != modules
                         {
-                            host.change(&active_plugins.1, &modules)?;
+                            host.change(
+                                &active_plugins.1,
+                                &modules,
+                                &return_mode,
+                                tuning.vfos.len(),
+                            )?;
                         } else if active_plugins.1 != modules
                             || active_plugins.2 != return_mode
                             || view_port.is_some()
@@ -716,7 +732,15 @@ fn run(
                         if let Some(next) = next {
                             filters.commit(next);
                         }
-                        active_plugins = (dsp, modules, return_mode);
+                        active_plugins.0 = dsp;
+                        active_plugins.1 = modules;
+                        if !companion.as_ref().is_some_and(|host| host.pending()) {
+                            active_plugins.2 = if active_plugins.1.is_empty() {
+                                String::new()
+                            } else {
+                                return_mode
+                            };
+                        }
                         Ok(())
                     })();
                     if let Err(e) = result {
@@ -820,7 +844,7 @@ fn run(
                     }
                 }
                 Control::AddRecorder => {
-                    if recorders.len() < 16 {
+                    if recorders.len() < crate::options::MAX_INSTANCES {
                         recorders.push(Recorders::default());
                     } else {
                         events.send(Event::Warning("All recorder slots are in use".into()))?;
@@ -844,7 +868,7 @@ fn run(
                             x.rig_meteor != Some(id),
                             "Stop before replacing the rigctl decoder"
                         );
-                        ensure!(id <= 16, "Invalid decoder slot");
+                        ensure!(id <= crate::options::MAX_INSTANCES, "Invalid decoder slot");
                         let next = if profile.enabled {
                             crate::decoder::Decoder::new(&profile.options(), rate, &tuning)?
                         } else {
@@ -863,7 +887,9 @@ fn run(
                     }
                 }
                 Control::RemoveDecoder(id) => {
-                    if (1..=16).contains(&id) && x.rig_meteor.is_none_or(|target| id > target) {
+                    if (1..=crate::options::MAX_INSTANCES).contains(&id)
+                        && x.rig_meteor.is_none_or(|target| id > target)
+                    {
                         decoders.retain(|(i, _)| *i != id);
                         for (i, _) in &mut decoders {
                             if *i > id {
@@ -1349,6 +1375,16 @@ fn run(
         }
         filters.process(iq, tuning.center)?;
         if let Some(host) = &mut companion {
+            if let Some(update) = host.update_result() {
+                match update {
+                    Ok(mode) => active_plugins.2 = mode,
+                    Err((old, msg)) => {
+                        active_plugins.1 = old;
+                        events.send(Event::Warning(msg))?;
+                    }
+                }
+            }
+            let updating = host.pending();
             let result = host.push(iq).and_then(|full| {
                 for (target, b) in &mut host.bridges {
                     let offset = if *target == 0 {
@@ -1360,7 +1396,11 @@ fn run(
                             .context("Return VFO removed")?
                             .offset
                     };
-                    b.tick(tuning.center, offset)?;
+                    if let Err(err) = b.advance(tuning.center, offset)
+                        && !updating
+                    {
+                        events.send(Event::Warning(err.to_string()))?;
+                    }
                     if *target == 0 {
                         b.iq(iq);
                     }
@@ -1371,6 +1411,7 @@ fn run(
                 Ok(true) => events.send(Event::Warning("SDR++ plugin queue full".into()))?,
                 Ok(false) => {}
                 Err(e) => {
+                    lost_returns = host.bridges.iter().map(|(id, _)| *id).collect();
                     companion = None;
                     active_plugins.1.clear();
                     events.send(Event::Warning(e.to_string()))?;
@@ -1401,12 +1442,26 @@ fn run(
         let ready_for_recording = |companion: &Option<crate::native::host::Companion>,
                                    channel: Option<usize>| {
             active_plugins.2.trim().is_empty()
-                || companion.as_ref().is_some_and(|host| {
-                    !host.bridges.is_empty()
-                        && host.bridges.iter().all(|(id, b)| {
-                            (*id > 0 && channel.is_some_and(|i| i + 1 != *id)) || !b.buffering()
-                        })
-                })
+                || if let Some(host) = companion {
+                    host.bridges
+                        .iter()
+                        .all(|(id, b)| !blocks_recording(*id, channel, b.buffering()))
+                } else {
+                    lost_returns
+                        .iter()
+                        .all(|&id| !blocks_recording(id, channel, true))
+                }
+        };
+        // A missing audio return cannot affect an unrelated baseband file.
+        let record_iq: &[C] = if !active_plugins.2.split(',').any(|s| s.trim() == "iq")
+            || companion.as_ref().is_some_and(|host| {
+                host.bridges
+                    .iter()
+                    .any(|(id, b)| *id == 0 && !b.buffering())
+            }) {
+            iq
+        } else {
+            &[]
         };
         let record_vfo = recorder.selected();
         ensure!(
@@ -1447,8 +1502,15 @@ fn run(
                 }
             }
             for r in &mut recorders {
-                if r.selected() == Some(i) && ready_for_recording(&companion, Some(i)) {
-                    r.write(iq, &scratch)?;
+                if r.selected() == Some(i) {
+                    r.write(
+                        record_iq,
+                        if ready_for_recording(&companion, Some(i)) {
+                            &scratch
+                        } else {
+                            &[]
+                        },
+                    )?;
                 }
             }
             filters.audio(
@@ -1539,8 +1601,15 @@ fn run(
             }
         }
         for r in &mut recorders {
-            if r.selected().is_none() && ready_for_recording(&companion, None) {
-                r.write(iq, &mix)?;
+            if r.selected().is_none() {
+                r.write(
+                    record_iq,
+                    if ready_for_recording(&companion, None) {
+                        &mix
+                    } else {
+                        &[]
+                    },
+                )?;
             }
         }
         // Preserve the record-before-playback order during bridge startup,
@@ -1553,7 +1622,7 @@ fn run(
         } else {
             &mix
         };
-        if let Err(e) = recorder.write(if ready { iq } else { &[] }, record_audio) {
+        if let Err(e) = recorder.write(record_iq, record_audio) {
             if !live_record {
                 return Err(e);
             }
@@ -1643,13 +1712,38 @@ fn run(
             }
         }
         if Instant::now() >= screen {
-            if let Some((old, msg)) = companion.as_mut().and_then(|host| host.update_result()) {
-                active_plugins.1 = old;
-                events.send(Event::Warning(msg))?;
-            }
             if display
                 .try_send(Display {
                     skipped_displays,
+                    active_returns: active_plugins.2.clone(),
+                    #[cfg(feature = "audio")]
+                    monitor_rates: tuning
+                        .vfos
+                        .iter()
+                        .map(|v| {
+                            if !settings.audio || v.disabled || v.route == crate::dsp::Route::Silent
+                            {
+                                return None;
+                            }
+                            if x.portaudio {
+                                let id = v.port_device.or(x.portaudio_device);
+                                ports.contains_key(&id).then(|| {
+                                    speaker_rates
+                                        .get(&format!("portaudio:{id:?}"))
+                                        .copied()
+                                        .unwrap_or(x.portaudio_rate)
+                                })
+                            } else {
+                                outputs
+                                    .get(&v.output)?
+                                    .speaker
+                                    .as_ref()
+                                    .map(|s| s.monitor_rate())
+                            }
+                        })
+                        .collect(),
+                    #[cfg(not(feature = "audio"))]
+                    monitor_rates: Vec::new(),
                     companion_count: companion
                         .as_ref()
                         .map_or(0, |host| host.confirmed_count(active_plugins.1.len())),
@@ -1666,13 +1760,18 @@ fn run(
                     }) {
                         format!("SDR++ return active   {}", active_plugins.2)
                     } else {
-                        "SDR++ return unavailable. Recording paused".into()
+                        "SDR++ return unavailable. Affected recordings paused".into()
                     },
-                    buffering: companion
-                        .iter()
-                        .flat_map(|host| host.bridges.iter())
-                        .filter_map(|(id, b)| b.buffering().then_some(*id))
-                        .collect(),
+                    buffering: if let Some(host) = &companion {
+                        host.bridges
+                            .iter()
+                            .filter_map(|(id, b)| b.buffering().then_some(*id))
+                            .collect()
+                    } else if active_plugins.2.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        lost_returns.clone()
+                    },
                     plots: filters.plots(src.plugin_chain())?,
                     overlays: filters.exchange(src.plugin_chain())?,
                     monitors: decoders

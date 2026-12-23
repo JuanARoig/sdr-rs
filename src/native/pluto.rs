@@ -6,6 +6,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 
 const PLUTO_SAMPLES: usize = 8192;
+pub(super) const MAX_BANDWIDTH: u32 = 52_000_000;
+
+pub(super) fn bandwidth(rate: u32, filter: Option<u32>) -> u32 {
+    filter.unwrap_or(rate).min(MAX_BANDWIDTH)
+}
 const PLUTO_BYTES: usize = 4 * PLUTO_SAMPLES;
 
 struct Pluto {
@@ -161,7 +166,7 @@ pub(super) fn open(c: &SourceConfig) -> Result<Box<dyn Source>> {
     p.write("INPUT voltage0 sampling_frequency", &c.rate.to_string())?;
     p.write(
         "INPUT voltage0 rf_bandwidth",
-        &c.hardware.rf_filter.unwrap_or(c.rate).to_string(),
+        &bandwidth(c.rate, c.hardware.rf_filter).to_string(),
     )?;
     p.tune(c.center)?;
     if c.gain.is_some() || c.hardware.gain_mode.is_some() {

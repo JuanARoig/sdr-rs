@@ -284,7 +284,10 @@ impl Chain {
         Self::load(paths, rate, false)
     }
     fn load(paths: &[String], rate: u32, source: bool) -> Result<Self> {
-        ensure!(paths.len() <= 16, "At most 16 DSP instances");
+        ensure!(
+            paths.len() <= crate::options::MAX_INSTANCES,
+            "At most 32 DSP instances"
+        );
         let mut list = vec![];
         for path in paths {
             validate_path(Path::new(path))?;
@@ -410,7 +413,10 @@ impl Chain {
         paths: &[String],
         rate: u32,
     ) -> Result<Vec<(String, Option<Self>)>> {
-        ensure!(paths.len() <= 16, "At most 16 DSP instances");
+        ensure!(
+            paths.len() <= crate::options::MAX_INSTANCES,
+            "At most 32 DSP instances"
+        );
         let mut available = self.0.iter().map(|i| i.path.as_str()).collect::<Vec<_>>();
         paths
             .iter()

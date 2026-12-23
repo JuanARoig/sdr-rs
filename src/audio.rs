@@ -373,7 +373,7 @@ pub fn input_rates(name: &str) -> Result<Vec<u32>> {
         .map_or(0, |c| c.sample_rate().0);
     for c in dev.supported_input_configs()?.filter(stereo) {
         let lo = c.min_sample_rate().0.max(8000);
-        let hi = c.max_sample_rate().0.min(50000000);
+        let hi = c.max_sample_rate().0.min(crate::source::MAX_IQ_RATE);
         for n in [
             lo, hi, default, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 88200,
             96000, 176400, 192000, 352800, 384000, 768000,

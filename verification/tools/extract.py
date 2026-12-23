@@ -698,9 +698,21 @@ def variants(source, name):
 
 def lookup(profile, method, names):
     """Evaluate only MIR functions matching this switch/constant/goto/return grammar."""
-    [(title, bs)] = [
-        x for x in allMir[profile] if re.search("(?:^fn |::)" + method + r"\(", x[0])
-    ]
+    # Several modules define bandwidth. A table must take exactly one
+    # argument of the expected type. rustc sometimes elides the module path.
+    parameter = {
+        "bandwidth": r"(?:dsp::)?Mode",
+        "strength": r"(?:filters::)?NrPreset",
+        "width": r"(?:source::)?Format",
+        "bits": r"(?:sink::)?Encoding",
+        "paced": r"&(?:source::)?SourceConfig",
+        "tunable": r"(?:source::)?Input",
+    }[method]
+    signature = re.compile(rf"(?:^fn |::){method}\(_1: {parameter}\)")
+    candidates = [x for x in allMir[profile] if signature.search(x[0])]
+    if len(candidates) != 1:
+        raise ValueError(f"{profile} expected one {method} table, found {len(candidates)}")
+    title, bs = candidates[0]
     m = re.fullmatch(
         r"_2 = discriminant\((?:_1|\(\(\*_1\)\.1: source::Input\))\);\s+switchInt\(move _2\) -> \[(.*)\];",
         bs[0][4].strip(),
@@ -773,6 +785,9 @@ for var, path in [
     ("MIN_VFOS", "engine.rs"),
     ("ATV_WIDTH", "decoder.rs"),
     ("PLUTO_SAMPLES", "native/pluto.rs"),
+    ("MAX_INSTANCES", "options.rs"),
+    ("MAX_IQ_RATE", "source.rs"),
+    ("MAX_BANDWIDTH", "native/pluto.rs"),
     ("MAX_FFT", "engine.rs"),
     ("MAX_FPS", "engine.rs"),
     ("PLOT_POINTS", "decoder.rs"),

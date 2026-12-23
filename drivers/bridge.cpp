@@ -23,13 +23,16 @@ static void release(Socket fd) { close(fd); }
 #include <algorithm>
 #include <cstdint>
 #include <atomic>
+#include <fstream>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 
-SDRPP_MOD_INFO = {"sdr_rs_bridge", "sdr-rs tuning and return", "sdr-rs contributors", 0, 11, 0, 17};
+SDRPP_MOD_INFO = {"sdr_rs_bridge", "sdr-rs tuning and return", "sdr-rs contributors", 0, 17, 0, 66};
 namespace {
 class Bridge final : public ModuleManager::Instance {
     const std::string suffix;
+    const std::string livePort;
     Socket fd = invalid;
     ImGuiID hook = 0;
     std::atomic<uint32_t> generation{0};
@@ -124,14 +127,30 @@ class Bridge final : public ModuleManager::Instance {
 
   public:
     explicit Bridge(const std::string& id)
-        : suffix(id.rfind("sdr-rs bridge_", 0) == 0 ? id.substr(13) : "") {}
+        : suffix(id.rfind("sdr-rs bridge_", 0) == 0 ? id.substr(13) : ""),
+          livePort(id.rfind("sdr-rs bridge@", 0) == 0 ? id.substr(14) : "") {}
     ~Bridge() override { disable(); }
     void postInit() override { enable(); }
     void enable() override {
         if (fd != invalid)
             return;
-        auto p = std::getenv(("SDR_RS_BRIDGE_PORT" + suffix).c_str());
-        auto route = std::getenv(("SDR_RS_BRIDGE_RETURN" + suffix).c_str());
+        const char* p = std::getenv(("SDR_RS_BRIDGE_PORT" + suffix).c_str());
+        const char* route = std::getenv(("SDR_RS_BRIDGE_RETURN" + suffix).c_str());
+        // Runtime additions get a unique listener. Keep startup environment
+        // variables immutable while existing streams are running.
+        std::string liveMode;
+        if (!livePort.empty()) {
+            const char* root = std::getenv("SDR_RS_INSTANCE_DIR");
+            if (!root || livePort.size() > 5 || livePort.find_first_not_of("0123456789") != std::string::npos)
+                return;
+            std::ifstream file(std::filesystem::path(root) / ("route-" + livePort));
+            if (!std::getline(file, liveMode)) return;
+            p = livePort.c_str();
+            route = liveMode.c_str();
+        }
+        failed = false;
+        name.clear();
+        used = 0;
         if (!p || !route)
             return;
         sockaddr_in addr{};

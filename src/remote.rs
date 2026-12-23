@@ -189,10 +189,29 @@ impl DeviceMenu {
         }
         if c.kind == Input::Native && c.address == "hackrf" {
             return Ok(Self {
+                rates: vec![
+                    2_000_000, 4_000_000, 5_000_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000,
+                ],
                 widths: vec![
                     1750000, 2500000, 3500000, 5000000, 5500000, 6000000, 7000000, 8000000,
                     9000000, 10000000, 12000000, 14000000, 15000000, 20000000, 24000000, 28000000,
                 ],
+                ..Default::default()
+            });
+        }
+        if c.kind == Input::Native && matches!(c.address.as_str(), "plutosdr" | "pluto-ip") {
+            return Ok(Self {
+                rates: (2..=122).map(|i| i * 500_000).chain([61_440_000]).collect(),
+                widths: (2..=104).map(|i| i * 500_000).collect(),
+                ..Default::default()
+            });
+        }
+        #[cfg(not(target_os = "android"))]
+        if c.kind == Input::Native
+            && matches!(c.address.as_str(), "airspy" | "airspyhf" | "hydrasdr")
+        {
+            return Ok(Self {
+                rates: crate::native::discover::air_rates(c)?,
                 ..Default::default()
             });
         }
@@ -318,9 +337,22 @@ fn lime_server_only_reconfigures_paths_before_start() -> Result<()> {
     assert!(!c.bias_tee);
     Ok(())
 }
+pub(crate) fn chosen_rate(rates: &[u32], index: i32, running: bool) -> Option<u32> {
+    if running {
+        return None;
+    }
+    let rate = *rates.get(usize::try_from(index).ok()?)?;
+    crate::source::validate_rate(rate).ok()?;
+    Some(rate)
+}
 pub fn selectable_rate(c: &SourceConfig) -> bool {
     lime(c)
-        || (c.kind == Input::Native && matches!(c.address.as_str(), "usrp" | "bladerf"))
+        || (c.kind == Input::Native
+            && (matches!(
+                c.address.as_str(),
+                "usrp" | "bladerf" | "hackrf" | "plutosdr" | "pluto-ip"
+            ) || (!cfg!(target_os = "android")
+                && matches!(c.address.as_str(), "airspy" | "airspyhf" | "hydrasdr"))))
         || matches!(
             c.kind,
             Input::Soapy | Input::Rtl | Input::RtlTcp | Input::Demo
@@ -587,11 +619,9 @@ impl Server {
                 self.dc_block = b;
                 return Ok(false);
             }
-            (RATE_LABEL, Int(i)) if !self.running && selectable_rate(c) => {
-                c.rate = *self
-                    .rates(c)
-                    .get(usize::try_from(i)?)
-                    .context("Invalid sample rate selection")?;
+            (RATE_LABEL, Int(i)) if selectable_rate(c) => {
+                c.rate = chosen_rate(self.rates(c), i, self.running)
+                    .context("Invalid sample rate selection or receiver running")?;
                 return Ok(false);
             }
             ("RX channel", Int(n @ 0..=1)) if lime(c) && !self.running => {
@@ -835,5 +865,50 @@ fn remote_capabilities_validate_indices_and_preserve_local_settings() -> Result<
     assert!(s.apply(&mut c, Action(AGC.into(), Bool(true)))?);
     assert!(c.hardware.stages.is_empty() && c.bias_tee);
     parse(&s.menu(&c, c.rate)?)?;
+    Ok(())
+}
+
+#[test]
+fn stopped_native_menus_offer_and_enforce_device_rates() -> Result<()> {
+    for id in ["plutosdr", "hackrf", "airspy", "airspyhf", "hydrasdr"] {
+        let mut cfg = SourceConfig {
+            kind: Input::Native,
+            address: id.into(),
+            ..Default::default()
+        };
+        let device = if matches!(id, "plutosdr" | "hackrf") {
+            DeviceMenu::read(&cfg)?
+        } else {
+            DeviceMenu {
+                rates: vec![768000, 2500000],
+                ..Default::default()
+            }
+        };
+        let mut server = Server {
+            device,
+            ..Default::default()
+        };
+        if id == "plutosdr" {
+            assert_eq!(server.device.rates.last(), Some(&61_440_000));
+            assert_eq!(server.device.widths.last(), Some(&52_000_000));
+            assert!(crate::source::validate_rate(61_440_001).is_err());
+        }
+        let rate = server.device.rates[1];
+        let offered = |s: &Server, c: &SourceConfig| -> Result<bool> {
+            Ok(parse(&s.menu(c, c.rate)?)?
+                .iter()
+                .any(|w| w.args.first() == Some(&Text(RATE_LABEL.into()))))
+        };
+        assert!(offered(&server, &cfg)?);
+        let action = |i| Action(RATE_LABEL.into(), Int(i));
+        assert!(!server.apply(&mut cfg, action(1))?);
+        assert_eq!(cfg.rate, rate);
+        assert!(server.apply(&mut cfg, action(-1)).is_err());
+        assert!(server.apply(&mut cfg, action(999)).is_err());
+        server.running = true;
+        assert!(!offered(&server, &cfg)?);
+        assert!(server.apply(&mut cfg, action(0)).is_err());
+        assert_eq!(cfg.rate, rate);
+    }
     Ok(())
 }

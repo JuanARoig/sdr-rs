@@ -43,7 +43,7 @@ theorem wrapsAfterLast {lo hi step n : Nat}
   unfold advance
   split <;> omega
 
-theorem sampleDeadline {rate ms : Nat} (r : rate ≤ 50000000) (t : ms ≤ 60000) :
+theorem sampleDeadline {rate ms : Nat} (r : rate ≤ 61440000) (t : ms ≤ 60000) :
     let ticks := ms * rate
     ticks + 999 < 2^64 ∧ ticks ≤ ((ticks+999)/1000)*1000 ∧
       ((ticks+999)/1000)*1000 < ticks + 1000 := by

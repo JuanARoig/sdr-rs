@@ -32,13 +32,17 @@ Run `python3 tools/adapters.py` to list the installed adapters. The default fold
 
 For SDR++ modules see [Plugins](plugins.md). For launch options see [Running sdr-rs from scripts](commands.md).
 
-Select the original receiver in SDR++ before importing a profile. Use **Preview profile** to check the channels, lists and receiver settings. **Apply profile** replaces the current channels and lists. **Undo profile import** restores the previous profile during the same session.
+Select the original receiver in SDR++ before importing a profile. Use **Preview profile** to check the channels, lists and receiver settings. **Apply profile** replaces the current channels and lists. **Undo profile import** restores the previous profile during the same session. The preview names skipped modules and lists settings that need attention. Disabled radios and decoders stay disabled. An explicit profile without radios opens in spectrum view. Choose recording paths and network destinations locally.
 
 ## Controls
 
 Under **Controls->Spectrum and waterfall**, choose **Default**, **Dark**, **Light** or **High contrast**. On iPad, the **Theme** menu offers Default, Dark and Light.
 
-Drag the right edge of Controls to change its width. Drag a heading to reorder sections. **Lock menu order** prevents accidental moves. **Separate instance panels** gives each receiver and recorder its own heading. F1 or Shift+F10 toggles Controls. Home toggles the waterfall.
+Drag the right edge of Controls to change its width. Turn on **Separate instance panels** to give each receiver, recorder, decoder and desktop plugin its own heading. Open **Channel settings** under a receiver to change its mode, filters and speaker output without selecting it. Drag any heading between other sections or use **Up** and **Down**. **Lock menu order** prevents accidental moves. F1 or Shift+F10 toggles Controls. Home toggles the waterfall.
+
+On small screens, **More** holds the channel controls. Start, Stop, Mute and the frequency stay on screen. When editing a bookmark, press **Apply** to save it. **Cancel** or Escape discards the edit.
+
+The desktop and Android apps support up to 33 recorders and 33 decoders each, including the main instances. The profile preview shows how many slots the import uses.
 
 Remove the last receiver with the minus button to view the spectrum and record baseband I/Q without demodulating audio. Press **+** to restore the receiver.
 
@@ -46,9 +50,11 @@ Drag the divider below the frequency scale to resize the spectrum and waterfall.
 
 **Long waterfall history** combines neighboring bins at large FFT sizes to keep 768 rows. The spectrum retains every bin. The maximum FFT request is 240 updates per second. The display settings show the actual rate and skipped updates.
 
-On desktop and Android, select **FM deviation follows bandwidth** to use half the filter width. **Match audio rate (up to 192 kHz)** locks the RAW passband to the monitor rate. Above 48 kHz the monitor takes I and Q directly from the selected part of the captured spectrum. Use a stereo output with the selected rate. Demodulated audio recordings and audio plugins stay at 48 kHz. Imported SDR++ radios use both settings. Use a full-band I/Q recording for the original sample rate.
+On desktop and Android, select **FM deviation follows bandwidth** to use half the filter width. **Match audio rate (up to 192 kHz)** locks the RAW passband to the monitor rate. Above 48 kHz the monitor takes I and Q directly from the selected part of the captured spectrum. Use a stereo output with the selected rate. The channel panel shows the monitor rate during playback. Audio recordings, audio plugins and SDR++ audio returns use 48 kHz. Imported SDR++ radios use both settings. Use a full-band I/Q recording for the original sample rate.
 
-For a bladeRF or a USRP with a numeric RX channel, select **Read device controls** before starting. The available sample rates and filters depend on the receiver. For a USRP the list also includes antennas and clock sources. Set the sample rate before starting reception. A remote SDR++ client can select the advertised receiver controls. Local paths and antenna power stay under local control.
+For a bladeRF or a USRP with a numeric RX channel, select **Read device controls** before starting. The available sample rates and filters depend on the receiver. For a USRP the list also includes antennas and clock sources. Set the sample rate before starting reception. A remote SDR++ client can select the advertised receiver controls. Before starting reception, it can also select sample rates for native HackRF and PlutoSDR sources. On desktop, Airspy, Airspy HF+ and HydraSDR report their available rates through the driver.
+
+PlutoSDR offers 1 to 61 MS/s in 0.5 MS/s steps and a top rate of 61.44 MS/s. The RF filter is limited to 52 MHz. Choose a rate the connection can sustain. Local paths and antenna power stay under local control.
 
 To change the primary TCP or UDP outputs during reception, edit the destination and press **Apply destinations**. Clear a destination to stop it. If a connection fails, the old outputs keep running.
 

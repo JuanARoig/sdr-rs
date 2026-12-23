@@ -309,22 +309,182 @@ fn paths() -> Result<(PathBuf, PathBuf)> {
     let plugins = trusted("SDR_RS_MODULES", plugins)?;
     Ok((bin, plugins))
 }
+fn module_file(root: &std::path::Path, id: &str) -> PathBuf {
+    let name = format!("{id}.{}", std::env::consts::DLL_EXTENSION);
+    let built_in = root.join(&name);
+    if built_in.is_file() {
+        return built_in;
+    }
+    adapters()
+        .map(|dir| dir.join("modules").join(&name))
+        .unwrap_or(built_in)
+}
+
+#[cfg(feature = "gui")]
+fn library_matches(bytes: &[u8], arch: &str, os: &str) -> bool {
+    if bytes.len() < 64 {
+        return false;
+    }
+    let (mach, pe, elf): (u32, u16, u16) = match arch {
+        "x86_64" => (0x01000007, 0x8664, 62),
+        "aarch64" => (0x0100000c, 0xaa64, 183),
+        "x86" => (7, 0x14c, 3),
+        "arm" => (12, 0x1c4, 40),
+        _ => return false,
+    };
+    match os {
+        "macos" => {
+            let magic = u32::from_be_bytes(bytes[..4].try_into().unwrap());
+            if matches!(magic, 0xcafebabe | 0xcafebabf) {
+                let count = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize;
+                let size = if magic == 0xcafebabe { 20 } else { 32 };
+                (1..=64).contains(&count)
+                    && bytes.len() >= 8 + size * count
+                    && bytes[8..]
+                        .chunks_exact(size)
+                        .take(count)
+                        .any(|row| row[..4] == mach.to_be_bytes())
+            } else {
+                matches!(magic, 0xcffaedfe | 0xcefaedfe) && bytes[4..8] == mach.to_le_bytes()
+            }
+        }
+        "windows" => {
+            let off = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+            bytes.starts_with(b"MZ")
+                && bytes.get(off..).is_some_and(|data| {
+                    data.starts_with(b"PE\0\0") && data.get(4..6) == Some(&pe.to_le_bytes())
+                })
+        }
+        _ => bytes.starts_with(b"\x7fELF") && bytes[5] == 1 && bytes[18..20] == elf.to_le_bytes(),
+    }
+}
+#[cfg(feature = "gui")]
+fn check_library(file: &std::path::Path) -> Result<()> {
+    use std::io::Read;
+    let mut head = vec![];
+    ensure!(
+        file.is_absolute() && file.is_file(),
+        "Missing {}",
+        file.display()
+    );
+    fs::File::open(file)?.take(65536).read_to_end(&mut head)?;
+    ensure!(
+        library_matches(&head, std::env::consts::ARCH, std::env::consts::OS),
+        "{} needs a {} library built for {}",
+        file.display(),
+        std::env::consts::ARCH,
+        std::env::consts::OS
+    );
+    Ok(())
+}
+#[cfg(feature = "gui")]
+pub(crate) fn install_module(file: &std::path::Path) -> Result<String> {
+    let (_, root) = paths()?;
+    let id = file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("Missing module ID")?;
+    ensure!(
+        file.extension().and_then(|s| s.to_str()) == Some(std::env::consts::DLL_EXTENSION)
+            && !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !id.ends_with("_source"),
+        "Choose an SDR++ processing or output module with its original filename"
+    );
+    check_library(file)?;
+    let target = adapters()
+        .context("No local adapter directory")?
+        .join("modules");
+    ensure!(
+        !root.join(file.file_name().unwrap()).exists(),
+        "This module is already in the runtime"
+    );
+    fs::create_dir_all(&target)?;
+    let path = target.join(file.file_name().unwrap());
+    let mut src = fs::File::open(file)?;
+    let mut dst = fs::File::create_new(&path)
+        .context("Use a new module name or remove the installed copy first")?;
+    if let Err(err) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+        drop(dst);
+        let _ = fs::remove_file(path);
+        return Err(err.into());
+    }
+    Ok(id.to_owned())
+}
+#[cfg(feature = "gui")]
+pub(crate) fn preflight(list: &[String], mode: &str, channels: usize) -> Result<String> {
+    let (bin, root) = paths()?;
+    ensure!(bin.is_file(), "Missing SDR++ executable");
+    let _ = launch(&bin, &mut serde_json::json!({}))?;
+    if let Some(dir) = runtime()? {
+        check_library(&dir.join("Frameworks").join(format!(
+            "{}sdrpp_core.{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_EXTENSION
+        )))?;
+    }
+    check_library(&root.join(format!(
+        "network_source.{}",
+        std::env::consts::DLL_EXTENSION
+    )))?;
+    module_plan(&root, &[], list)?;
+    for spec in list {
+        let (id, _) = spec.split_once('=').context("Missing instance name")?;
+        check_library(&module_file(&root, id))?;
+    }
+    super::bridge::routes(mode, channels)?;
+    let panel = panel_path();
+    let bridge = bridge_path();
+    if let Some(path) = &panel {
+        check_library(path)?;
+    }
+    if let Some(path) = &bridge {
+        check_library(path)?;
+    }
+    ensure!(
+        bridge.is_some() || mode.trim().is_empty(),
+        "Sample returns require the bridge. Run tools/adapters.py --setup or clear SDR++ returns."
+    );
+    let mut msg = format!(
+        "{} selected modules checked for {}. Folder {}",
+        list.len(),
+        std::env::consts::ARCH,
+        root.display()
+    );
+    if panel.is_none() {
+        msg.push_str(" Separate window only. Install the panel for live instance changes.");
+    }
+    if bridge.is_none() {
+        msg.push_str(" One-way input only. Install the bridge for tuning and returns.");
+    }
+    if panel.is_some() && bridge.is_some() {
+        msg.push_str(" Panel and bridge found.");
+    }
+    Ok(msg)
+}
+
 #[cfg(feature = "gui")]
 pub(crate) fn installed() -> Result<Vec<String>> {
     let (_, root) = paths()?;
     let mut ids = Vec::new();
-    for entry in std::fs::read_dir(root)? {
-        let path = entry?.path();
-        if path.extension().and_then(|s| s.to_str()) == Some(std::env::consts::DLL_EXTENSION)
-            && path.is_file()
-            && let Some(id) = path.file_stem().and_then(|s| s.to_str())
-            && !id.ends_with("_source")
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            ids.push(id.to_owned());
+    let extra = adapters()
+        .map(|dir| dir.join("modules"))
+        .filter(|d| d.is_dir());
+    for folder in std::iter::once(root).chain(extra) {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.extension().and_then(|s| s.to_str()) == Some(std::env::consts::DLL_EXTENSION)
+                && path.is_file()
+                && let Some(id) = path.file_stem().and_then(|s| s.to_str())
+                && !id.ends_with("_source")
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                ids.push(id.to_owned());
+            }
         }
     }
     ids.sort();
+    ids.dedup();
     Ok(ids)
 }
 /// C++ decoder/sink modules use the original host ABI. The child gets a
@@ -334,7 +494,10 @@ fn module_plan(
     old: &[String],
     new: &[String],
 ) -> Result<serde_json::Value> {
-    ensure!(new.len() <= 16, "Up to 16 companion modules");
+    ensure!(
+        new.len() <= crate::options::MAX_INSTANCES,
+        "Up to 32 companion modules"
+    );
     let mut names = std::collections::BTreeSet::new();
     let mut add = vec![];
     for item in new {
@@ -354,12 +517,7 @@ fn module_plan(
         if old.contains(item) {
             continue;
         }
-        ensure!(
-            !old.iter()
-                .any(|s| s.split_once('=').is_some_and(|(_, n)| n == name)),
-            "Changing a module under the same name requires restarting"
-        );
-        let path = root.join(format!("{id}.{}", std::env::consts::DLL_EXTENSION));
+        let path = module_file(root, id);
         ensure!(
             path.is_absolute() && path.is_file(),
             "Missing companion module {}",
@@ -393,8 +551,39 @@ fn running_companion_keeps_existing_module_names() {
         assert!(module_plan(&root, &old, &[item.into()]).is_err());
     }
 }
+// Stage new connections before the companion swaps modules. Reuse each
+// unaffected socket, including its queue, tuning generation and sample clock.
+#[derive(Default)]
+struct Routes {
+    requested: Vec<(usize, String)>,
+    additions: Vec<(usize, super::bridge::Bridge)>,
+}
+impl Routes {
+    fn commit(self, current: &mut Vec<(usize, super::bridge::Bridge)>) {
+        current.retain_mut(|(target, b)| {
+            let Some((id, _)) = self.requested.iter().find(|(_, mode)| *mode == b.mode) else {
+                return false;
+            };
+            if self.additions.iter().any(|(_, next)| next.mode == b.mode) {
+                return false;
+            }
+            if *id != *target {
+                b.reassign();
+                *target = *id;
+            }
+            true
+        });
+        current.extend(self.additions);
+    }
+}
+struct Pending {
+    started: std::time::Instant,
+    previous: Vec<String>,
+    mode: String,
+    routes: Routes,
+}
 pub(crate) struct Companion {
-    pending: Option<(std::time::Instant, Vec<String>)>,
+    pending: Option<Pending>,
     pub(crate) bridges: Vec<(usize, super::bridge::Bridge)>,
     host: Host,
     sink: crate::stream::Sink,
@@ -412,10 +601,11 @@ impl Companion {
             return Ok(None);
         }
         ensure!(
-            list.len() <= 16 && !cfg!(target_os = "android"),
-            "Use at most 16 desktop modules"
+            list.len() <= crate::options::MAX_INSTANCES && !cfg!(target_os = "android"),
+            "Use at most 32 desktop modules"
         );
         let (bin, dir) = paths()?;
+        module_plan(&dir, &[], list)?;
         let mut modules = Vec::new();
         let mut instances = serde_json::Map::new();
         for spec in
@@ -429,7 +619,7 @@ impl Companion {
                     && !instances.contains_key(label),
                 "Invalid or duplicate module instance"
             );
-            let file = dir.join(format!("{id}.{}", std::env::consts::DLL_EXTENSION));
+            let file = module_file(&dir, id);
             ensure!(file.is_file(), "Missing {}", file.display());
             if !modules.contains(&file) {
                 modules.push(file);
@@ -536,47 +726,119 @@ impl Companion {
             bridges,
         }))
     }
-    pub fn change(&mut self, old: &[String], new: &[String]) -> Result<()> {
+    pub fn change(
+        &mut self,
+        old: &[String],
+        new: &[String],
+        mode: &str,
+        channels: usize,
+    ) -> Result<()> {
         ensure!(
             self.pending.is_none(),
             "Waiting for the previous module update"
         );
         let dir = &self.host.dir;
-        ensure!(
-            dir.join("ready").exists(),
-            "Live changes require an updated embedded panel. Restart to apply changes without one"
-        );
-        let plan = module_plan(&paths()?.1, old, new)?;
-        if plan["add"] == serde_json::json!([]) && plan["remove"] == serde_json::json!([]) {
+        let mut plan = module_plan(&paths()?.1, old, new)?;
+        let mut routes = Routes::default();
+        if !self.bridges.is_empty() || !mode.trim().is_empty() {
+            routes.requested = super::bridge::routes(mode, channels)?;
+        }
+        for (_, b) in &self.bridges {
+            if let Some(name) = b.mode.strip_prefix("audio=")
+                && old
+                    .iter()
+                    .any(|s| s.split_once('=').is_some_and(|(_, n)| n == name) && !new.contains(s))
+            {
+                ensure!(
+                    !routes.requested.iter().any(|(_, m)| m == &b.mode),
+                    "Detach the return for {name} before replacing its source"
+                );
+            }
+        }
+        for (target, route) in &routes.requested {
+            if self
+                .bridges
+                .iter()
+                .any(|(_, b)| b.mode == *route && !b.disconnected)
+            {
+                continue;
+            }
+            let path = bridge_path()
+                .filter(|p| p.is_absolute() && p.is_file())
+                .context("Install the bridge before adding a return")?;
+            let b = super::bridge::Bridge::live(dir, route)?;
+            plan["add"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"name":b.label,"path":path,"id":"sdr_rs_bridge"}));
+            routes.additions.push((*target, b));
+        }
+        for (_, b) in &self.bridges {
+            if b.disconnected || !routes.requested.iter().any(|(_, m)| m == &b.mode) {
+                plan["remove"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, b.label.clone().into());
+            }
+        }
+        let add = plan["add"].as_array().unwrap();
+        let remove = plan["remove"].as_array().unwrap();
+        if add.is_empty() && remove.is_empty() {
+            routes.commit(&mut self.bridges);
             return Ok(());
         }
+        let ready = fs::read_to_string(dir.join("ready")).context(
+            "Live module changes require the panel adapter. Stop first if using a separate window",
+        )?;
+        if ready.trim() != "2" {
+            ensure!(
+                routes.additions.is_empty() && !add.iter().any(|a| remove.contains(&a["name"])),
+                "Update the panel and bridge adapters for replacement and routing"
+            );
+        }
+        ensure!(
+            !dir.join("result").exists() && !dir.join("change.json").exists(),
+            "Unconfirmed module update. Restart the companion"
+        );
         fs::write(dir.join("change.tmp"), serde_json::to_vec(&plan)?)?;
         fs::rename(dir.join("change.tmp"), dir.join("change.json"))?;
-        self.pending = Some((std::time::Instant::now(), old.to_vec()));
+        self.pending = Some(Pending {
+            started: std::time::Instant::now(),
+            previous: old.to_vec(),
+            mode: mode.to_owned(),
+            routes,
+        });
         Ok(())
+    }
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
     }
     pub fn confirmed_count(&self, requested: usize) -> usize {
         self.pending
             .as_ref()
-            .map_or(requested, |(_, prev)| prev.len())
+            .map_or(requested, |p| p.previous.len())
     }
-    pub fn update_result(&mut self) -> Option<(Vec<String>, String)> {
-        let (when, old) = self.pending.as_ref()?;
-        let file = self.host.dir.join("result");
-        if when.elapsed() < Duration::from_millis(50) {
+    pub fn update_result(&mut self) -> Option<std::result::Result<String, (Vec<String>, String)>> {
+        let pending = self.pending.as_ref()?;
+        if pending.started.elapsed() < Duration::from_millis(10) {
             return None;
         }
+        let file = self.host.dir.join("result");
         let msg = match fs::read_to_string(&file) {
             Ok(s) => {
                 let _ = fs::remove_file(file);
                 s
             }
-            Err(_) if when.elapsed() < Duration::from_secs(10) => return None,
-            Err(_) => "No response to module change. Restart the companion".to_string(),
+            Err(_) if pending.started.elapsed() < Duration::from_secs(10) => return None,
+            Err(_) => "No response to module change. Restart the companion".into(),
         };
-        let previous = old.clone();
-        self.pending = None;
-        (!msg.is_empty()).then_some((previous, msg))
+        let pending = self.pending.take().unwrap();
+        if msg.is_empty() {
+            pending.routes.commit(&mut self.bridges);
+            Some(Ok(pending.mode))
+        } else {
+            Some(Err((pending.previous, msg)))
+        }
     }
     pub fn push(&mut self, iq: &[C]) -> Result<bool> {
         ensure!(
@@ -585,4 +847,109 @@ impl Companion {
         );
         Ok(self.sink.iq(iq))
     }
+}
+
+#[cfg(all(test, feature = "gui"))]
+#[test]
+fn check_desktop_module_headers_without_loading_code() {
+    let mut header = [0u8; 80];
+    header[..4].copy_from_slice(b"\x7fELF");
+    header[5] = 1;
+    header[18] = 62;
+    assert!(library_matches(&header, "x86_64", "linux"));
+    assert!(!library_matches(&header, "aarch64", "linux"));
+    header.fill(0);
+    header[..4].copy_from_slice(&0xcafebabeu32.to_be_bytes());
+    header[7] = 1;
+    header[8..12].copy_from_slice(&0x0100000cu32.to_be_bytes());
+    assert!(library_matches(&header, "aarch64", "macos"));
+    header[7] = 255;
+    assert!(!library_matches(&header, "aarch64", "macos"));
+    header.fill(0);
+    header[..2].copy_from_slice(b"MZ");
+    header[60] = 64;
+    header[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+    assert!(library_matches(&header, "x86_64", "windows"));
+    assert!(!library_matches(&header[..63], "x86_64", "windows"));
+}
+
+#[test]
+fn planned_same_name_replacement_keeps_unrelated_instances() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("sdr-rs-plan-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join(format!("atv_decoder.{}", std::env::consts::DLL_EXTENSION)),
+        b"fixture",
+    )?;
+    let first = vec!["meteor_demodulator=East".into(), "radio=Voice".into()];
+    let edited = vec!["atv_decoder=East".into(), "radio=Voice".into()];
+    let plan = module_plan(&dir, &first, &edited)?;
+    assert_eq!(plan["remove"], serde_json::json!(["East"]));
+    assert_eq!(plan["add"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["add"][0]["id"], "atv_decoder");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+// Keep discovery independent of the developer's installed modules and avoid
+// mutating process-wide environment variables in the parallel test runner.
+#[cfg(all(test, feature = "gui"))]
+#[test]
+fn clean_desktop_module_install() -> Result<()> {
+    use std::env::{
+        consts::{DLL_EXTENSION, DLL_PREFIX},
+        current_exe,
+    };
+    if std::env::var_os("SDR_RS_INSTALL_FIXTURE").is_none() {
+        let dir = std::env::temp_dir().join(format!("sdr-rs-install-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let host = Host { dir, child: None };
+        let status = Command::new(current_exe()?)
+            .arg("clean_desktop_module_install")
+            .env("SDR_RS_INSTALL_FIXTURE", "1")
+            .env("SDR_RS_CPP_RUNTIME", &host.dir)
+            .env("SDR_RS_ADAPTER_DIR", host.dir.join("adapters"))
+            .env_remove("SDR_RS_BRIDGE_MODULE")
+            .env_remove("SDR_RS_PANEL_MODULE")
+            .status()?;
+        ensure!(status.success(), "Clean module installation failed");
+        return Ok(());
+    }
+    // Use just the native file header. No library is loaded in this test.
+    use std::io::Read;
+    let mut head = Vec::new();
+    fs::File::open(current_exe()?)?
+        .take(65536)
+        .read_to_end(&mut head)?;
+    let dir = runtime()?.unwrap();
+    for name in ["Resources", "Frameworks", "Plugins"] {
+        fs::create_dir(dir.join(name))?;
+    }
+    let core = dir
+        .join("Frameworks")
+        .join(format!("{DLL_PREFIX}sdrpp_core.{DLL_EXTENSION}"));
+    let mut core_bytes = head.clone();
+    core_bytes.extend_from_slice(b"SDR++ v1.3.2");
+    fs::write(&core, core_bytes)?;
+    fs::write(dir.join("runtime.json"), br#"{"version":"1.3.2"}"#)?;
+    let file = |id: &str| format!("{id}.{DLL_EXTENSION}");
+    fs::write(dir.join("Plugins").join(file("network_source")), &head)?;
+    let modules = ["meteor_demodulator=East".into(), "radio=Voice".into()];
+    assert!(preflight(&modules, "", 1).is_err());
+    for id in ["meteor_demodulator", "radio"] {
+        let from = dir.join(file(id));
+        fs::write(&from, &head)?;
+        assert_eq!(install_module(&from)?, id);
+        assert!(install_module(&from).is_err());
+    }
+    assert_eq!(installed()?, ["meteor_demodulator", "radio"]);
+    assert!(preflight(&modules, "", 1)?.contains("Separate window"));
+    assert!(preflight(&modules, "audio=Voice", 1).is_err());
+    for id in ["sdr_rs_view", "sdr_rs_bridge"] {
+        fs::write(adapters().unwrap().join(file(id)), &head)?;
+    }
+    assert!(preflight(&modules, "iq,audio=Voice", 1)?.contains("Panel and bridge"));
+    fs::write(core, b"SDR++ v1.3.1")?;
+    assert!(preflight(&modules, "", 1).is_err());
+    Ok(())
 }
