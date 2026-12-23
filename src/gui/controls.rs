@@ -1231,6 +1231,13 @@ impl Radio {
                     ui.small("NFM at center · AM −60 kHz · CW +85 kHz · WFM +245 kHz");
                 }
                 Input::Wav | Input::Raw => {
+                    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+                    if src.kind == Input::Wav
+                        && ui.button("Choose I/Q WAV in Files").clicked()
+                        && let Err(e) = self.usb.documents(91)
+                    {
+                        self.note = e.to_string();
+                    }
                     ui.label("File path or drop file");
                     let changed = ui.text_edit_singleline(&mut src.address).changed()
                         | picker::browse(ui, &mut src.address, false);
@@ -1771,6 +1778,21 @@ impl Radio {
         {
             let _ = session.commands.send(Control::Hardware(src.clone()));
         }
+        #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+        if ui
+            .add_enabled(
+                !live,
+                egui::Checkbox::new(
+                    &mut self.prefs.background,
+                    "Keep receiving with screen locked",
+                ),
+            )
+            .changed()
+            && self.prefs.background
+            && let Err(e) = self.usb.request_notifications()
+        {
+            self.note = e.to_string();
+        }
         #[cfg(feature = "audio")]
         if ui.checkbox(&mut s.audio, "Play audio").changed()
             && let Some(session) = &self.session
@@ -2108,6 +2130,18 @@ impl Radio {
         }
     }
     fn record_controls(&mut self, ui: &mut Ui) {
+        self.planning(ui);
+        #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+        if ui
+            .add_enabled(
+                self.session.is_none(),
+                egui::Button::new("Export WAV from app folder"),
+            )
+            .clicked()
+            && let Err(e) = self.usb.documents(92)
+        {
+            self.note = e.to_string();
+        }
         field(
             ui,
             "Recorder name",

@@ -53,9 +53,23 @@ struct Spectrum: View {
   let hz: Int
   let mode: Int
   let bandwidth: Int
+  let step: Int
   let tune: (Int) -> Void
-  private var center: Int { Int(sdr_capture_center(UInt32(hz))) }
+  @State private var zoom = 1.0
+  @GestureState private var magnification = 1.0
+  @State private var origin: Int?
+  @State private var pinching = false
+  private var capture: Int { Int(sdr_capture_center(UInt32(hz))) }
   private let span = 1_024_000
+  private var visibleSpan: Int { Int(Double(span) / min(16, max(1, zoom * magnification))) }
+  private var center: Int {
+    let margin = (span - visibleSpan) / 2
+    return min(capture + margin, max(capture - margin, hz))
+  }
+  private func x(_ width: CGFloat, _ bin: Int) -> CGFloat {
+    let delta = capture - span / 2 - center + bin * span / Trace.width
+    return width * (0.5 + CGFloat(delta) / CGFloat(visibleSpan))
+  }
 
   var body: some View {
     GeometryReader { frame in
@@ -63,15 +77,15 @@ struct Spectrum: View {
       let h = usable * CGFloat(min(0.9, max(0.1, split)))
       Canvas { c, size in
         let w = size.width
-        let marker = w * (0.5 + CGFloat(hz - center) / CGFloat(span))
+        let marker = w * (0.5 + CGFloat(hz - center) / CGFloat(visibleSpan))
         let shift = CGFloat(sdr_channel_shift(UInt32(mode), UInt32(bandwidth)))
-        let passband = marker + w * shift / CGFloat(span)
-        let bw = max(2, w * CGFloat(bandwidth) / CGFloat(span))
+        let passband = marker + w * shift / CGFloat(visibleSpan)
+        let bw = max(2, w * CGFloat(bandwidth) / CGFloat(visibleSpan))
         let mint = appearance == 1 ? Color(red: 0, green: 0.39, blue: 0.34) : Color(red: 0.28, green: 0.93, blue: 0.80)
         let ticks = w < 550 ? 4 : 8
         for n in 0...ticks {
           let x = w * CGFloat(n) / CGFloat(ticks)
-          let mhz = Double(center - span / 2 + span * n / ticks) / 1e6
+          let mhz = Double(center - visibleSpan / 2 + visibleSpan * n / ticks) / 1e6
           rule(&c, x, 0, x, h, .primary.opacity(0.13))
           label(&c, String(format: "%.3f", mhz), min(w - 30, max(30, x)), h + 14)
         }
@@ -81,7 +95,7 @@ struct Spectrum: View {
           label(&c, "-\(step*20)", 20, y - 9)
         }
         if let image = trace.image {
-          let rect = CGRect(x: 0, y: h + 29, width: w, height: max(0, size.height - h - 29))
+          let rect = CGRect(x: x(w, 0), y: h + 29, width: x(w, Trace.width) - x(w, 0), height: max(0, size.height - h - 29))
           c.draw(Image(decorative: image, scale: 1), in: rect)
         }
         c.fill(
@@ -89,12 +103,12 @@ struct Spectrum: View {
           with: .color(mint.opacity(0.11)))
         var signal = Path()
         for (n, db) in trace.levels.enumerated() {
-          let p = CGPoint(x: w * CGFloat(n) / CGFloat(Trace.width), y: h * CGFloat(-db) / 100)
+          let p = CGPoint(x: x(w, n), y: h * CGFloat(-db) / 100)
           if n == 0 { signal.move(to: p) } else { signal.addLine(to: p) }
         }
         c.stroke(signal, with: .color(appearance == 1 ? .blue : .cyan), lineWidth: 1.25)
-        signal.addLine(to: CGPoint(x: w, y: h))
-        signal.addLine(to: CGPoint(x: 0, y: h))
+        signal.addLine(to: CGPoint(x: x(w, Trace.width), y: h))
+        signal.addLine(to: CGPoint(x: x(w, 0), y: h))
         c.fill(signal, with: .color(.cyan.opacity(0.11)))
         rule(&c, marker, 0, marker, h, mint)
         if let y = pointerY, y >= h + 29, dragStart == nil {
@@ -107,9 +121,26 @@ struct Spectrum: View {
       .background(appearance == 1 ? Color.white : (appearance == 2 ? Color.black : Color(red: 0.023, green: 0.06, blue: 0.106)))
       .clipShape(RoundedRectangle(cornerRadius: 16))
       .onTapGesture { point in
-        let delta = (point.x / max(frame.size.width, 1) - 0.5) * CGFloat(span)
-        tune(center + Int(delta.rounded()))
+        let delta = (point.x / max(frame.size.width, 1) - 0.5) * CGFloat(visibleSpan)
+        tune(Int((Double(center) + Double(delta)).rounded() / 1000.0 + 0.5) * 1000)
       }
+      .simultaneousGesture(
+        MagnifyGesture().updating($magnification) { value, state, _ in state = value.magnification }
+          .onChanged { _ in pinching = true }
+          .onEnded { value in
+            zoom = min(16, max(1, zoom * value.magnification))
+            pinching = false
+          })
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 10)
+          .onChanged { value in
+            guard !pinching, abs(value.translation.width) > abs(value.translation.height) else { return }
+            let start = origin ?? hz
+            origin = start
+            let next = RadioLibrary.drag(start, value.translation.width, frame.size.width, visibleSpan, step)
+            if next != hz { tune(next) }
+          }
+          .onEnded { _ in origin = nil })
       .onContinuousHover { phase in
         if case let .active(point) = phase { pointerY = point.y } else { pointerY = nil }
       }

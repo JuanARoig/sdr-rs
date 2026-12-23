@@ -171,11 +171,37 @@ mod model_comparison {
     fn lean_vs_rust() {
         let path = std::path::Path::new("verification/logs/vectors.txt");
         let (mut rings, mut tunings, mut centers) = (0, 0, 0);
+        let (mut history, mut jobs, mut media) = (0, 0, 0);
         let (mut rates, mut returns) = (0, 0);
         for row in std::fs::read_to_string(path).unwrap().lines() {
             let v = row.split_whitespace().collect::<Vec<_>>();
             let n = |i: usize| v[i].parse::<u64>().unwrap();
             match v[0] {
+                "h" => {
+                    let (skip, keep) = crate::replay::retention(n(1) as usize, n(2) as usize);
+                    assert_eq!((skip, keep), (n(3) as usize, n(4) as usize), "{row}");
+                    history += 1;
+                }
+                "j" => {
+                    let last = (n(3) > 0).then(|| n(3) as i64);
+                    assert_eq!(
+                        crate::schedule::due(100, n(1) as u32, n(2) as i64, last),
+                        v[4] == "true",
+                        "{row}"
+                    );
+                    jobs += 1;
+                }
+                "m" => {
+                    use crate::android_usb::Media;
+                    let actual = match crate::android_usb::media(n(1) as i32) {
+                        Media::Stop => 0,
+                        Media::Idle => 1,
+                        Media::Audio(false) => 2,
+                        Media::Audio(true) => 3,
+                    };
+                    assert_eq!(actual, n(2), "{row}");
+                    media += 1;
+                }
                 "s" => {
                     let menu = [
                         7999, 8000, 768000, 2048000, 50000000, 61440000, 64000000, 64000001,
@@ -247,6 +273,10 @@ mod model_comparison {
                 _ => panic!("unknown reference {row}"),
             }
         }
+        assert_eq!((history, jobs, media), (297, 120, 8));
+        println!(
+            "matched Lean: {history} history windows, {jobs} scheduled starts and {media} Android commands"
+        );
         assert_eq!((rates, returns), (20, 2312));
         println!("matched Lean: {rates} sample rates, {returns} recording decisions");
         println!("matched Lean: {rings} ring windows, {tunings} tunings, {centers} iPad centers");

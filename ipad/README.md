@@ -8,7 +8,11 @@ Use an M-series iPad running iPadOS 26 or later and an RTL2832U receiver support
 2. Attach the antenna and plug the SDR into the iPad with a USB-C adapter.
 3. Open sdr-rs, select **RTL-SDR USB** and **WFM**, then tap **Start**. The default frequency is 99.9 MHz.
 
-Tap the frequency to enter MHz. Use the step buttons or tap the spectrum to tune. Choose **Record** to save audio or I/Q as a WAV file under Files > On My iPad > sdr-rs. Stop reception before unplugging the receiver. The app stops when it enters the background.
+Tap the frequency to enter MHz. Tap the spectrum to tune, drag horizontally to change frequency in steps or pinch to zoom. Drag the divider to change the waterfall height. Use **Bookmarks** to name and recall a frequency and mode.
+
+Tap **Audio** or **I/Q** to start a WAV recording. **Instant replay** can keep the last 15 to 60 seconds for saving. Stop reception and open **Recordings** to play, share or delete a file. The same recordings appear in Files under On My iPad > sdr-rs.
+
+Stop reception before unplugging the receiver. The app stops when it enters the background.
 
 The driver handles USB transfers. sdr-rs reads I/Q directly from its shared memory at 1.024 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
 

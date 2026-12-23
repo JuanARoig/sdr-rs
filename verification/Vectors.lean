@@ -1,9 +1,21 @@
+import Radio.History
 import Radio.Delivery
 import Radio.Operation
 import Radio.Bindings
 open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 
 def main : IO Unit := do
+  for cap in [0:9] do
+    for bytes in [0:33] do
+      let (skip,keep) := Radio.History.retain cap bytes
+      IO.println s!"h {cap} {bytes} {skip} {keep}"
+  for duration in [0,1,15,86400] do
+    for now in [99,100,101,114,115,86500] do
+      for last in [0,1,99,100,101] do
+        let ready := Radio.History.due 100 duration now last
+        IO.println s!"j {duration} {now} {last} {ready}"
+  for status in [0:8] do
+    IO.println s!"m {status} {Radio.History.command status}"
   for running in [false,true] do
     for i in [0:10] do
       let r := Radio.Delivery.chosenRate [7999,8000,768000,2048000,50000000,61440000,64000000,64000001] i running

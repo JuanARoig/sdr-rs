@@ -178,7 +178,7 @@
   [
     "remoteSourceIndex",
     "desktop",
-    "fn remote::<impl at src/remote.rs:405:1: 405:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
+    "fn remote::<impl at src/remote.rs:405:1: 405:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: remote::Action) -> std::result::Result<bool, anyhow::Error> {",
     [
       86
     ],
@@ -313,12 +313,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1204
+      1297
     ],
     [
-      1263,
-      1264,
-      1337
+      1356,
+      1357,
+      1430
     ]
   ],
   [
@@ -396,10 +396,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1056
+      1149
     ],
     [
-      1064
+      1157
     ]
   ],
   [
@@ -425,7 +425,7 @@
       79,
       180,
       187,
-      966
+      1058
     ]
   ],
   [
@@ -433,14 +433,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1330,
-      1393,
-      1555,
-      1564
+      1423,
+      1503,
+      1665,
+      1676
     ],
     [
-      1669,
-      1677
+      1781,
+      1789
     ]
   ],
   [
@@ -448,10 +448,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1540
+      1650
     ],
     [
-      1544
+      1654
     ]
   ],
   [
@@ -501,7 +501,7 @@
   [
     "encodeBeforeAction",
     "desktop",
-    "fn protocol::<impl at src/protocol.rs:194:1: 194:23>::action(_1: &mut protocol::Client, _2: Action) -> std::result::Result<(), anyhow::Error> {",
+    "fn protocol::<impl at src/protocol.rs:194:1: 194:23>::action(_1: &mut protocol::Client, _2: remote::Action) -> std::result::Result<(), anyhow::Error> {",
     [
       0
     ],
@@ -560,10 +560,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1536
+      1646
     ],
     [
-      1537
+      1647
     ]
   ],
   [
@@ -620,19 +620,19 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1330,
-      1393,
-      1555,
-      1564
+      1433,
+      1513,
+      1675,
+      1686
     ],
     [
-      1702
+      1824
     ]
   ],
   [
     "replyBeforeOwnership",
     "android",
-    "fn android_usb::bridge::<impl at src/android_usb.rs:39:5: 39:16>::step(_1: &mut Access, _2: usize, _3: i32) -> std::result::Result<std::option::Option<OwnedFd>, anyhow::Error> {",
+    "fn android_usb::bridge::<impl at src/android_usb.rs:87:5: 87:16>::step(_1: &mut Access, _2: usize, _3: i32) -> std::result::Result<std::option::Option<OwnedFd>, anyhow::Error> {",
     [
       17
     ],
@@ -722,7 +722,7 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:420:1: 420:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:431:1: 431:11>::start(_1: &mut gui::Radio) -> () {",
     [
       33
     ],
@@ -750,15 +750,15 @@
     ],
     [
       220,
-      291,
-      295,
-      435,
-      658,
-      1168,
-      1330,
-      1393,
-      1555,
-      1564
+      293,
+      297,
+      443,
+      666,
+      1261,
+      1423,
+      1503,
+      1665,
+      1676
     ]
   ],
   [
@@ -786,7 +786,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:362:1: 362:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:369:1: 369:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -808,7 +808,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:420:1: 420:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:578:23: 578:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:431:1: 431:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:591:23: 591:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -825,7 +825,7 @@
     ],
     [
       212,
-      228
+      235
     ]
   ],
   [
@@ -863,14 +863,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1180
+      1273
     ],
     [
-      1330,
-      1393,
-      1555,
-      1564,
-      1702
+      1423,
+      1503,
+      1665,
+      1676,
+      1814
     ]
   ],
   [
@@ -878,12 +878,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      291,
-      295,
-      658
+      293,
+      297,
+      666
     ],
     [
-      1180
+      1273
     ]
   ],
   [
@@ -903,10 +903,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1400
+      1510
     ],
     [
-      1412
+      1522
     ]
   ],
   [
@@ -992,10 +992,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1400
+      1520
     ],
     [
-      1412
+      1532
     ]
   ],
   [
@@ -1100,7 +1100,7 @@
   [
     "serverPanel",
     "desktop",
-    "fn remote::<impl at src/remote.rs:405:1: 405:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: Action) -> std::result::Result<bool, anyhow::Error> {",
+    "fn remote::<impl at src/remote.rs:405:1: 405:12>::apply(_1: &mut Server, _2: &mut source::SourceConfig, _3: remote::Action) -> std::result::Result<bool, anyhow::Error> {",
     [
       195
     ],

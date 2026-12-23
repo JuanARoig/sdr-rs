@@ -1,5 +1,7 @@
 # Lean verification of sdr-rs
 
+[History](Radio/History.lean) models replay retention, job timing and conflicts, WAV splitting, notification commands, tuning bounds and protection of active recordings. The Rust comparison checks replay lengths, timing decisions and command decoding. Android lifecycle and Swift file operations need separate tests.
+
 [Delivery](Radio/Delivery.lean) covers receiver rate choices, recording dependencies, draft edits, menu permutations, capacity and sample clocks. The comparison runs 20 rate selections and 2,312 recording decisions against the Rust functions. GUI event tests and an opt-in SDR++ integration test cover the interface and live routing separately.
 
 [Import state](Radio/ImportState.lean) models disabled receivers, spectrum-only imports and panel state after a removal.
@@ -30,7 +32,7 @@ GitHub Actions runs the full proof check before building any platform. The check
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) evaluates 9,576 cases covering 6,336 tuning choices, 900 USB ring windows, eight iPad capture centers, 20 sample rate selections and 2,312 recording decisions. The [Rust comparison](../src/ipad.rs) checks the results and compares fixed-input scanner acceptance with 3,168 of the tuning choices. The comparison runs explicitly because a normal Cargo test does not install Lean. These are sampled comparisons, not an equivalence proof.
+[Vectors.lean](Vectors.lean) evaluates 10,001 cases covering 297 replay windows, 120 schedule decisions, eight Android commands, 6,336 tuning choices, 900 USB ring windows, eight iPad capture centers, 20 sample rate selections and 2,312 recording decisions. The [Rust comparison](../src/ipad.rs) checks the results and compares fixed-input scanner acceptance with 3,168 of the tuning choices. The comparison runs explicitly because a normal Cargo test does not install Lean. These are sampled comparisons, not an equivalence proof.
 
 ### Regenerate the compiler data
 

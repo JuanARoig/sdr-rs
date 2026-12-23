@@ -25,6 +25,8 @@ bool sdr_begin(uint32_t source, Dial dial, bool audio, const char *file);
 bool sdr_adjust(Dial dial, bool gain_changed);
 uint32_t sdr_capture_center(uint32_t hz);
 float sdr_channel_shift(uint32_t mode, uint32_t width);
+bool sdr_history(uint32_t seconds, bool iq);
+bool sdr_save_history(const char *file, bool iq);
 bool sdr_record(const char *file, bool baseband);
 void sdr_stop(void);
 bool sdr_poll(Readout *out);

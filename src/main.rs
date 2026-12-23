@@ -155,6 +155,9 @@ struct Args {
     /// Pace file or demo playback in real time.
     #[arg(long)]
     realtime: bool,
+    /// JSON schedule. Recordings are written beside this file.
+    #[arg(long)]
+    schedule: Option<PathBuf>,
     /// Stop after this many seconds of I/Q. Default runs to EOF or Ctrl-C.
     #[arg(long)]
     seconds: Option<f64>,
@@ -490,18 +493,39 @@ fn main() -> Result<()> {
             audio: path(a.audio_out, true)?,
             iq: path(a.iq_out, false)?,
         },
-        realtime: a.realtime,
+        realtime: a.realtime || a.schedule.is_some(),
         #[cfg(all(target_os = "android", feature = "rtl"))]
         usb: None,
+        #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+        background: None,
     };
     let regions: Vec<_> = settings.tuning.vfos.iter().map(|v| v.rds_region).collect();
+    let schedule = a
+        .schedule
+        .map(|file| -> Result<_> {
+            let jobs: Vec<sdr_rs::schedule::Job> = serde_json::from_slice(&std::fs::read(&file)?)?;
+            for j in &jobs {
+                j.validate()?;
+            }
+            let dir = file.canonicalize()?.parent().unwrap().to_owned();
+            Ok(Control::Schedule(jobs, dir))
+        })
+        .transpose()?;
     let session = Session::start(settings, opts);
+    if let Some(cmd) = schedule {
+        session
+            .commands
+            .send(cmd)
+            .map_err(|_| anyhow::anyhow!("Receiver stopped"))?;
+    }
     let commands = session.commands.clone();
     ctrlc::set_handler(move || {
         let _ = commands.send(Control::Stop);
     })?;
     loop {
         match session.events.recv()? {
+            #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+            Event::BackgroundAudio(_) => {}
             Event::Spy((rates, max)) => eprintln!("SpyServer rates {rates:?}, max gain {max}"),
             Event::RigPower(_) | Event::Rig(_, _) | Event::Recording(_) => {}
             Event::Panels(_) => {}

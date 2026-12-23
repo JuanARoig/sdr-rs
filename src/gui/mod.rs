@@ -8,6 +8,7 @@ mod devices;
 mod instances;
 mod module_view;
 mod picker;
+mod planner;
 mod preview;
 mod remote;
 mod scope;
@@ -161,6 +162,10 @@ struct Preferences {
     bookmarks: Vec<Bookmark>,
     scan_db: f32,
     scan_range: ScanRange,
+    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+    background: bool,
+    replay: crate::replay::Config,
+    jobs: Vec<crate::schedule::Job>,
     record_dir: String,
     record_template: String,
     record_baseband: bool,
@@ -212,6 +217,10 @@ impl Default for Preferences {
             bookmarks: vec![],
             scan_db: -45.,
             scan_range: ScanRange::default(),
+            #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+            background: false,
+            replay: Default::default(),
+            jobs: vec![],
             record_dir: ".".into(),
             record_template: "{kind}_{hz}_{date}_{time}_{ms}.wav".into(),
             record_baseband: false,
@@ -220,6 +229,8 @@ impl Default for Preferences {
     }
 }
 struct Radio {
+    draft_job: crate::schedule::Job,
+    armed: bool,
     stream_status: std::collections::BTreeMap<usize, &'static str>,
     overlays: Vec<crate::plugins::Marker>,
     plots: Vec<(usize, Vec<f32>)>,
@@ -474,6 +485,8 @@ impl Radio {
             decoded: Default::default(),
             preview: Default::default(),
             profile_path: String::new(),
+            draft_job: Default::default(),
+            armed: false,
             profile_preview: None,
             profile_undo: None,
             rig_stopped: false,
@@ -666,10 +679,25 @@ impl Radio {
             settings.extra.sdrpp_plugins.clone(),
             settings.extra.sdrpp_return.clone(),
         );
+        #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+        let background = if self.prefs.background {
+            match self.usb.foreground(settings.audio, usb.is_some()) {
+                Ok(bg) => Some(bg),
+                Err(e) => {
+                    self.armed = false;
+                    self.note = e.to_string();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.session = Some(Session::with_listener(
             settings,
             RunOptions {
                 realtime: true,
+                #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+                background,
                 #[cfg(all(target_os = "android", feature = "rtl"))]
                 usb,
                 ..Default::default()
@@ -679,8 +707,16 @@ impl Radio {
                 .filter(|(addr, _)| addr == &self.prefs.settings.rigctl)
                 .map(|(_, r)| r),
         ));
+        self.send(Control::Replay(self.prefs.replay));
+        if self.armed {
+            self.send(Control::Schedule(
+                self.prefs.jobs.clone(),
+                self.prefs.record_dir.clone().into(),
+            ));
+        }
     }
     fn stop(&mut self) {
+        self.armed = false;
         #[cfg(all(target_os = "android", feature = "rtl"))]
         if self.usb.waiting() {
             self.usb.cancel();
@@ -699,12 +735,35 @@ impl Radio {
         }
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+        if self.session.is_none()
+            && let Ok(file) = self.usb.documents(0)
+            && !file.is_empty()
+        {
+            if file == "pending" {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            } else {
+                if self.prefs.detect_center
+                    && let Some(hz) = crate::source::recording_center(&file)
+                {
+                    self.prefs.settings.tuning.center = hz;
+                }
+                self.prefs.settings.source.kind = Input::Wav;
+                self.prefs.settings.source.address = file;
+                self.note = "Imported I/Q WAV".into();
+                ctx.request_repaint();
+            }
+        }
         #[cfg(all(target_os = "android", feature = "rtl"))]
         if self.usb.waiting() {
             self.start();
             ctx.request_repaint_after(Duration::from_millis(150));
         }
         let Some(s) = &self.session else {
+            // Never carry a failed or cancelled start into a future manual/rig start.
+            if !self.waiting_usb() {
+                self.armed = false;
+            }
             self.rate = (self.prefs.settings.source.rate / self.prefs.settings.extra.decimate)
                 .clamp(8000, crate::source::MAX_IQ_RATE);
             if self
@@ -807,6 +866,8 @@ impl Radio {
                 }
                 Event::ScanStopped => self.scanning_range = false,
                 Event::Recording(paths) => self.recording = paths,
+                #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+                Event::BackgroundAudio(on) => self.prefs.settings.audio = on,
                 Event::Warning(w) => self.note = w,
                 Event::Remote(t) => {
                     self.active = self.active.min(t.vfos.len() - 1);
@@ -814,6 +875,7 @@ impl Radio {
                     self.prefs.settings.tuning = t;
                 }
                 Event::Ended(res) => {
+                    self.armed = false;
                     self.primary_pending = false;
                     self.primary_draft = None;
                     self.live_streams.clear();
@@ -1408,6 +1470,21 @@ mod interaction_tests {
     use super::*;
     use eframe::App;
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+    #[test]
+    fn schedule_cancellation_keeps_jobs_but_disarms_start() {
+        let mut s = Screen::new("cancel-schedule");
+        s.app.prefs.jobs.push(crate::schedule::Job::default());
+        s.app.armed = true;
+        s.app.stop();
+        assert!(!s.app.armed);
+        s.app.armed = true;
+        s.app.poll(&s.ctx);
+        assert!(!s.app.armed);
+        let saved: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&s.app.prefs).unwrap()).unwrap();
+        assert_eq!(saved.jobs, s.app.prefs.jobs);
+    }
 
     struct Screen {
         app: Radio,

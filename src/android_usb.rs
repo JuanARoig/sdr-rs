@@ -22,6 +22,32 @@ fn decode(status: i32) -> Result<Reply> {
 
 #[cfg(target_os = "android")]
 pub(crate) use bridge::Access;
+#[cfg(target_os = "android")]
+pub use bridge::Background;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Media {
+    Stop,
+    Idle,
+    Audio(bool),
+}
+pub(crate) fn media(status: i32) -> Media {
+    match status {
+        1 => Media::Idle,
+        2 => Media::Audio(false),
+        3 => Media::Audio(true),
+        _ => Media::Stop,
+    }
+}
+#[test]
+fn notifications_stop_for_stale_or_failed_sessions() {
+    assert_eq!(media(1), Media::Idle);
+    assert_eq!(media(2), Media::Audio(false));
+    assert_eq!(media(3), Media::Audio(true));
+    for status in [-1, 0, 4] {
+        assert_eq!(media(status), Media::Stop);
+    }
+}
 
 #[cfg(target_os = "android")]
 mod bridge {
@@ -36,7 +62,83 @@ mod bridge {
         pending: Option<Instant>,
     }
 
+    pub struct Background {
+        api: Access,
+        token: i32,
+        last: Instant,
+    }
+    impl Background {
+        pub(crate) fn poll(&mut self) -> Media {
+            if self.last.elapsed() < Duration::from_millis(120) {
+                return Media::Idle;
+            }
+            self.last = Instant::now();
+            media(self.api.media_call(2, self.token).unwrap_or(0))
+        }
+        pub(crate) fn audio(&self, on: bool) {
+            let _ = self.api.media_call(if on { 6 } else { 5 }, self.token);
+        }
+    }
+    impl Drop for Background {
+        fn drop(&mut self) {
+            let _ = self.api.media_call(3, self.token);
+        }
+    }
     impl Access {
+        pub(crate) fn request_notifications(&self) -> Result<i32> {
+            self.media_call(4, 0)
+        }
+        pub(crate) fn foreground(&self, audio: bool, usb: bool) -> Result<Background> {
+            let token = self.media_call(1, i32::from(audio) + 2 * i32::from(usb))?;
+            if token == -1 {
+                bail!("Allow notifications in Android settings for background reception");
+            }
+            if token <= 0 {
+                bail!("Background reception requires USB or audio playback");
+            }
+            Ok(Background {
+                api: Access::new(self.activity.clone()),
+                token,
+                last: Instant::now(),
+            })
+        }
+        fn media_call(&self, op: i32, value: i32) -> Result<i32> {
+            JavaVM::singleton()?.attach_current_thread(|env| -> Result<i32> {
+                let raw = self.activity.activity_as_ptr() as jni::sys::jobject;
+                // SAFETY: AndroidApp owns the activity reference during this call.
+                let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+                let result = env.call_method(
+                    activity,
+                    jni_str!("mediaStep"),
+                    jni_sig!((int,int) -> int),
+                    &[JValue::Int(op), JValue::Int(value)],
+                );
+                if env.exception_check() {
+                    env.exception_clear();
+                    bail!("Background service unavailable");
+                }
+                Ok(result?.i()?)
+            })
+        }
+        pub(crate) fn documents(&self, op: i32) -> Result<String> {
+            JavaVM::singleton()?.attach_current_thread(|env| -> Result<String> {
+                let raw = self.activity.activity_as_ptr() as jni::sys::jobject;
+                // SAFETY: AndroidApp owns the activity reference during this call.
+                let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+                let result = env.call_method(
+                    activity,
+                    jni_str!("documents"),
+                    jni_sig!((int) -> java.lang.String),
+                    &[JValue::Int(op)],
+                );
+                if env.exception_check() {
+                    env.exception_clear();
+                    bail!("Android file picker unavailable");
+                }
+                Ok(jni::objects::JString::cast_local(env, result?.l()?)?.try_to_string(env)?)
+            })
+        }
+
         pub(crate) fn new(activity: AndroidApp) -> Self {
             Self {
                 activity,

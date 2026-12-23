@@ -53,6 +53,14 @@ def package_checks():
             "assets/receiver-256.png" in script,
             "assets/receiver-256.png" in (root / "src/gui/mod.rs").read_text(),
             app.find("activity").get(ns + "name") == ".UsbActivity",
+            any(service.get(ns+"name")==".UsbActivity$PlaybackService"
+                and service.get(ns+"exported")=="false"
+                and set(service.get(ns+"foregroundServiceType","").split("|"))=={"mediaPlayback","connectedDevice"}
+                for service in app.findall("service")),
+            {"FOREGROUND_SERVICE","FOREGROUND_SERVICE_CONNECTED_DEVICE",
+             "FOREGROUND_SERVICE_MEDIA_PLAYBACK","WAKE_LOCK","POST_NOTIFICATIONS"}.issubset(
+                p.get(ns+"name","").removeprefix("android.permission.") for p in xml.findall("uses-permission")
+            ),
             app.get(ns + "hasCode", "true") == "true",
             any(
                 f.get(ns + "name") == "android.hardware.usb.host"

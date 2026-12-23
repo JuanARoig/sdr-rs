@@ -114,6 +114,21 @@ extern "C" fn sdr_channel_shift(mode: u32, width: u32) -> f32 {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn sdr_history(seconds: u32, iq: bool) -> bool {
+    apply(|p| p.send(Control::Replay(crate::replay::Config { seconds, iq })))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_save_history(file: *const c_char, iq: bool) -> bool {
+    apply(|p| {
+        ensure!(!file.is_null(), "Missing replay filename");
+        // SAFETY: Swift keeps its NUL-terminated path alive through this call.
+        let path = PathBuf::from(unsafe { CStr::from_ptr(file) }.to_str()?);
+        p.send(Control::SaveReplay(iq, path))
+    })
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn sdr_record(file: *const c_char, baseband: bool) -> bool {
     apply(|p| {
         let mut paths = Paths::default();

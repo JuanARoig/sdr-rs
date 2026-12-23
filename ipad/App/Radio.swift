@@ -107,15 +107,20 @@ final class Receiver: ObservableObject {
     if active && state != 3 { _ = sdr_adjust(dial, gainChanged) }
   }
 
-  func record(baseband: Bool) {
-    if recording != nil {
+  func record(baseband: Bool, history: Bool = false) {
+    if !history && recording != nil {
       if sdr_record(nil, false) { recording = nil }
       return
     }
     let kind = baseband ? "IQ" : "Audio"
     let frequency = baseband ? Int(sdr_capture_center(UInt32(hz))) : hz
-    let filename = "\(kind)_\(frequency)_\(Self.modes[mode])_\(Int(Date().timeIntervalSince1970 * 1000)).wav"
+    let suffix = baseband ? "_\(hz)" : ""
+    let filename = "\(kind)_\(frequency)_\(Self.modes[mode])_\(Int(Date().timeIntervalSince1970 * 1000))\(suffix).wav"
     let url = URL.documentsDirectory.appending(path: filename)
+    if history {
+      _ = url.path.withCString { sdr_save_history($0, baseband) }
+      return
+    }
     if url.path.withCString({ sdr_record($0, baseband) }) { recording = url }
   }
 
@@ -160,6 +165,10 @@ struct ReceiverView: View {
   @State private var input = ""
   @State private var step = 100000
   @State private var showHelp = false
+  @State private var showBookmarks = false
+  @State private var showRecordings = false
+  @AppStorage("historySeconds") private var history = 0
+  @AppStorage("historyIQ") private var historyIQ = false
   @State private var autoStarted = false
   private let clock = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
   @AppStorage("appearance") private var appearance = 0
@@ -196,8 +205,8 @@ struct ReceiverView: View {
               .frame(maxWidth: .infinity, alignment: .leading)
           }
           stats
-          Spectrum(trace: rx.trace, hz: rx.hz, mode: rx.mode, bandwidth: Receiver.widths[rx.mode]) { hz in
-            if rx.source == 0 { rx.tune(Int((Double(hz) / 1000).rounded()) * 1000) }
+          Spectrum(trace: rx.trace, hz: rx.hz, mode: rx.mode, bandwidth: Receiver.widths[rx.mode], step: step) { hz in
+            if rx.source == 0 { rx.tune(hz) }
           }
           .frame(height: max(260, area.size.height - (area.size.width > 620 ? 320 : 445)))
           ViewThatFits {
@@ -215,6 +224,23 @@ struct ReceiverView: View {
               sound
             }
           }
+          HStack {
+            Button("Bookmarks", systemImage: "bookmark") { showBookmarks = true }
+              .disabled(rx.source != 0)
+            Button("Recordings", systemImage: "folder") { showRecordings = true }
+              .disabled(rx.active)
+            Menu {
+              Picker("Replay", selection: $history) {
+                Text("Off").tag(0)
+                ForEach([15,30,45,60], id: \.self) { n in Text("\(n) seconds").tag(n) }
+              }
+              Toggle("Keep I/Q", isOn: $historyIQ)
+              if history > 0 && rx.state == 2 {
+                Button("Save recent audio") { rx.record(baseband: false, history: true) }
+                if historyIQ { Button("Save recent I/Q") { rx.record(baseband: true, history: true) } }
+              }
+            } label: { Label("Instant replay", systemImage: "gobackward") }
+          }.buttonStyle(.bordered)
           if let url = rx.recording { Text(url.lastPathComponent).font(.caption.monospaced()) }
         }
         .padding(20)
@@ -261,6 +287,14 @@ struct ReceiverView: View {
       Button("Cancel", role: .cancel) {}
     }
     .sheet(isPresented: $showHelp) { help }
+    .sheet(isPresented: $showBookmarks) { Bookmarks(rx: rx) }
+    .sheet(isPresented: $showRecordings) { Recordings(rx: rx) }
+    .onChange(of: history) { configureHistory() }
+    .onChange(of: historyIQ) { configureHistory() }
+    .onChange(of: rx.state) { _, state in
+      if state == 2 { configureHistory() }
+      if state == 0 && rx.source == 2 { rx.source = 0 }
+    }
     #if targetEnvironment(simulator)
       .onAppear {
         guard !autoStarted else { return }
@@ -275,6 +309,10 @@ struct ReceiverView: View {
         }
       }
     #endif
+  }
+
+  private func configureHistory() {
+    if rx.state == 2 { _ = sdr_history(UInt32(clamping: history), historyIQ) }
   }
 
   private var header: some View {
@@ -396,13 +434,10 @@ struct ReceiverView: View {
 
   @ViewBuilder private var record: some View {
     if rx.recording == nil {
-      Menu {
-        Button("Audio WAV") { rx.record(baseband: false) }
-        Button("I/Q WAV") { rx.record(baseband: true) }
-      } label: {
-        Label("Record", systemImage: "record.circle")
-      }
-      .disabled(rx.state != 2)
+      HStack {
+        Button("Audio", systemImage: "record.circle") { rx.record(baseband: false) }
+        Button("I/Q", systemImage: "record.circle") { rx.record(baseband: true) }
+      }.buttonStyle(.bordered).disabled(rx.state != 2)
     } else {
       Button("End recording") { rx.record(baseband: false) }.tint(.red)
     }

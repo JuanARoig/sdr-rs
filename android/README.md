@@ -15,7 +15,11 @@ The first build fetches pinned libusb, Airspy, Airspy HF+, HackRF and HydraSDR s
 
 Omit the ABI arguments to build only for ARM64. The script compiles the Java USB bridge with javac and D8, packages the DEX and requested Rust native libraries, aligns the APK, then creates a local debug key under `target/apk` and signs and verifies the APK. The key is excluded from Git. Different CI runs use different debug keys.
 
-Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views on narrow screens. Use the demo, an SDR++ server, rtl_tcp, raw TCP/UDP, or an accessible file path. Use the app's external files directory for recordings and input files. Microphone input and the system document picker are unavailable. No background service is provided.
+Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views on narrow screens. Use the demo, an SDR++ server, rtl_tcp, raw TCP/UDP, or an accessible file path. Microphone input is unavailable.
+
+Under **Controls->Source**, enable **Keep receiving with screen locked** before starting USB reception or audio playback. Allow notifications. Use the notification to mute, resume audio or stop reception.
+
+Choose the WAV source and tap **Choose I/Q WAV in Files** to copy a file into the app folder. After stopping reception, use **Controls->Recorder** and **Export WAV from app folder** to save a copy elsewhere. See [instant replay and schedules](../docs/commands.md#instant-replay-and-schedules).
 
 ## PlutoSDR over IP in v0.7.0
 

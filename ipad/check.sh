@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$PWD/target/ipad-check"
 mkdir -p "$work"
+xcrun --sdk macosx swiftc ipad/App/Library.swift ipad/Tests/LibraryTests.swift -o "$work/library-test"
+"$work/library-test"
 xcrun --sdk macosx clang -std=c11 -O2 -Wall -Werror -fsanitize=address,undefined \
     ipad/Tests/Driver.c -o "$work/driver-test"
 "$work/driver-test"

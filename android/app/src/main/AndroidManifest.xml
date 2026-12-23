@@ -1,11 +1,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.juanaroig.sdrpprust" android:versionCode="22" android:versionName="0.17.1">
+    package="io.github.juanaroig.sdrpprust" android:versionCode="23" android:versionName="0.18.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <application android:icon="@drawable/receiver" android:label="sdr-rs" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <service android:name=".UsbActivity$PlaybackService" android:exported="false"
+            android:foregroundServiceType="mediaPlayback|connectedDevice" />
         <activity android:name=".UsbActivity" android:exported="true"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|density|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="sdr_rs" />

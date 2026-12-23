@@ -259,6 +259,9 @@ pub enum Control {
     Action(crate::remote::Action),
     Begin,
     Tune(Tuning),
+    Replay(crate::replay::Config),
+    SaveReplay(bool, std::path::PathBuf),
+    Schedule(Vec<crate::schedule::Job>, std::path::PathBuf),
     Record(Paths, RecordOptions),
     Hardware(SourceConfig),
     Rtl(SourceConfig),
@@ -270,6 +273,8 @@ pub enum Control {
     Playback(bool),
 }
 pub enum Event {
+    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+    BackgroundAudio(bool),
     RigPower(bool),
     Rig(bool, bool),
     Spy(crate::spyserver::Capabilities),
@@ -322,6 +327,8 @@ pub struct Report {
 }
 #[derive(Default)]
 pub struct RunOptions {
+    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+    pub background: Option<crate::android_usb::Background>,
     pub record: Paths,
     pub scan: Option<ScanRange>,
     pub seconds: Option<f64>,
@@ -427,6 +434,9 @@ fn run(
     listener: Option<Rig>,
 ) -> Result<Report> {
     settings.validate()?;
+    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+    let mut background = opts.background;
+    let mut deferred = Vec::new();
     let initial_outputs = crate::stream::Primary::from_settings(&settings);
     let mut tuning = settings.tuning;
     let x = &settings.extra;
@@ -468,6 +478,7 @@ fn run(
                     t.validate_widths()?;
                     tuning = t;
                 }
+                cmd @ (Control::Replay(_) | Control::Schedule(..)) => deferred.push(cmd),
                 _ => {}
             }
         }
@@ -657,6 +668,8 @@ fn run(
     let mut channels = Vec::<Option<Channel>>::new();
     let mut scratch = Vec::new();
     let mut mix = Vec::<Frame>::new();
+    let mut replay = crate::replay::Replay::default();
+    let mut planner = crate::schedule::Planner::default();
     let mut recorded_mix = Vec::<Frame>::new();
     let mut silent = Vec::<Frame>::new();
     let mut blank_iq = Vec::<C>::new();
@@ -702,7 +715,20 @@ fn run(
         while let Some((id, result)) = streams.poll(rate, &tuning.vfos) {
             notify_stream(id, streams.current(id), result.err())?;
         }
-        for cmd in commands.try_iter() {
+        #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+        if let Some(bg) = &mut background {
+            match bg.poll() {
+                crate::android_usb::Media::Stop => break 'rx,
+                crate::android_usb::Media::Audio(on) => {
+                    settings.audio = on;
+                    changed = true;
+                    deadline = Instant::now();
+                    events.send(Event::BackgroundAudio(on))?;
+                }
+                crate::android_usb::Media::Idle => {}
+            }
+        }
+        for cmd in deferred.drain(..).chain(commands.try_iter()) {
             match cmd {
                 Control::Plugins {
                     dsp,
@@ -1039,6 +1065,21 @@ fn run(
                     tuning = t;
                     changed = true;
                 }
+                Control::Replay(cfg) => {
+                    if let Err(e) = replay.configure(cfg, rate) {
+                        events.send(Event::Warning(e.to_string()))?;
+                    }
+                }
+                Control::SaveReplay(iq, path) => {
+                    if let Err(e) = replay.save(iq, rate, path) {
+                        events.send(Event::Warning(e.to_string()))?;
+                    }
+                }
+                Control::Schedule(jobs, dir) => {
+                    if let Err(e) = planner.configure(jobs, dir, rate) {
+                        events.send(Event::Warning(e.to_string()))?;
+                    }
+                }
                 Control::Record(paths, opts) => {
                     let result = if paths.audio.is_some()
                         && opts.vfo.is_some_and(|i| i >= tuning.vfos.len())
@@ -1093,6 +1134,10 @@ fn run(
                 }
                 #[cfg(feature = "audio")]
                 Control::Playback(enabled) => {
+                    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+                    if let Some(bg) = &background {
+                        bg.audio(enabled);
+                    }
                     settings.audio = enabled;
                     changed = true;
                     deadline = Instant::now();
@@ -1161,6 +1206,34 @@ fn run(
                 events.send(Event::Warning("Scan channel outside the capture".into()))?;
             }
         }
+        if let Some(saved) = replay.result(false) {
+            events.send(Event::Warning(match saved {
+                Ok(p) => format!("Saved {}", p.display()),
+                Err(e) => format!("Replay failed ({e:#})"),
+            }))?;
+        }
+        match planner.tick(
+            chrono::Utc::now().timestamp(),
+            &mut tuning,
+            rate,
+            can_tune,
+            paused
+                || scanner.is_some()
+                || recorder.active()
+                || recorders.iter().any(Recorders::active),
+            x,
+        ) {
+            Ok((tuned, notices)) => {
+                if tuned {
+                    changed = true;
+                    events.send(Event::Remote(tuning.clone()))?;
+                }
+                for msg in notices {
+                    events.send(Event::Warning(msg))?;
+                }
+            }
+            Err(e) => events.send(Event::Warning(format!("Schedule error ({e:#})")))?,
+        }
         if !followed
             && old_dial != dial(&tuning, target)
             && let Some(client) = &client
@@ -1208,6 +1281,7 @@ fn run(
         }
         let src = receiver.as_mut().context("Receiver unavailable")?;
         if old_center != tuning.center || reopened {
+            replay.retuned();
             if !reopened && x.rig_if == 0 {
                 src.tune(tuning.center)?;
             }
@@ -1518,6 +1592,17 @@ fn run(
                 }
             }
             let available = ready_for_recording(&companion, Some(i));
+            if let Err(e) = planner.write(
+                i,
+                &tuning,
+                record_iq,
+                if available { &scratch } else { &silent },
+                rate,
+            ) {
+                events.send(Event::Warning(format!(
+                    "Scheduled recording stopped ({e:#})"
+                )))?;
+            }
             for r in recorders.iter_mut().filter(|r| r.selected() == Some(i)) {
                 r.write(record_iq, if available { &scratch } else { &silent })?;
             }
@@ -1612,6 +1697,7 @@ fn run(
         for r in recorders.iter_mut().filter(|r| r.selected().is_none()) {
             r.write(record_iq, &recorded_mix)?;
         }
+        replay.push(&recorded_mix, record_iq);
         let record_audio: &[Frame] = if record_vfo.is_some() {
             &selected
         } else {
@@ -1818,6 +1904,10 @@ fn run(
     }
     for r in &mut recorders {
         r.set(Paths::default(), rate)?;
+    }
+    planner.finish(rate)?;
+    if let Some(result) = replay.result(true) {
+        result?;
     }
     recorder.set(Paths::default(), rate)?;
     #[cfg(feature = "audio")]

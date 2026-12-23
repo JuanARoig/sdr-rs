@@ -1535,3 +1535,72 @@ fn recorder_and_decoder_collections_grow_past_the_plugin_limit() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn live_history_is_opt_in_and_saves_while_tuned() -> Result<()> {
+    use sdr_rs::{engine::Control, replay::Config};
+    let folder = std::env::temp_dir().join(format!("sdr-history-{}", std::process::id()));
+    fs::create_dir(&folder)?;
+    let cfg = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    let rate = cfg.source.rate;
+    let session = Session::start(
+        cfg,
+        RunOptions {
+            realtime: true,
+            seconds: Some(5.),
+            ..Default::default()
+        },
+    );
+    let send = |msg| session.commands.send(msg).unwrap();
+    let notice = || -> Result<String> {
+        loop {
+            match session.events.recv_timeout(Duration::from_secs(6))? {
+                Event::Warning(w) => return Ok(w),
+                Event::Ended(report) => anyhow::bail!("Ended early {report:?}"),
+                _ => {}
+            }
+        }
+    };
+    let path = folder.join("audio.wav");
+    send(Control::SaveReplay(false, path.clone()));
+    assert!(notice()?.contains("No replay"));
+    assert!(!path.exists());
+    send(Control::Replay(Config {
+        seconds: 15,
+        iq: true,
+    }));
+    for _ in 0..4 {
+        session.display.recv_timeout(Duration::from_secs(2))?;
+    }
+    send(Control::SaveReplay(false, path.clone()));
+    assert!(notice()?.starts_with("Saved"));
+    let wav = hound::WavReader::open(&path)?;
+    assert_eq!(wav.spec().sample_rate, 48000);
+    assert!(wav.duration() > 0);
+    drop(wav);
+    send(Control::SaveReplay(false, path.clone()));
+    assert!(notice()?.contains("failed"));
+    let iq = folder.join("iq.wav");
+    send(Control::SaveReplay(true, iq.clone()));
+    assert!(notice()?.starts_with("Saved"));
+    drop(session);
+    let mut settings = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    settings.source.kind = Input::Wav;
+    settings.source.address = iq.to_string_lossy().into_owned();
+    let w = hound::WavReader::open(&iq)?;
+    assert_eq!(w.spec().sample_rate, rate);
+    let n = w.duration();
+    drop(w);
+    assert!(n > 0);
+    assert_eq!(run(settings, RunOptions::default())?.samples, u64::from(n));
+    fs::remove_file(path)?;
+    fs::remove_file(iq)?;
+    fs::remove_dir(folder)?;
+    Ok(())
+}

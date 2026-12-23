@@ -1,6 +1,16 @@
 package io.github.juanaroig.sdrpprust;
 
 import android.app.NativeActivity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.pm.ServiceInfo;
+import android.os.PowerManager;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -166,7 +176,225 @@ public final class UsbActivity extends NativeActivity {
         }
     }
 
+    // The native receiver polls this state even while the surface is suspended.
+    private static final Object LOCK = new Object();
+    private static int generation, current, pending;
+    private static boolean audio;
+    private static PlaybackService service;
+    private int owned;
+    private static final String CHANNEL = "reception";
+    private static final int NOTICE = 411;
+
+    public int mediaStep(int op, int value) {
+        synchronized (LOCK) {
+            if (op == 4) {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
+                    runOnUiThread(() -> requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 81));
+                return 1;
+            }
+            if (op == 1) {
+                NotificationManager mgr = getSystemService(NotificationManager.class);
+                mgr.createNotificationChannel(new NotificationChannel(CHANNEL, "Reception", NotificationManager.IMPORTANCE_LOW));
+                if (!mgr.areNotificationsEnabled() ||
+                    mgr.getNotificationChannel(CHANNEL).getImportance() == NotificationManager.IMPORTANCE_NONE) return -1;
+                if (destroyed || value == 0 || current != 0) return -2;
+                current = owned = generation = generation == Integer.MAX_VALUE ? 1 : generation + 1;
+                audio = (value & 1) != 0;
+                pending = 0;
+                try {
+                    startForegroundService(new Intent(this, PlaybackService.class)
+                            .putExtra("session", current).putExtra("flags", value).setAction("start"));
+                    return current;
+                } catch (RuntimeException e) { current = 0; return -2; }
+            }
+            if (value != current || current == 0) return 0;
+            if (op == 3) {
+                current = 0;
+                if (service != null) service.stopSelf();
+                return 0;
+            }
+            if (op == 5 || op == 6) {
+                pending = 0;
+                audio = op == 6;
+                if (service != null) service.update();
+                return 1;
+            }
+            int command = pending;
+            pending = 0;
+            return command == 0 ? 1 : command;
+        }
+    }
+
+    public static final class PlaybackService extends android.app.Service {
+        private int session;
+        private PowerManager.WakeLock wake;
+        @Override public android.os.IBinder onBind(Intent intent) { return null; }
+        private PendingIntent action(String name) {
+            return PendingIntent.getService(this, session, new Intent(this, PlaybackService.class)
+                    .setAction(name).putExtra("session", session), PendingIntent.FLAG_IMMUTABLE);
+        }
+        private Notification notification() {
+            PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, UsbActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE);
+            return new Notification.Builder(this, CHANNEL).setContentTitle("sdr-rs")
+                    .setContentText(audio ? "Receiving" : "Receiving with audio off")
+                    .setContentIntent(open).setSmallIcon(android.R.drawable.ic_media_play)
+                    .setOngoing(true).setOnlyAlertOnce(true)
+                    .addAction(new Notification.Action.Builder(null, audio ? "Mute" : "Unmute", action(audio ? "mute" : "play")).build())
+                    .addAction(new Notification.Action.Builder(null, "Stop", action("stop")).build()).build();
+        }
+        private void update() {
+            getSystemService(NotificationManager.class).notify(NOTICE, notification());
+        }
+        private void end() {
+            synchronized (LOCK) {
+                if (current == session) current = 0;
+                stopSelf();
+            }
+        }
+        @Override public int onStartCommand(Intent intent, int flags, int id) {
+            synchronized (LOCK) {
+                int token = intent == null ? 0 : intent.getIntExtra("session", 0);
+                if (current == 0 || current != token) {
+                    if (current == 0) stopSelf(id);
+                    return START_NOT_STICKY;
+                }
+                String cmd = intent.getAction();
+                if ("start".equals(cmd)) {
+                    session = token;
+                    service = this;
+                    try {
+                        int type = (intent.getIntExtra("flags", 0) & 2) != 0
+                                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE : ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+                        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTICE, notification(), type);
+                        else startForeground(NOTICE, notification());
+                        if (wake == null) {
+                            wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sdr-rs:receiver");
+                            wake.acquire();
+                        }
+                    } catch (RuntimeException e) { end(); }
+                } else if (session == token && "stop".equals(cmd)) end();
+                else if (session == token && ("mute".equals(cmd) || "play".equals(cmd))) {
+                    audio = "play".equals(cmd);
+                    pending = audio ? 3 : 2;
+                    update();
+                }
+                return START_NOT_STICKY;
+            }
+        }
+        @Override public void onTaskRemoved(Intent task) { end(); }
+        @Override public void onDestroy() {
+            synchronized (LOCK) {
+                if (service == this) service = null;
+                if (current == session) current = 0;
+                if (wake != null && wake.isHeld()) wake.release();
+            }
+            super.onDestroy();
+        }
+    }
+
+    private static final int IMPORT = 91, EXPORT = 92;
+    private String imported = "";
+    private volatile boolean importing;
+    private String importPrefix(android.net.Uri uri) {
+        String field = android.provider.OpenableColumns.DISPLAY_NAME;
+        try (android.database.Cursor rows = getContentResolver().query(uri, new String[]{field}, null, null, null)) {
+            if (rows != null && rows.moveToFirst() && !rows.isNull(0)) {
+                String name = rows.getString(0).replaceAll("[^a-zA-Z0-9_ .-]", "_");
+                name = name.substring(0, Math.min(name.length(), 96));
+                return "input_" + name.replaceFirst("(?i)[.]wav$", "") + "_";
+            }
+        } catch (RuntimeException ignored) { }
+        return "input_";
+    }
+    private File exporting;
+    private File directory() {
+        File folder = getExternalFilesDir(null);
+        return folder != null ? folder : getFilesDir();
+    }
+    private void toast(String message) {
+        runOnUiThread(() -> android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show());
+    }
+    public synchronized String documents(int op) {
+        if (op == 0) {
+            if (importing) return "pending";
+            String result = imported;
+            imported = "";
+            return result;
+        }
+        if (op == IMPORT) importing = true;
+        runOnUiThread(() -> {
+            if (op == IMPORT) {
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT);
+                } catch (RuntimeException e) {
+                    importing = false;
+                    toast("No file picker available");
+                }
+            } else {
+                File[] files = directory().listFiles(file -> file.isFile() && file.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".wav"));
+                if (files == null || files.length == 0) { toast("No WAV files in the app folder"); return; }
+                java.util.Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+                String[] names = new String[files.length];
+                for (int i=0; i<files.length; i++) names[i] = files[i].getName();
+                new android.app.AlertDialog.Builder(this).setTitle("Export WAV").setItems(names, (dlg, index) -> {
+                    exporting = files[index];
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/wav")
+                            .putExtra(Intent.EXTRA_TITLE, exporting.getName()), EXPORT);
+                }).show();
+            }
+        });
+        return "";
+    }
+    @Override protected void onActivityResult(int code, int status, Intent data) {
+        super.onActivityResult(code, status, data);
+        if (code != IMPORT && code != EXPORT) return;
+        if (status != RESULT_OK || data == null || data.getData() == null
+                || !"content".equals(data.getData().getScheme())) {
+            if (code == IMPORT) importing = false;
+            return;
+        }
+        final File selected = exporting;
+        final android.net.Uri uri = data.getData();
+        new Thread(() -> {
+            File copy = null;
+            try {
+                if (code == IMPORT) copy = File.createTempFile(importPrefix(uri), ".wav", directory());
+                else if (selected == null || !selected.getCanonicalFile().getParentFile().equals(directory().getCanonicalFile()))
+                    throw new IOException("Select a file in the app folder");
+                try (InputStream in = code == IMPORT ? getContentResolver().openInputStream(uri) : new FileInputStream(selected);
+                     OutputStream out = code == IMPORT ? new FileOutputStream(copy) : getContentResolver().openOutputStream(uri, "w")) {
+                    if (in == null || out == null) throw new IOException("Document provider unavailable");
+                    byte[] buf = new byte[65536];
+                    int size;
+                    while ((size = in.read(buf)) > 0) {
+                        if (code == IMPORT && directory().getUsableSpace() < 16777216) throw new IOException("Low storage");
+                        out.write(buf, 0, size);
+                    }
+                }
+                if (code == IMPORT) {
+                    try (java.io.DataInputStream wav = new java.io.DataInputStream(new FileInputStream(copy))) {
+                        int header = wav.readInt();
+                        wav.readInt();
+                        if ((header != 0x52494646 && header != 0x52463634) || wav.readInt() != 0x57415645)
+                            throw new IOException("Choose a WAV file");
+                    }
+                    synchronized (UsbActivity.this) { imported = copy.getAbsolutePath(); }
+                }
+                toast(code == IMPORT ? "Imported WAV" : "Exported WAV");
+            } catch (IOException | RuntimeException e) {
+                if (copy != null) copy.delete();
+                toast("File transfer failed. " + e.getMessage());
+            } finally {
+                if (code == IMPORT) importing = false;
+            }
+        }, "sdr-rs-documents").start();
+    }
+
     @Override protected void onDestroy() {
+        mediaStep(3, owned);
         synchronized (this) {
             destroyed = true;
             clearRequest();
