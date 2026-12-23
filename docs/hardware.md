@@ -42,7 +42,7 @@ Drag the right edge of Controls to change its width. Turn on **Separate instance
 
 On small screens, **More** holds the channel controls. Start, Stop, Mute and the frequency stay on screen. When editing a bookmark, press **Apply** to save it. **Cancel** or Escape discards the edit.
 
-The desktop and Android apps support up to 33 recorders and 33 decoders each, including the main instances. The profile preview shows how many slots the import uses.
+Recorder and decoder lists grow with the session. Check the counts in the profile preview and leave enough memory and CPU for active decoders. Imported rig endpoints start disconnected. Review the address before connecting. A saved scanner range is used when present. Some SDR++ versions do not save a range. Imported third-party module IDs stay disabled until you enable and trust them.
 
 Remove the last receiver with the minus button to view the spectrum and record baseband I/Q without demodulating audio. Press **+** to restore the receiver.
 
@@ -52,7 +52,7 @@ Drag the divider below the frequency scale to resize the spectrum and waterfall.
 
 On desktop and Android, select **FM deviation follows bandwidth** to use half the filter width. **Match audio rate (up to 192 kHz)** locks the RAW passband to the monitor rate. Above 48 kHz the monitor takes I and Q directly from the selected part of the captured spectrum. Use a stereo output with the selected rate. The channel panel shows the monitor rate during playback. Audio recordings, audio plugins and SDR++ audio returns use 48 kHz. Imported SDR++ radios use both settings. Use a full-band I/Q recording for the original sample rate.
 
-For a bladeRF or a USRP with a numeric RX channel, select **Read device controls** before starting. The available sample rates and filters depend on the receiver. For a USRP the list also includes antennas and clock sources. Set the sample rate before starting reception. A remote SDR++ client can select the advertised receiver controls. Before starting reception, it can also select sample rates for native HackRF and PlutoSDR sources. On desktop, Airspy, Airspy HF+ and HydraSDR report their available rates through the driver.
+For a bladeRF or a USRP with a numeric RX channel, select **Read device controls** before starting. The available sample rates and filters depend on the receiver. For a USRP the list also includes antennas and clock sources. Set the sample rate before starting reception. A remote SDR++ client can select the advertised receiver controls. Before starting reception, it can also select sample rates for native HackRF and PlutoSDR sources. The stopped server also offers rates for native librtlsdr, KCSDR, Hermes, SDDC, RFspace and zero-IF SDRplay. Select a starting rate in the correct RFspace clock family. On desktop, Airspy, Airspy HF+, HydraSDR, Fobos and Perseus report their rates through the driver. The SDDC driver can produce 64 MS/s with a compatible 128 MS/s ADC.
 
 PlutoSDR offers 1 to 61 MS/s in 0.5 MS/s steps and a top rate of 61.44 MS/s. The RF filter is limited to 52 MHz. Choose a rate the connection can sustain. Local paths and antenna power stay under local control.
 

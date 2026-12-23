@@ -137,6 +137,7 @@ struct Preferences {
     instance_order: Vec<String>,
     instance_open: std::collections::BTreeMap<String, bool>,
     separate_panels: bool,
+    separate_companion: bool,
     band_pos: u8,
     order: Vec<usize>,
     open: [bool; 9],
@@ -188,6 +189,7 @@ impl Default for Preferences {
             instance_order: vec![],
             instance_open: Default::default(),
             separate_panels: false,
+            separate_companion: false,
             band_pos: 0,
             order: (0..9).collect(),
             open: [true, true, true, false, false, false, false, false, false],
@@ -648,7 +650,10 @@ impl Radio {
             && self.prefs.settings.source.remote_setup;
         let mut settings = self.prefs.settings.clone();
         self.prefs.instances.apply(&mut settings.extra);
-        if !settings.extra.sdrpp_plugins.is_empty() && crate::native::host::panel_path().is_some() {
+        if !self.prefs.separate_companion
+            && !settings.extra.sdrpp_plugins.is_empty()
+            && crate::native::host::panel_path().is_some()
+        {
             match module_view::View::listen() {
                 Ok((view, port)) => {
                     self.view = Some(view);

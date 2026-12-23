@@ -83,8 +83,8 @@ theorem floatRecorder (code : Nat) : sampleBits code = some (32,true) ↔ code =
   split <;> simp_all <;> omega
 
 theorem stereoInputRange (lo hi rate : Nat)
-    (h : max 8000 lo ≤ rate ∧ rate ≤ min 61440000 hi) :
-    8000 ≤ rate ∧ rate ≤ 61440000 ∧ lo ≤ rate ∧ rate ≤ hi := by omega
+    (h : max 8000 lo ≤ rate ∧ rate ≤ min 64000000 hi) :
+    8000 ≤ rate ∧ rate ≤ 64000000 ∧ lo ≤ rate ∧ rate ≤ hi := by omega
 
 theorem discoveryIndex (count i : Nat) (h : count ≤ 16) (v : i < count) :
     i < 16 := by omega

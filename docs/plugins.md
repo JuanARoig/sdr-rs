@@ -87,7 +87,9 @@ Under **Setup and plugins**, press **Find SDR++ modules** and **Add SDR++ module
 
 Give each instance a unique name. The app checks the selected modules and returns as you edit them. Press **Check runtime and modules** to repeat the checks after installing files. The command line accepts `--sdrpp-plugin meteor_demodulator=Meteor`. Repeat the option for more instances.
 
-### Compatibility with sdr-rs v0.17.0
+To reuse a complete setup on another machine with the same OS, architecture and dependencies, use the folder produced by `--setup` with a matching runtime. Only use trusted binaries. Run `python3 tools/adapters.py --from-bundle /path/to/folder --dest /absolute/new/folder` and set `SDR_RS_ADAPTER_DIR` to that destination. This checks the runtime and adapters without compiling or loading them.
+
+### Compatibility with sdr-rs v0.17.1
 
 | SDR++ installation | What works |
 | --- | --- |
@@ -96,7 +98,7 @@ Give each instance a unique name. The app checks the selected modules and return
 | Matching core with the panel | Embedded controls and live instance changes |
 | SDR++ 1.3.2 with both v0.17.0 adapters | Live module replacement and routing, tested on Apple silicon with Meteor and Radio |
 
-Rebuild both adapters when upgrading from v0.16.x. A version and architecture match cannot guarantee compatibility with third-party C++ libraries.
+Rebuild the panel for separate-window updates and automatic stream detachment. Upgrade both adapters if coming from v0.16.x. A version and architecture match cannot guarantee compatibility with third-party C++ libraries.
 
 The host requires a compatible SDR++ core, resources, modules and their dependencies. Use a matching desktop installation or set `SDR_RS_CPP_RUNTIME` to an absolute directory with the following contents.
 
@@ -132,11 +134,11 @@ Separate entries with commas. Unnumbered audio entries start at VFO 1 and advanc
 
 ### Changing modules during reception
 
-With the current panel and bridge, press **Apply plugin changes** to add, remove or replace modules and change returns. Detach a module's audio return before replacing its source under the same name. The other modules keep running. Removing the last module closes the companion.
+With the current panel and bridge, press **Apply plugin changes** to add, remove or replace modules and change returns. The panel detaches and rebinds a return when replacing its source under the same name. The replacement must provide the requested stream. The other modules keep running. Removing the last module closes the companion.
 
-Moving an existing return to another VFO reuses its connection. New returns need time to fill their buffers. The preview lists the affected VFOs. While a return is unavailable, the monitor uses the local signal and recordings that need the return pause. A change to one audio return can pause the mix. Other channels and baseband I/Q keep recording. Changing the I/Q return affects all channels. Tuning discards stale frames.
+Moving an existing return to another VFO reuses its connection. New returns need time to fill their buffers. The preview lists the affected VFOs. During buffering, the monitor uses the local signal. Recordings substitute silence for missing samples and retain the other channels in the mix. Skip silence still removes quiet intervals. Changing the I/Q return affects all channels. Tuning discards stale frames.
 
-In a separate window, stop reception before adding or removing modules or return connections. Stop and start again after replacing an adapter on disk.
+Select **Separate SDR++ window** before starting for live changes without embedding. Without a panel, changing modules relaunches only the companion. Stop and start again after replacing an adapter on disk.
 
 ### Optional embedded view
 

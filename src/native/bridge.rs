@@ -387,7 +387,7 @@ pub(crate) fn impact(old: &str, next: &str, channels: usize) -> Result<String> {
         return Ok("All current stream assignments are unchanged.".into());
     }
     Ok(format!(
-        "Audio changes on VFOs {}. Affected audio and mix recordings may pause while buffering. I/Q capture continues.",
+        "Audio changes on VFOs {}. Missing audio is silent while buffering. Other channels continue. I/Q capture continues.",
         changed
             .iter()
             .map(usize::to_string)

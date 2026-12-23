@@ -393,6 +393,7 @@ fn session_list(mut socket: TcpStream, choices: &[SourceConfig]) -> Result<()> {
                                 iq.resize((rate as usize / 100).min(32768), C::ZERO);
                                 command(&mut socket, CMD, RATE, &(rate as f64).to_le_bytes())?;
                             }
+                            menu.rsp_model = opened.rsp_model();
                             src = Some(opened);
                         }
                         menu.running = true;

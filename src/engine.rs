@@ -137,11 +137,6 @@ impl Settings {
         }
 
         ensure!(
-            x.recorders.len() <= crate::options::MAX_INSTANCES
-                && x.decoders.len() <= crate::options::MAX_INSTANCES,
-            "Up to 32 extra instances of each type"
-        );
-        ensure!(
             (8..=65507).contains(&x.udp_packet),
             "UDP packet must be 8 to 65507 bytes"
         );
@@ -413,6 +408,16 @@ fn open_input(
 pub(crate) fn blocks_recording(target: usize, selected: Option<usize>, buffering: bool) -> bool {
     buffering && (target == 0 || selected.is_none_or(|i| i == target - 1))
 }
+// Never substitute local demodulation in a recording of an SDR++ return.
+// Keep one frame per clock tick, even when only one input of the mix stalls.
+fn add_record_channel(dst: &mut [Frame], input: &[Frame], available: bool) {
+    if available {
+        for (out, v) in dst.iter_mut().zip(input) {
+            out[0] += v[0];
+            out[1] += v[1];
+        }
+    }
+}
 fn run(
     mut settings: Settings,
     opts: RunOptions,
@@ -652,6 +657,9 @@ fn run(
     let mut channels = Vec::<Option<Channel>>::new();
     let mut scratch = Vec::new();
     let mut mix = Vec::<Frame>::new();
+    let mut recorded_mix = Vec::<Frame>::new();
+    let mut silent = Vec::<Frame>::new();
+    let mut blank_iq = Vec::<C>::new();
     let mut frame_phase = 0u64;
     let mut buf = vec![C::ZERO; (rate as usize / 100).clamp(64, 32768)];
     let mut fft = Spectrum::new(settings.fft);
@@ -709,6 +717,7 @@ fn run(
                         if let Some(host) = companion.as_mut()
                             && !modules.is_empty()
                             && view_port.is_none()
+                            && host.hot_swap()
                         {
                             host.change(
                                 &active_plugins.1,
@@ -844,10 +853,12 @@ fn run(
                     }
                 }
                 Control::AddRecorder => {
-                    if recorders.len() < crate::options::MAX_INSTANCES {
+                    if recorders.try_reserve(1).is_ok() {
                         recorders.push(Recorders::default());
                     } else {
-                        events.send(Event::Warning("All recorder slots are in use".into()))?;
+                        events.send(Event::Warning(
+                            "Insufficient memory for another recorder".into(),
+                        ))?;
                     }
                 }
                 Control::RemoveRecorder(id) => {
@@ -868,7 +879,7 @@ fn run(
                             x.rig_meteor != Some(id),
                             "Stop before replacing the rigctl decoder"
                         );
-                        ensure!(id <= crate::options::MAX_INSTANCES, "Invalid decoder slot");
+                        ensure!(id < usize::MAX, "Invalid decoder slot");
                         let next = if profile.enabled {
                             crate::decoder::Decoder::new(&profile.options(), rate, &tuning)?
                         } else {
@@ -887,9 +898,7 @@ fn run(
                     }
                 }
                 Control::RemoveDecoder(id) => {
-                    if (1..=crate::options::MAX_INSTANCES).contains(&id)
-                        && x.rig_meteor.is_none_or(|target| id > target)
-                    {
+                    if id > 0 && x.rig_meteor.is_none_or(|target| id > target) {
                         decoders.retain(|(i, _)| *i != id);
                         for (i, _) in &mut decoders {
                             if *i > id {
@@ -1425,6 +1434,9 @@ fn run(
         frame_phase = ticks % rate as u64;
         mix.clear();
         mix.resize(due, [0.; 2]);
+        recorded_mix.clear();
+        recorded_mix.resize(due, [0.; 2]);
+        silent.resize(due, [0.; 2]);
         #[cfg(feature = "audio")]
         for bus in wide.values_mut() {
             bus.begin();
@@ -1461,7 +1473,8 @@ fn run(
             }) {
             iq
         } else {
-            &[]
+            blank_iq.resize(iq.len(), C::ZERO);
+            &blank_iq
         };
         let record_vfo = recorder.selected();
         ensure!(
@@ -1470,6 +1483,9 @@ fn run(
         );
         for (i, ch) in channels.iter_mut().enumerate() {
             let Some(ch) = ch else {
+                for writer in recorders.iter_mut().filter(|r| r.selected() == Some(i)) {
+                    writer.write(record_iq, &silent)?;
+                }
                 if record_vfo == Some(i) {
                     selected.clear();
                     selected.resize(due, [0.; 2]);
@@ -1501,17 +1517,9 @@ fn run(
                     }
                 }
             }
-            for r in &mut recorders {
-                if r.selected() == Some(i) {
-                    r.write(
-                        record_iq,
-                        if ready_for_recording(&companion, Some(i)) {
-                            &scratch
-                        } else {
-                            &[]
-                        },
-                    )?;
-                }
+            let available = ready_for_recording(&companion, Some(i));
+            for r in recorders.iter_mut().filter(|r| r.selected() == Some(i)) {
+                r.write(record_iq, if available { &scratch } else { &silent })?;
             }
             filters.audio(
                 &mut scratch,
@@ -1538,7 +1546,7 @@ fn run(
                 streams.stop(id);
             }
             if record_vfo == Some(i) {
-                selected.clone_from(&scratch);
+                selected.clone_from(if available { &scratch } else { &silent });
             }
             #[cfg(feature = "audio")]
             {
@@ -1579,12 +1587,13 @@ fn run(
             if tuning.vfos[i].auxiliary {
                 continue;
             }
+            add_record_channel(&mut recorded_mix, &scratch, available);
             for (a, b) in mix.iter_mut().zip(&scratch) {
                 a[0] += b[0];
                 a[1] += b[1];
             }
         }
-        for x in mix.iter_mut().flatten() {
+        for x in mix.iter_mut().chain(&mut recorded_mix).flatten() {
             *x = x.clamp(-1., 1.);
         }
         report.samples += n as u64;
@@ -1600,27 +1609,13 @@ fn run(
                 scan.search(&search_fft.bins(), &tuning, rate);
             }
         }
-        for r in &mut recorders {
-            if r.selected().is_none() {
-                r.write(
-                    record_iq,
-                    if ready_for_recording(&companion, None) {
-                        &mix
-                    } else {
-                        &[]
-                    },
-                )?;
-            }
+        for r in recorders.iter_mut().filter(|r| r.selected().is_none()) {
+            r.write(record_iq, &recorded_mix)?;
         }
-        // Preserve the record-before-playback order during bridge startup,
-        // without writing the local fallback into a requested return recording.
-        let ready = ready_for_recording(&companion, record_vfo);
-        let record_audio: &[Frame] = if !ready {
-            &[]
-        } else if record_vfo.is_some() {
+        let record_audio: &[Frame] = if record_vfo.is_some() {
             &selected
         } else {
-            &mix
+            &recorded_mix
         };
         if let Err(e) = recorder.write(record_iq, record_audio) {
             if !live_record {
@@ -1760,7 +1755,7 @@ fn run(
                     }) {
                         format!("SDR++ return active   {}", active_plugins.2)
                     } else {
-                        "SDR++ return unavailable. Affected recordings paused".into()
+                        "SDR++ buffering. Missing recording samples are silent".into()
                     },
                     buffering: if let Some(host) = &companion {
                         host.bridges
@@ -1846,4 +1841,21 @@ fn run(
         .map(|ch| ch.as_ref().and_then(Channel::tone))
         .collect();
     Ok(report)
+}
+
+#[test]
+fn recording_clock_survives_buffering_without_leaking_local_audio() {
+    let mut mix = [[0.; 2]; 4];
+    let mut isolated = mix;
+    for (index, ready) in [true, false, false, true].into_iter().enumerate() {
+        let r = &mut mix[index..=index];
+        add_record_channel(r, &[[0.25, -0.25]], true);
+        add_record_channel(r, &[[0.5, 0.5]], ready);
+        add_record_channel(&mut isolated[index..=index], &[[0.5, 0.5]], ready);
+    }
+    assert_eq!(
+        mix,
+        [[0.75, 0.25], [0.25, -0.25], [0.25, -0.25], [0.75, 0.25]]
+    );
+    assert_eq!(isolated, [[0.5; 2], [0.; 2], [0.; 2], [0.5; 2]]);
 }

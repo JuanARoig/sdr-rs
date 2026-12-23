@@ -55,7 +55,7 @@ theorem callbackWrites {channels : Nat} (hc : 0 < channels) :
     (channels = 1 → 0 < channels) ∧ (channels ≠ 1 → 0 < channels ∧ 1 < channels) := by
   omega
 
-theorem snapped {hz rate : Int} (hr : 8000 ≤ rate ∧ rate ≤ 61440000) :
+theorem snapped {hz rate : Int} (hr : 8000 ≤ rate ∧ rate ≤ 64000000) :
     let off := max (-(rate/2)) (min hz (rate/2));
     -(2^31) ≤ off ∧ off < 2^31 ∧ 2*off.natAbs ≤ rate.toNat := by
   dsimp

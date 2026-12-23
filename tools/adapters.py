@@ -172,10 +172,37 @@ def setup(args):
             args.install_runtime = True
 
 
+def install_bundle(bundle, dest):
+    """Install a trusted, self-contained adapter folder without an SDK."""
+    bundle = bundle.resolve(strict=True)
+    if dest.exists() or dest.resolve().is_relative_to(bundle):
+        raise SystemExit("Choose a new adapter folder outside the bundle")
+    runtime = bundle / "sdrpp-runtime"
+    info = runtime_info(runtime)
+    if "network_source" not in info["modules"]:
+        raise SystemExit("Bundle lacks the network source")
+    if json.loads((runtime / "runtime.json").read_text()) != info:
+        raise SystemExit("Bundle metadata differs from its SDR++ runtime")
+    for name in ("bridge", "panel"):
+        check_arch(bundle / filename(name))
+    for p in runtime.rglob("*"):
+        if p.is_symlink() and not p.resolve(strict=True).is_relative_to(runtime):
+            raise SystemExit("Runtime links must stay inside the bundle")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        stage = Path(temp) / "adapters"
+        shutil.copytree(runtime, stage / "sdrpp-runtime", symlinks=True)
+        for name in ("bridge", "panel"):
+            shutil.copy2(bundle / filename(name), stage / filename(name))
+        stage.rename(dest)
+    print(dest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="*", metavar="bridge|panel|harogic|rfnm|rtsa")
     parser.add_argument("--sdrpp", type=Path)
+    parser.add_argument("--from-bundle", type=Path, help="Install a trusted adapter folder with its runtime, without compiling")
     parser.add_argument("--setup", action="store_true", help="Check and install both desktop adapters and a matching portable runtime when available")
     parser.add_argument("--check", action="store_true", help="Check adapters, runtime and header version without installing")
     parser.add_argument("--install-runtime", action="store_true", help="Copy a trusted complete runtime into the adapter folder")
@@ -189,6 +216,11 @@ def main():
     args = parser.parse_args()
     if not args.dest.is_absolute():
         parser.error("Use an absolute destination")
+    if args.from_bundle:
+        if args.setup or args.targets or args.check or args.install_runtime or args.firmware:
+            parser.error("Use --from-bundle with a new --dest only")
+        install_bundle(args.from_bundle, args.dest)
+        return
     if args.setup:
         setup(args)
     if args.runtime is None:

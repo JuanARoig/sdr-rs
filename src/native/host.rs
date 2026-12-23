@@ -629,8 +629,10 @@ impl Companion {
                 serde_json::json!({"module":id,"enabled":true}),
             );
         }
-        if view_port.is_some() {
-            let file = panel_path().context("Missing panel adapter")?;
+        let control_panel = panel_path();
+        let have_panel = view_port.is_some() || control_panel.is_some();
+        if have_panel {
+            let file = control_panel.context("Missing panel adapter")?;
             ensure!(
                 file.is_absolute() && file.is_file(),
                 "Select an absolute path to the panel adapter"
@@ -700,8 +702,11 @@ impl Companion {
                 ));
             }
         }
-        if let Some(port) = view_port {
+        if have_panel {
             child.env("SDR_RS_INSTANCE_DIR", &host.dir);
+            child.env_remove("SDR_RS_VIEW_PORT");
+        }
+        if let Some(port) = view_port {
             main["windowSize"] = serde_json::json!({"w":960,"h":600});
             main["maximized"] = false.into();
             child.env("SDR_RS_VIEW_PORT", port.to_string());
@@ -743,23 +748,26 @@ impl Companion {
         if !self.bridges.is_empty() || !mode.trim().is_empty() {
             routes.requested = super::bridge::routes(mode, channels)?;
         }
-        for (_, b) in &self.bridges {
-            if let Some(name) = b.mode.strip_prefix("audio=")
-                && old
-                    .iter()
+        let replacing = |route: &str| {
+            route.strip_prefix("audio=").is_some_and(|name| {
+                old.iter()
                     .any(|s| s.split_once('=').is_some_and(|(_, n)| n == name) && !new.contains(s))
-            {
-                ensure!(
-                    !routes.requested.iter().any(|(_, m)| m == &b.mode),
-                    "Detach the return for {name} before replacing its source"
-                );
-            }
+            })
+        };
+        // A bridge owns a reference to its source stream. Retire it before
+        // deleting the source, then attach a fresh bridge to the new stream.
+        let rebind = self.bridges.iter().any(|(_, b)| replacing(&b.mode));
+        if rebind {
+            ensure!(
+                fs::read_to_string(dir.join("ready")).is_ok_and(|v| v.trim() == "3"),
+                "Rebuild the panel adapter to replace a routed source without detaching it"
+            );
         }
         for (target, route) in &routes.requested {
             if self
                 .bridges
                 .iter()
-                .any(|(_, b)| b.mode == *route && !b.disconnected)
+                .any(|(_, b)| b.mode == *route && !b.disconnected && !replacing(route))
             {
                 continue;
             }
@@ -774,12 +782,24 @@ impl Companion {
             routes.additions.push((*target, b));
         }
         for (_, b) in &self.bridges {
-            if b.disconnected || !routes.requested.iter().any(|(_, m)| m == &b.mode) {
+            if b.disconnected
+                || replacing(&b.mode)
+                || !routes.requested.iter().any(|(_, m)| m == &b.mode)
+            {
                 plan["remove"]
                     .as_array_mut()
                     .unwrap()
                     .insert(0, b.label.clone().into());
             }
+        }
+        if rebind {
+            plan["detach"] = serde_json::json!(
+                self.bridges
+                    .iter()
+                    .filter(|(_, b)| replacing(&b.mode))
+                    .map(|(_, b)| &b.label)
+                    .collect::<Vec<_>>()
+            );
         }
         let add = plan["add"].as_array().unwrap();
         let remove = plan["remove"].as_array().unwrap();
@@ -790,7 +810,7 @@ impl Companion {
         let ready = fs::read_to_string(dir.join("ready")).context(
             "Live module changes require the panel adapter. Stop first if using a separate window",
         )?;
-        if ready.trim() != "2" {
+        if !matches!(ready.trim(), "2" | "3") {
             ensure!(
                 routes.additions.is_empty() && !add.iter().any(|a| remove.contains(&a["name"])),
                 "Update the panel and bridge adapters for replacement and routing"
@@ -809,6 +829,9 @@ impl Companion {
             routes,
         });
         Ok(())
+    }
+    pub fn hot_swap(&self) -> bool {
+        self.host.dir.join("ready").is_file() || panel_path().is_some()
     }
     pub fn pending(&self) -> bool {
         self.pending.is_some()

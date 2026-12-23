@@ -1342,7 +1342,7 @@ mod live_companion {
                 realtime: true,
                 seconds: Some(30.),
                 record: super::Paths {
-                    audio: None,
+                    audio: routing.then(|| path.with_extension("audio.wav")),
                     iq: routing.then(|| path.clone()),
                 },
                 ..Default::default()
@@ -1457,6 +1457,13 @@ mod live_companion {
                     break result?;
                 }
             };
+            let audio = path.with_extension("audio.wav");
+            let played = hound::WavReader::open(&audio)?.duration() as u64;
+            std::fs::remove_file(audio)?;
+            assert_eq!(
+                played, report.frames,
+                "Route changes shortened the mixed WAV"
+            );
             let frames = hound::WavReader::open(&path)?.duration() as u64;
             std::fs::remove_file(path)?;
             assert_eq!(
@@ -1495,7 +1502,7 @@ fn raw_lock_checks_the_selected_monitor_rate() {
 }
 
 #[test]
-fn thirty_three_recorder_slots_and_decoder_slots() -> Result<()> {
+fn recorder_and_decoder_collections_grow_past_the_plugin_limit() -> Result<()> {
     use sdr_rs::decoder::Kind;
     use sdr_rs::options::{DecoderProfile, MAX_INSTANCES, RecorderProfile};
     let mut s = Settings {
@@ -1506,12 +1513,9 @@ fn thirty_three_recorder_slots_and_decoder_slots() -> Result<()> {
     s.extra.decoder = Kind::Meteor;
     s.extra.decoders = vec![DecoderProfile::capture(&s.extra); MAX_INSTANCES];
     s.validate()?;
-    let mut excessive = s.clone();
-    excessive.extra.recorders.push(RecorderProfile::default());
-    assert!(excessive.validate().is_err());
-    let mut excessive = s.clone();
-    excessive.extra.decoders.push(DecoderProfile::default());
-    assert!(excessive.validate().is_err());
+    s.extra.recorders.push(RecorderProfile::default());
+    s.extra.decoders.push(DecoderProfile::capture(&s.extra));
+    s.validate()?;
     let session = Session::start(
         s,
         RunOptions {
@@ -1520,8 +1524,8 @@ fn thirty_three_recorder_slots_and_decoder_slots() -> Result<()> {
         },
     );
     let frame = session.display.recv_timeout(Duration::from_secs(10))?;
-    assert_eq!(frame.meters.len(), MAX_INSTANCES + 1);
-    assert_eq!(frame.monitors.len(), MAX_INSTANCES + 1);
+    assert_eq!(frame.meters.len(), MAX_INSTANCES + 2);
+    assert_eq!(frame.monitors.len(), MAX_INSTANCES + 2);
     assert!(frame.monitor_rates.iter().all(Option::is_none));
     loop {
         if let Event::Ended(result) = session.events.recv_timeout(Duration::from_secs(10))? {

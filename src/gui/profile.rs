@@ -83,6 +83,9 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
     let new_speakers = sibling("new_audio_sink_config.json")?;
     let net = sibling("network_sink_config.json")?;
     let iq = sibling("iq_exporter_config.json")?;
+    let scanner = sibling("scanner_config.json")?;
+    let client = sibling("rigctl_client_config.json")?;
+    let server = sibling("rigctl_server_config.json")?;
     let mut channel = 0;
     let mut decoder = 0;
     if let Some(modules) = config["moduleInstances"].as_object() {
@@ -95,6 +98,107 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
             let offset = num(&config["vfoOffsets"][name], 0.).round() as i32;
             let x = &mut p.settings.extra;
             match id {
+                "scanner" => {
+                    // Upstream stores no scanner file in some versions.
+                    let raw = if scanner[name].is_object() {
+                        &scanner[name]
+                    } else if scanner.is_object() {
+                        &scanner
+                    } else {
+                        &config["scanner"]
+                    };
+                    if raw.is_object() {
+                        let r = &mut p.scan_range;
+                        let hz = |key: &str, d: u64| num(&raw[key], d as f64).round() as u64;
+                        r.start = hz("startFreq", r.start);
+                        r.stop = hz("stopFreq", r.stop);
+                        r.step = hz("interval", r.step);
+                        r.passband_pct =
+                            hz("passbandRatio", r.passband_pct.into()).clamp(1, 100) as u8;
+                        r.dwell_ms = hz("tuningTime", r.dwell_ms.into()).clamp(100, 60000) as u32;
+                        r.linger_ms = hz("lingerTime", r.linger_ms.into()).min(60000) as u32;
+                        r.threshold =
+                            num(&raw["level"], r.threshold.into()).clamp(-150., 0.) as f32;
+                        r.reverse = flag(&raw["reverse"], false);
+                        ensure!(
+                            r.start <= r.stop && r.step > 0,
+                            "Invalid scanner range in {name}"
+                        );
+                        p.import_notes.push(format!(
+                            "{name} scan range imported. Start scanning manually."
+                        ));
+                    } else {
+                        p.import_notes
+                            .push(format!("{name} has no saved scan range."));
+                    }
+                }
+                "rigctl_server" | "rigctl_client" => {
+                    let listener = id == "rigctl_server";
+                    let r = if listener {
+                        &server[name]
+                    } else {
+                        &client[name]
+                    };
+                    if !r.is_object() {
+                        p.import_notes
+                            .push(format!("{name} has no saved rig settings."));
+                        continue;
+                    }
+                    let host = r["host"].as_str().unwrap_or("localhost");
+                    let port = r["port"].as_u64().unwrap_or(4532);
+                    ensure!(
+                        (1..=65535).contains(&port)
+                            && !host.is_empty()
+                            && host.len() <= 255
+                            && host
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b)),
+                        "Invalid rig address in {name}"
+                    );
+                    let addr = if host.contains(':') {
+                        format!("[{host}]:{port}")
+                    } else {
+                        format!("{host}:{port}")
+                    };
+                    if listener {
+                        if !p.settings.rigctl.is_empty() {
+                            p.import_notes
+                                .push(format!("Skipped additional rig server {name}."));
+                            continue;
+                        }
+                        x.rig_server_manual = true;
+                        p.settings.rigctl = addr.clone();
+                        x.rig_lock_frequency = !flag(&r["tuning"], true);
+                        x.rig_lock_center = x.rig_lock_frequency;
+                        x.rig_lock_power = true;
+                        x.rig_vfo = p
+                            .settings
+                            .tuning
+                            .vfos
+                            .iter()
+                            .position(|v| r["vfo"] == v.name)
+                            .map_or(0, |i| i + 1);
+                        x.rig_recorder = x
+                            .recorders
+                            .iter()
+                            .position(|v| r["recorder"] == v.name)
+                            .map_or(0, |i| i + 1);
+                    } else {
+                        if !x.rig_client.is_empty() {
+                            p.import_notes
+                                .push(format!("Skipped additional rig client {name}."));
+                            continue;
+                        }
+                        x.rig_client_manual = true;
+                        x.rig_client = addr.clone();
+                        if x.converter == 0 {
+                            x.rig_if = num(&r["ifFreq"], 0.).round() as u64;
+                        }
+                    }
+                    p.import_notes.push(format!(
+                        "{name} {addr} imported with automatic connection and remote recording off."
+                    ));
+                }
                 "radio" => {
                     channel += 1;
                     let device = match config["streams"][name]["sink"].as_str() {
@@ -452,6 +556,11 @@ fn import_source(
                     src.gain = dev["refLevel"].as_f64().map(|n| n.clamp(-100., 20.) as f32);
                 }
                 "hermes" => src.gain = dev["gain"].as_f64().map(|v| v.clamp(0., 60.) as f32),
+                "kcsdr" => {
+                    h.lna = val("attenuation", 31);
+                    h.vga = val("gain", 31);
+                    h.mixer = val("extGain", 31);
+                }
                 "perseus" => {
                     h.amp = flag(&dev["preamp"], false);
                     h.preselector = flag(&dev["preselector"], false);
@@ -825,21 +934,16 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
                 "recorder" => recorders.push(name.as_str()),
                 "frequency_manager" => p.import_notes.push(format!("{name} uses the shared bookmark library.")),
                 "iq_exporter" => p.import_notes.push(format!("{name} needs a local output destination.")),
-                "rigctl_server"|"rigctl_client"|"scanner"|"discord_integration" =>
+                "scanner"|"rigctl_client"|"rigctl_server"=>{},
+                "discord_integration" =>
                     p.import_notes.push(format!("Skipped {name} ({id}). Configure the built-in tool locally.")),
                 _ if id.ends_with("_source") || id.ends_with("_sink") =>
                     p.import_notes.push(format!("{name} ({id}) uses shared device settings. Separate plugin state was omitted.")),
+                _ if p.instances.import_companion(id,name) => p.import_notes.push(format!("{name} ({id}) imported as a disabled SDR++ module. Review before enabling.")),
                 _ => p.import_notes.push(format!("Skipped {name} ({id}). No supported module mapping.")),
             }
         }
     }
-    ensure!(
-        decoders.len() <= 1 + crate::options::MAX_INSTANCES
-            && recorders.len() <= 1 + crate::options::MAX_INSTANCES,
-        "Profile has {} recorders and {} decoders. Each supports one main and 32 extra instances.",
-        recorders.len(),
-        decoders.len()
-    );
     if let Some((first, rest)) = decoders.split_first() {
         s.extra.decoder = *first;
         s.extra.decoder_name = decoder_names[0].to_owned();
@@ -1532,14 +1636,14 @@ pub(super) fn summary(current: &Preferences, next: &Preferences) -> String {
     let (d, e, f) = counts(next);
     let cfg = &next.settings;
     let mut message = format!(
-        "Replace {a} channels, {b} lists and {c} bookmarks with {d} channels, {e} lists and {f} bookmarks.\n{:?}, {} S/s, {} Hz. {} stream routes.\nSkipped plugin paths, automatic recording, network destinations and bias power.",
+        "Replace {a} channels, {b} lists and {c} bookmarks with {d} channels, {e} lists and {f} bookmarks.\n{:?}, {} S/s, {} Hz. {} stream routes.\nSkipped plugin paths, automatic recording, stream destinations and bias power.",
         cfg.source.kind,
         cfg.source.rate,
         cfg.tuning.center,
         cfg.extra.streams.len()
     );
     message.push_str(&format!(
-        "\nExtra recorders {}/32, extra decoders {}/32. Menu {:.0} px, {} and {}.",
+        "\nExtra recorders {}, extra decoders {}. Menu {:.0} px, {} and {}.",
         cfg.extra.recorders.len(),
         cfg.extra.decoders.len(),
         next.menu_width,
@@ -1619,7 +1723,7 @@ fn independent_menu_states_and_import_capacity() {
     assert!(imported.instance_open["radio1"] && !imported.instance_open["radio0"]);
     assert_eq!(imported.menu_width, 590.);
     config["moduleInstances"]["Tape33"] = json!({"module":"recorder"});
-    assert!(get(&config).is_err());
+    assert_eq!(get(&config).unwrap().settings.extra.recorders.len(), 33);
 }
 
 #[test]
@@ -1699,10 +1803,13 @@ fn mixed_menu_and_omissions_appear_in_preview() {
     let text = summary(&Preferences::default(), &p);
     assert!(
         text.contains("Skipped Offline")
-            && text.contains("Skipped My Tool")
+            && text.contains("My Tool (some_external) imported as a disabled")
             && text.contains("East (meteor_demodulator)")
     );
-    assert!(!serde_json::to_string(&p).unwrap().contains("My Tool"));
+    let mut opts = crate::options::Options::default();
+    p.instances.apply(&mut opts);
+    assert!(opts.sdrpp_plugins.is_empty());
+    assert!(serde_json::to_string(&p).unwrap().contains("My Tool"));
 }
 
 #[test]
@@ -1730,6 +1837,45 @@ fn disabled_decoders_survive_an_import_and_dont_start() -> Result<()> {
     assert!(s.tuning.vfos[s.extra.decoder_vfo - 1].disabled);
     assert!(crate::decoder::Decoder::new(&s.extra, 48000, &s.tuning)?.is_none());
     assert!(p.instance_open["decoder2"] && !p.instance_open["decoder1"]);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn migration_preserves_manual_rig_targets_and_scan_plan() -> Result<()> {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("sdr-rs-rig-profile-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let put = |file: &str, v: Value| fs::write(dir.join(file), v.to_string());
+    put(
+        "config.json",
+        json!({"frequency":99900000,"moduleInstances":{"Rx":"radio","Scan":"scanner","Link":"rigctl_client","Local":"rigctl_server","Tape":"recorder","Tape2":"recorder"}}),
+    )?;
+    put(
+        "scanner_config.json",
+        json!({"Scan":{"startFreq":100000,"stopFreq":200000,"interval":2000,"level":-90,"tuningTime":250}}),
+    )?;
+    put(
+        "rigctl_server_config.json",
+        json!({"Local":{"host":"localhost","port":4542,"recording":true,"autoStart":true,"tuning":false,"vfo":"Rx","recorder":"Tape2"}}),
+    )?;
+    put(
+        "rigctl_client_config.json",
+        json!({"Link":{"host":"127.0.0.1","port":4532,"ifFreq":10700000}}),
+    )?;
+    let p = load(&dir)?;
+    let x = &p.settings.extra;
+    assert_eq!((p.scan_range.step, p.scan_range.threshold), (2000, -90.));
+    assert_eq!((x.rig_vfo, x.rig_recorder, x.rig_if), (1, 1, 10700000));
+    assert!(
+        x.rig_lock_frequency
+            && x.rig_server_manual
+            && x.rig_client_manual
+            && x.rig_record_dir.is_empty()
+    );
+    assert_eq!(p.settings.rigctl, "localhost:4542");
+    put("scanner_config.json", json!({"Scan":{"interval":0}}))?;
+    assert!(load(&dir).is_err());
     fs::remove_dir_all(dir)?;
     Ok(())
 }

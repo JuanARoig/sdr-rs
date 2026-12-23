@@ -2172,8 +2172,8 @@ impl Radio {
 
         ui.add_enabled_ui(!self.stopping && !self.waiting_usb(), |ui| {
             let s = &mut self.prefs.settings;
-            ui.small(format!("Extra recorders   {}/32",s.extra.recorders.len()));
-            if s.extra.recorders.len() < crate::options::MAX_INSTANCES && ui.button("Add recorder").clicked() {
+            ui.small(format!("Extra recorders   {}",s.extra.recorders.len()));
+            if ui.button("Add recorder").clicked() {
                 if let Some(session) = &self.session {
                     let _ = session.commands.send(Control::AddRecorder);
                 }
@@ -2706,10 +2706,8 @@ impl Radio {
                 }
             }
             if only.is_none() {
-                ui.small(format!("Extra decoders   {}/32", x.decoders.len()));
-                if x.decoders.len() < crate::options::MAX_INSTANCES
-                    && ui.button("Add decoder").clicked()
-                {
+                ui.small(format!("Extra decoders   {}", x.decoders.len()));
+                if ui.button("Add decoder").clicked() {
                     let mut job = crate::options::DecoderProfile::capture(x);
                     job.name.clear();
                     job.decoder_out.clear();
@@ -3214,6 +3212,10 @@ impl Radio {
             ui.strong("Plugin instances");
             self.prefs.instances.show(ui, &mut self.note);
             ui.strong("Plugin library");
+            ui.add_enabled(
+                self.session.is_none(),
+                egui::Checkbox::new(&mut self.prefs.separate_companion, "Separate SDR++ window"),
+            );
             field(ui, "Absolute library path", &mut self.plugin_path);
             picker::browse(ui, &mut self.plugin_path, false);
             ui.horizontal_wrapped(|ui| {
@@ -3286,6 +3288,7 @@ impl Radio {
                         self.view = None;
                     }
                     if restart
+                        && !self.prefs.separate_companion
                         && !x.sdrpp_plugins.is_empty()
                         && crate::native::host::panel_path().is_some()
                     {
@@ -3369,7 +3372,7 @@ impl Radio {
         if old_path != self.profile_path {
             self.profile_preview = None;
         }
-        ui.small("Profiles support up to 33 recorders and 33 decoders.");
+
         if ui.button("Preview profile").clicked() {
             self.profile_preview = None;
             match profile::load(std::path::Path::new(&self.profile_path)) {
@@ -3610,7 +3613,7 @@ fn hardware_controls(ui: &mut Ui, src: &mut crate::source::SourceConfig) {
         ui.add(DragValue::new(&mut src.device).prefix("Device "));
         if key == "sddc" {
             field(ui, "SDDC serial (optional)", &mut h.serial);
-            ui.small("Install firmware with tools/adapters.py or set SDR_RS_SDDC_FIRMWARE. Use 4, 8, 16 or 32 MS/s.");
+            ui.small("Install firmware with tools/adapters.py or set SDR_RS_SDDC_FIRMWARE. Use 4, 8, 16, 32 or 64 MS/s.");
         } else {
             rtsa_controls(ui, h, &mut src.gain);
         }

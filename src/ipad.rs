@@ -178,7 +178,7 @@ mod model_comparison {
             match v[0] {
                 "s" => {
                     let menu = [
-                        7999, 8000, 768000, 2048000, 50000000, 61000000, 61440000, 61440001,
+                        7999, 8000, 768000, 2048000, 50000000, 61440000, 64000000, 64000001,
                     ];
                     assert_eq!(
                         crate::remote::chosen_rate(&menu, n(1) as i32, v[2] == "true").unwrap_or(0),

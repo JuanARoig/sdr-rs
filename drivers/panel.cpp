@@ -89,12 +89,14 @@ class View final : public ModuleManager::Instance {
                 if (id == "sdr_rs_bridge" && manager.modules.at(id).info->versionMinor < 17)
                     throw std::runtime_error("Rebuild the bridge for live route changes");
             }
+            const auto detach = changes.value("detach", std::vector<std::string>{});
             auto removeOne = [&](const std::string& name) {
                 const auto id = manager.getInstanceModuleName(name);
                 if (manager.deleteInstance(name) != 0)
                     throw std::runtime_error("Cannot remove " + name);
                 removed.emplace_back(name, id);
             };
+            for (const auto& name : detach) removeOne(name);
             for (const auto& item : changes.at("add")) {
                 const auto id = item.at("id").get<std::string>();
                 const auto name = item.at("name").get<std::string>();
@@ -107,7 +109,8 @@ class View final : public ModuleManager::Instance {
                     throw std::runtime_error("Cannot bind the requested stream. Check its name and 48 kHz rate");
             }
             for (const auto& name : drop)
-                if (std::find(created.begin(), created.end(), name) == created.end()) removeOne(name);
+                if (std::find(created.begin(), created.end(), name) == created.end() &&
+                    std::find(detach.begin(), detach.end(), name) == detach.end()) removeOne(name);
         } catch (const std::exception& e) {
             error = e.what();
             for (auto it = created.rbegin(); it != created.rend(); ++it)
@@ -233,7 +236,7 @@ public:
         if (pre) {
             if (const char *dir = std::getenv("SDR_RS_INSTANCE_DIR")) {
                 inbox = dir;
-                std::ofstream(inbox / "ready") << "2";
+                std::ofstream(inbox / "ready") << "3";
             }
         }
     }
@@ -242,8 +245,17 @@ public:
             std::strcmp(ImGui::GetVersion(), IMGUI_VERSION) != 0)
             return;
         auto *value = std::getenv("SDR_RS_VIEW_PORT");
-        if (!value || !(window = glfwGetCurrentContext()))
+        if (!value) {
+            // Separate window. Service module changes without capturing frames.
+            if (!std::getenv("SDR_RS_INSTANCE_DIR")) return;
+            ImGuiContextHook hook{};
+            hook.UserData = this;
+            hook.Callback = callback;
+            hook.Type = ImGuiContextHookType_NewFramePre;
+            pre = ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
             return;
+        }
+        if (!(window = glfwGetCurrentContext())) return;
         auto port = std::atoi(value);
         if (port < 1 || port > 65535)
             return;
@@ -280,12 +292,12 @@ public:
     void disable() override {
         if (pre && ImGui::GetCurrentContext()) {
             ImGui::RemoveContextHook(ImGui::GetCurrentContext(), pre);
-            ImGui::RemoveContextHook(ImGui::GetCurrentContext(), post);
+            if (post) ImGui::RemoveContextHook(ImGui::GetCurrentContext(), post);
         }
         pre = post = 0;
         disconnect();
     }
-    bool isEnabled() override { return conn != invalid; }
+    bool isEnabled() override { return pre != 0; }
 };
 } // namespace
 MOD_EXPORT void _INIT_() {}

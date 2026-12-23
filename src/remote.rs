@@ -184,6 +184,38 @@ impl DeviceMenu {
         dst.truncate(256);
     }
     pub fn read(c: &SourceConfig) -> Result<Self> {
+        if c.kind == Input::Native {
+            let rates = match c.address.as_str() {
+                "sdrplay" if c.hardware.low_if().is_none() => {
+                    (2..=10).map(|v| v * 1_000_000).collect()
+                }
+                "rtlsdr" => vec![
+                    250000, 1024000, 1536000, 1792000, 1920000, 2048000, 2160000, 2400000, 2560000,
+                    2880000, 3200000,
+                ],
+                "kcsdr" => (1..=8).map(|v| v * 5_000_000).collect(),
+                "sddc" => vec![4_000_000, 8_000_000, 16_000_000, 32_000_000, 64_000_000],
+                "hermes" => vec![48000, 96000, 192000, 384000],
+                "rfspace" => {
+                    // Cloud IQ/SDR use a different reference clock from NetSDR and SDR-IP.
+                    let cloud = [1228800, 614400, 307200, 153600, 76800, 38400];
+                    let net = [800000, 400000, 200000, 100000, 50000];
+                    if net.contains(&c.rate) {
+                        net.to_vec()
+                    } else {
+                        cloud.to_vec()
+                    }
+                }
+                "fobossdr" | "perseus" => crate::native::receivers::sample_rates(c)?,
+                _ => Vec::new(),
+            };
+            if !rates.is_empty() {
+                return Ok(Self {
+                    rates,
+                    ..Default::default()
+                });
+            }
+        }
         if c.kind == Input::Native && c.address == "bladerf" {
             return crate::native::synchronous::blade_menu(c);
         }
@@ -350,9 +382,21 @@ pub fn selectable_rate(c: &SourceConfig) -> bool {
         || (c.kind == Input::Native
             && (matches!(
                 c.address.as_str(),
-                "usrp" | "bladerf" | "hackrf" | "plutosdr" | "pluto-ip"
-            ) || (!cfg!(target_os = "android")
-                && matches!(c.address.as_str(), "airspy" | "airspyhf" | "hydrasdr"))))
+                "usrp"
+                    | "bladerf"
+                    | "hackrf"
+                    | "plutosdr"
+                    | "pluto-ip"
+                    | "kcsdr"
+                    | "rtlsdr"
+                    | "sddc"
+                    | "rfspace"
+                    | "fobossdr"
+                    | "perseus"
+                    | "hermes"
+            ) || (c.address == "sdrplay" && c.hardware.low_if().is_none())
+                || (!cfg!(target_os = "android")
+                    && matches!(c.address.as_str(), "airspy" | "airspyhf" | "hydrasdr"))))
         || matches!(
             c.kind,
             Input::Soapy | Input::Rtl | Input::RtlTcp | Input::Demo
@@ -891,7 +935,7 @@ fn stopped_native_menus_offer_and_enforce_device_rates() -> Result<()> {
         if id == "plutosdr" {
             assert_eq!(server.device.rates.last(), Some(&61_440_000));
             assert_eq!(server.device.widths.last(), Some(&52_000_000));
-            assert!(crate::source::validate_rate(61_440_001).is_err());
+            assert!(crate::source::validate_rate(64_000_001).is_err());
         }
         let rate = server.device.rates[1];
         let offered = |s: &Server, c: &SourceConfig| -> Result<bool> {
@@ -909,6 +953,62 @@ fn stopped_native_menus_offer_and_enforce_device_rates() -> Result<()> {
         assert!(!offered(&server, &cfg)?);
         assert!(server.apply(&mut cfg, action(0)).is_err());
         assert_eq!(cfg.rate, rate);
+    }
+    Ok(())
+}
+
+#[test]
+fn extended_receiver_rate_menus() -> Result<()> {
+    for (driver, high) in [
+        ("sdrplay", 10000000),
+        ("perseus", 2000000),
+        ("fobossdr", 50000000),
+        ("rfspace", 1228800),
+        ("kcsdr", 40000000),
+        ("rtlsdr", 3200000),
+        ("sddc", 64000000),
+        ("hermes", 384000),
+    ] {
+        let mut c = SourceConfig {
+            kind: Input::Native,
+            address: driver.into(),
+            ..Default::default()
+        };
+        let device = if matches!(driver, "perseus" | "fobossdr") {
+            DeviceMenu {
+                rates: vec![500000, high],
+                ..Default::default()
+            }
+        } else {
+            DeviceMenu::read(&c)?
+        };
+        let mut s = Server {
+            device,
+            ..Default::default()
+        };
+        let idx = s.device.rates.iter().position(|&v| v == high).unwrap();
+        let shown = |s: &Server, c: &SourceConfig| -> Result<bool> {
+            Ok(parse(&s.menu(c, c.rate)?)?
+                .iter()
+                .any(|w| w.args.first() == Some(&Text(RATE_LABEL.into()))))
+        };
+        assert!(shown(&s, &c)?, "{driver}");
+        let select = || Action(RATE_LABEL.into(), Int(idx as i32));
+        s.apply(&mut c, select())?;
+        assert_eq!(c.rate, high);
+        s.running = true;
+        assert!(!shown(&s, &c)? && s.apply(&mut c, select()).is_err());
+        if driver == "sdrplay" {
+            c.hardware.if_mode = 1;
+            assert!(!selectable_rate(&c));
+        }
+        if driver == "rfspace" {
+            c.rate = 200000;
+            assert_eq!(
+                DeviceMenu::read(&c)?.rates,
+                vec![800000, 400000, 200000, 100000, 50000]
+            );
+        }
     }
     Ok(())
 }

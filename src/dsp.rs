@@ -865,7 +865,7 @@ fn windows_preserve_dc_and_reset_history() {
 #[test]
 fn late_join_and_retune_keep_the_session_phase() {
     for rate in [
-        8000, 48000, 96001, 250003, 1024000, 2400000, 50000000, 61440000,
+        8000, 48000, 96001, 250003, 1024000, 2400000, 50000000, 61440000, 64000000,
     ] {
         let mut cfg = Vfo::default();
         let mut ch = Channel::new(&cfg, rate);

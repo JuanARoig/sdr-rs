@@ -478,12 +478,12 @@ pub fn devices() -> Result<Vec<String>> {
     )))]
     bail!("Desktop USB enumeration unavailable in this build")
 }
-pub const MAX_IQ_RATE: u32 = 61_440_000;
+pub const MAX_IQ_RATE: u32 = 64_000_000;
 
 pub fn validate_rate(rate: u32) -> Result<()> {
     ensure!(
         (8000..=MAX_IQ_RATE).contains(&rate),
-        "I/Q rate must be 8 kHz to 61.44 MHz"
+        "I/Q rate must be 8 kHz to 64 MHz"
     );
     Ok(())
 }

@@ -59,7 +59,7 @@ fn select(lib: &Library, c: &SourceConfig) -> Result<CString> {
 }
 fn tap(rate: u32, hz: u64) -> Result<Tap> {
     ensure!(
-        matches!(rate, 4000000 | 8000000 | 16000000 | 32000000),
+        matches!(rate, 4000000 | 8000000 | 16000000 | 32000000 | 64000000),
         "Unsupported SDDC rate"
     );
     ensure!(
@@ -257,6 +257,11 @@ impl Source for Receiver {
 #[test]
 fn sddc_real_adc_translation() -> Result<()> {
     assert!(tap(4000000, 4000001).is_err());
+    let mut high = tap(64_000_000, 16_000_000)?;
+    let mut output = Vec::new();
+    high.process(&[C::ZERO; 4096], &mut output);
+    assert_eq!(output.len(), 2048);
+    assert!(tap(64_000_000, 64_000_001).is_err());
     let mut t = tap(4000000, 3000000)?;
     let v = (0..32768)
         .map(|i| C::new((i as f32 * std::f32::consts::TAU * 0.375).cos(), 0.))

@@ -376,7 +376,7 @@ pub mod discover;
 mod network;
 pub(crate) mod panel;
 mod pluto;
-mod receivers;
+pub(crate) mod receivers;
 mod wideband;
 #[cfg(any(feature = "gui", target_os = "android"))]
 pub fn family(name: &str) -> Option<i32> {
@@ -418,6 +418,9 @@ pub fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         DRIVERS.iter().any(|d| d.0 == cfg.address),
         "Select a native driver with --address"
     );
+    if matches!(cfg.address.as_str(), "plutosdr" | "pluto-ip") {
+        ensure!(cfg.rate <= 61_440_000, "PlutoSDR supports up to 61.44 MS/s");
+    }
     match cfg.address.as_str() {
         "spectran-rtsa" | "sddc" => wideband::open(cfg),
         "harogic" | "kcsdr" => additional::open(cfg),

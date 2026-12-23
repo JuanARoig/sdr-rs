@@ -32,8 +32,8 @@ def plutoFilter (rate : Nat) (requested : Option Nat) :=
 theorem filterBound (rate : Nat) (requested : Option Nat) :
     plutoFilter rate requested ≤ MAX_BANDWIDTH := Nat.min_le_right _ _
 
-theorem plutoTop : MAX_IQ_RATE = 61440000 ∧
-    plutoFilter MAX_IQ_RATE none = 52000000 := by decide +kernel
+theorem plutoTop : MAX_IQ_RATE = 64000000 ∧ 61440000 ≤ MAX_IQ_RATE ∧
+    plutoFilter 61440000 none = 52000000 := by decide +kernel
 
 theorem autoFilter (r : Nat) (h : r ≤ MAX_BANDWIDTH) : plutoFilter r none = r :=
   Nat.min_eq_left h
@@ -65,5 +65,27 @@ theorem separateClocks (seconds : Nat) :
     192000 * seconds = 4 * (AUDIO_RATE * seconds) := by
   unfold AUDIO_RATE
   omega
+
+-- A recording of a return must never contain the local monitor fallback.
+def recordBlock (missing : Bool) (frames : List Int) : List Int :=
+  if missing then List.replicate frames.length 0 else frames
+
+theorem continuous (missing : Bool) (frames : List Int) :
+    (recordBlock missing frames).length = frames.length := by
+  cases missing <;> simp [recordBlock]
+
+theorem noLeak (frames : List Int) :
+    ∀ x ∈ recordBlock true frames, x = 0 := by
+  simp [recordBlock]
+
+theorem healthyMix (x : Int) : x + (0 : Int) = x := by omega
+
+theorem sddcClock (rate : Nat) (h : rate ≤ MAX_IQ_RATE) :
+    rate * 2 ≤ 128000000 ∧ rate * 2 < 2^32 := by
+  unfold MAX_IQ_RATE at h
+  omega
+
+theorem recorderAppend (items : List α) (newItem : α) :
+    (items ++ [newItem]).length = items.length + 1 := by simp
 
 end Radio.Delivery

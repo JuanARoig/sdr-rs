@@ -21,6 +21,78 @@ pub(super) fn fobos_lib() -> Result<Library> {
         "fobos.dll",
     ])
 }
+/// Query the selected receiver without starting transfers. Resolve every symbol
+/// before opening a handle so a missing SDK entry cannot leak a device.
+pub(crate) fn sample_rates(c: &SourceConfig) -> Result<Vec<u32>> {
+    let mut rates: Vec<u32>;
+    // SAFETY: same ABI and handle lifetime as open(). The Fobos SDK supplies
+    // at most 128 entries. Perseus accepts the array capacity explicitly.
+    unsafe {
+        if c.address == "perseus" {
+            let lib = perseus_lib()?;
+            let init = api!(lib,"perseus_init",()->i32);
+            let exit = api!(lib,"perseus_exit",()->i32);
+            let open = api!(lib,"perseus_open",(i32)->Handle);
+            let close = api!(lib,"perseus_close",(Handle)->i32);
+            let firmware = api!(lib,"perseus_firmware_download",(Handle,Str)->i32);
+            let get = api!(lib,"perseus_get_sampling_rates",(Handle,*mut i32,i32)->i32);
+            let index = i32::try_from(c.device)?;
+            let mut list = [0i32; 128];
+            let count = init();
+            ensure!(count >= 0, "Perseus initialization failed");
+            let dev = if index < count {
+                open(index)
+            } else {
+                null_mut()
+            };
+            if dev.is_null() {
+                exit();
+                bail!("Perseus unavailable")
+            }
+            let rc = firmware(dev, std::ptr::null());
+            let rc = if rc == 0 {
+                get(dev, list.as_mut_ptr(), 128)
+            } else {
+                rc
+            };
+            close(dev);
+            exit();
+            status(rc, "Perseus sample rates")?;
+            rates = list
+                .into_iter()
+                .take_while(|&v| v > 0)
+                .map(|i| i as u32)
+                .collect();
+        } else {
+            let lib = fobos_lib()?;
+            let open = api!(lib,"fobos_rx_open",(*mut Handle,u32)->i32);
+            let close = api!(lib,"fobos_rx_close",(Handle)->i32);
+            let get = api!(lib,"fobos_rx_get_samplerates",(Handle,*mut f64,*mut u32)->i32);
+            let mut dev = null_mut();
+            let mut list = [0f64; 128];
+            let mut count = 128;
+            status(open(&mut dev, c.device.try_into()?), "Fobos open")?;
+            ensure!(!dev.is_null(), "Fobos unavailable");
+            let rc = get(dev, list.as_mut_ptr(), &mut count);
+            close(dev);
+            status(rc, "Fobos sample rates")?;
+            ensure!(count <= 128, "Invalid Fobos rate count");
+            rates = list[..count as usize]
+                .iter()
+                .map(|v| v.round() as u32)
+                .collect();
+            if c.hardware.antenna.unwrap_or(0) > 0 {
+                rates.retain(|v| *v <= 50_000_000);
+                rates.extend([1250000, 2500000, 5000000]);
+            }
+        }
+    }
+    rates.retain(|v| crate::source::validate_rate(*v).is_ok());
+    rates.sort_unstable();
+    rates.dedup();
+    ensure!(!rates.is_empty(), "No supported receiver rates");
+    Ok(rates)
+}
 struct Output {
     tx: SyncSender<Vec<C>>,
     channel: usize,

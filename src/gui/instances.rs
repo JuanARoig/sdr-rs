@@ -110,6 +110,28 @@ impl Manager {
         });
         self.approved = false;
     }
+    // Preserve a portable module ID. Never copy an executable path or grant
+    // permission to load code as a side effect of reading a profile.
+    pub(super) fn import_companion(&mut self, id: &str, name: &str) -> bool {
+        if id.is_empty()
+            || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || name.trim().is_empty()
+            || name.chars().any(char::is_control)
+            || self.items.iter().filter(|i| i.companion).count() >= crate::options::MAX_INSTANCES
+        {
+            return false;
+        }
+        self.items.push(Instance {
+            uid: 0,
+            module: id.into(),
+            name: name.into(),
+            enabled: false,
+            source: false,
+            companion: true,
+        });
+        self.approved = false;
+        true
+    }
     pub fn ready(&self) -> bool {
         self.approved || self.items.iter().all(|i| !i.enabled || i.source)
     }

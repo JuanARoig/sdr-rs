@@ -6,7 +6,7 @@ open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 def main : IO Unit := do
   for running in [false,true] do
     for i in [0:10] do
-      let r := Radio.Delivery.chosenRate [7999,8000,768000,2048000,50000000,61000000,61440000,61440001] i running
+      let r := Radio.Delivery.chosenRate [7999,8000,768000,2048000,50000000,61440000,64000000,64000001] i running
       IO.println s!"s {i} {running} {r.getD 0}"
     for target in [0:34] do
       for selected in [0:34] do
