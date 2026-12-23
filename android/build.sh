@@ -18,9 +18,9 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes"
 platform="$sdk/platforms/android-35/android.jar"
 javac --release 11 -classpath "$platform" -d "$work/classes" \
-    android/app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java
+    android/app/src/main/java/io/github/juanaroig/sdrrs/UsbActivity.java
 "$tools/d8" --min-api 28 --lib "$platform" --output "$work" \
-    "$work/classes/io/github/juanaroig/sdrpprust/"*.class
+    "$work/classes/io/github/juanaroig/sdrrs/"*.class
 cp "$work/classes.dex" "$out/classes.dex"
 targets=("${@:-arm64-v8a}")
 libs=()

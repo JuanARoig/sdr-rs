@@ -35,7 +35,9 @@ The four new drivers passed software checks and still need hardware tests. We te
 
 ## Upgrading
 
-The public APKs from v0.3.0 through v0.19.0 use the same debug signing certificate and support in-place updates. The public v0.2.0 APK uses a different certificate. Android requires matching certificates for an in-place update. Back up recordings and settings before removing the older app. Uninstalling deletes app data. The same applies to builds signed with other keys.
+Android installs v0.19.0 alongside older versions under the new ID `io.github.juanaroig.sdrrs`. Settings and recordings stay in the old app. Uninstalling it deletes its files.
+
+To keep recordings from v0.18.0, stop reception in the old app. Under **Controls->Recorder**, choose **Export WAV from app folder** and save a copy to Downloads. Repeat for each WAV you want to keep before removing the old app.
 
 ## Direct USB reception
 
@@ -56,7 +58,7 @@ Use a USB host capable Android device, an appropriate USB data adapter, and an R
 3. Choose **WFM** and enter a local FM frequency in Hz. Enable **Play audio**, press **Start** and allow Android's USB access prompt.
 4. If permission is denied, press **Start** to retry. If the device disconnects or the app reports repeating samples, unplug it for five seconds and reconnect it before restarting. The app rejects exact repeats at a period of 1,880 I/Q pairs in a sufficiently long USB read.
 
-The [activity](app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java) asks Android for permission on the selected device and hands an owned duplicate of the connection to Rust. The [Android driver adaptation](../vendor/rtlsdr-nusb-android/CHANGES.md) opens that descriptor directly. The app needs no additional driver app, network relay or root privileges.
+The [activity](app/src/main/java/io/github/juanaroig/sdrrs/UsbActivity.java) asks Android for permission on the selected device and hands an owned duplicate of the connection to Rust. The [Android driver adaptation](../vendor/rtlsdr-nusb-android/CHANGES.md) opens that descriptor directly. The app needs no additional driver app, network relay or root privileges.
 
 ## Speaker playback
 
@@ -70,7 +72,7 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 
 ### Pixel 6 Pro with Android 16
 
-**v0.19.0** played KISS99.9 clearly at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB at 1.024 MS/s. We paused and rewound live audio, then returned to live playback. FM discovery logged KISS99.9 only at 99.9 MHz. Disarming the signal trigger closed the WAV file and cleared the recording indicator. After we reconnected the receiver and granted USB access, playback resumed automatically.
+**v0.19.0** was tested on the Pixel before the Android ID changed. It played KISS99.9 clearly at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB at 1.024 MS/s. We paused and rewound live audio, then returned to live playback. FM discovery logged KISS99.9 only at 99.9 MHz. Disarming the signal trigger closed the WAV file and cleared the recording indicator. After we reconnected the receiver and granted USB access, playback resumed automatically.
 
 **v0.18.0** played KISS99.9 clearly at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB at 1.024 MS/s. RDS identified the station. In the first 20 seconds, sdr-rs played 958,152 audio frames at 48 kHz with none missing or dropped.
 

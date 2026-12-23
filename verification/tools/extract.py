@@ -899,7 +899,7 @@ for key in ["pager", "meteor"]:
 for key in ["IDLE", "SYNC"]:
     [code] = re.findall(r"const " + key + r": u32 = (0x[0-9a-f]+);", decoder)
     out += f"def {key} : Nat := {int(code, 16)}\n"
-bridge = (repo / "android/app/src/main/java/io/github/juanaroig/sdrpprust/UsbActivity.java").read_text()
+bridge = (repo / "android/app/src/main/java/io/github/juanaroig/sdrrs/UsbActivity.java").read_text()
 statuses = re.findall(r"\b([A-Z_]+) = (-\d+)", bridge)
 assert [k for k, _ in statuses] == [
     "WAIT", "NO_HOST", "NO_DEVICE", "DENIED", "DETACHED", "OPEN_FAILED"

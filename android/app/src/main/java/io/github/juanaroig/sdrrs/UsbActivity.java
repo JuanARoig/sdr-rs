@@ -1,4 +1,4 @@
-package io.github.juanaroig.sdrpprust;
+package io.github.juanaroig.sdrrs;
 
 import android.app.NativeActivity;
 import android.app.Notification;

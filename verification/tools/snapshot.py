@@ -20,6 +20,9 @@ manifest = here / "inputs.json"
 def package_checks():
     package = tomllib.loads((root / "Cargo.toml").read_text())["package"]
     xml = ET.parse(root / "android/app/src/main/AndroidManifest.xml")
+    android_id = "io.github.juanaroig.sdrrs"
+    java_path = android_id.replace(".", "/")
+    bridge = root / "android/app/src/main/java" / java_path / "UsbActivity.java"
     ns = "{http://schemas.android.com/apk/res/android}"
     app = xml.find("application")
     meta = app.find("activity/meta-data")
@@ -67,7 +70,9 @@ def package_checks():
                 and f.get(ns + "required") == "false"
                 for f in xml.findall("uses-feature")
             ),
-            "UsbActivity.java" in script and "classes.dex" in script,
+            xml.getroot().get("package") == android_id,
+            f"package {android_id};" in bridge.read_text().splitlines(),
+            f"/{java_path}/UsbActivity.java" in script and "classes.dex" in script,
             meta.get(ns + "name") == "android.app.lib_name",
             meta.get(ns + "value") == lib,
             f"lib{lib}.so" in script,
