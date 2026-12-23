@@ -412,61 +412,73 @@ struct ReceiverView: View {
     .tint(accent)
   }
 
-  var body: some View {
+  private var livePanel: some View {
     receiverPanel
-    .onReceive(clock) { _ in rx.tick(foreground: phase == .active) }
-    .onReceive(interruption) { notification in
-      if (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
-        == AVAudioSession.InterruptionType.began.rawValue
-      {
-        rx.stop()
-      }
-    }
-    .onChange(of: phase) { _, value in if value == .background { rx.stop() } }
-    .onChange(of: rx.automatic) { rx.adjust() }
-    .onChange(of: rx.mode) { _, m in
-      step = m == 1 ? 100000 : 1000
-      if !rx.scanning { rx.adjust() }
-    }
-    .onChange(of: rx.second) { rx.adjust() }
-    .onChange(of: rx.secondaryMode) { rx.adjust() }
-    .onChange(of: rx.secondaryOffset) { rx.adjust() }
-    .onChange(of: rx.secondaryVolume) { rx.adjust() }
-    .onChange(of: rx.gain) { rx.adjust(gainChanged: true) }
-    .onChange(of: rx.volume) { rx.adjust() }
-    .onChange(of: rx.muted) { rx.adjust() }
-    .onChange(of: rx.source) {
-      rx.message = ""
-      rx.trace = Trace()
-      rx.samples = 0
-      rx.station = ""
-      if rx.source == 1 {
-        rx.tune(99_900_000)
-        rx.mode = 1
-      }
-    }
-    .alert("Frequency in MHz", isPresented: $edit) {
-      TextField("99.9", text: $input).keyboardType(.decimalPad)
-      Button("Tune") {
-        if let n = Double(input.replacingOccurrences(of: ",", with: ".")), (24...1766).contains(n) {
-          rx.tune(Int((n * 1e6).rounded()))
-        } else {
-          rx.message = "Enter a frequency from 24 to 1766 MHz."
+      .onReceive(clock) { _ in rx.tick(foreground: phase == .active) }
+      .onReceive(interruption) { notification in
+        if (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+          == AVAudioSession.InterruptionType.began.rawValue
+        {
+          rx.stop()
         }
       }
-      Button("Cancel", role: .cancel) {}
-    }
-    .sheet(isPresented: $showHelp) { help }
-    .sheet(isPresented: $showBookmarks) { Bookmarks(rx: rx) }
-    .sheet(isPresented: $showRecordings) { Recordings(rx: rx) }
-    .onChange(of: history) { configureHistory() }
-    .onChange(of: historyIQ) { configureHistory() }
-    .onChange(of: rx.state) { _, state in
-      if state == 2 { configureHistory() }
-      if state == 0 && rx.source == 2 { rx.source = 0 }
-    }
+      .onChange(of: phase) { _, value in if value == .background { rx.stop() } }
+  }
+
+  private var adjustablePanel: some View {
+    livePanel
+      .onChange(of: rx.automatic) { rx.adjust() }
+      .onChange(of: rx.mode) { _, m in
+        step = m == 1 ? 100000 : 1000
+        if !rx.scanning { rx.adjust() }
+      }
+      .onChange(of: rx.second) { rx.adjust() }
+      .onChange(of: rx.secondaryMode) { rx.adjust() }
+      .onChange(of: rx.secondaryOffset) { rx.adjust() }
+      .onChange(of: rx.secondaryVolume) { rx.adjust() }
+      .onChange(of: rx.gain) { rx.adjust(gainChanged: true) }
+      .onChange(of: rx.volume) { rx.adjust() }
+      .onChange(of: rx.muted) { rx.adjust() }
+  }
+
+  private var tuningPanel: some View {
+    adjustablePanel
+      .onChange(of: rx.source) {
+        rx.message = ""
+        rx.trace = Trace()
+        rx.samples = 0
+        rx.station = ""
+        if rx.source == 1 {
+          rx.tune(99_900_000)
+          rx.mode = 1
+        }
+      }
+  }
+
+  var body: some View {
+    tuningPanel
+      .alert("Frequency in MHz", isPresented: $edit) {
+        TextField("99.9", text: $input).keyboardType(.decimalPad)
+        Button("Tune") {
+          if let n = Double(input.replacingOccurrences(of: ",", with: ".")), (24...1766).contains(n) {
+            rx.tune(Int((n * 1e6).rounded()))
+          } else {
+            rx.message = "Enter a frequency from 24 to 1766 MHz."
+          }
+        }
+        Button("Cancel", role: .cancel) {}
+      }
+      .sheet(isPresented: $showHelp) { help }
+      .sheet(isPresented: $showBookmarks) { Bookmarks(rx: rx) }
+      .sheet(isPresented: $showRecordings) { Recordings(rx: rx) }
+      .onChange(of: history) { configureHistory() }
+      .onChange(of: historyIQ) { configureHistory() }
+      .onChange(of: rx.state) { _, state in
+        if state == 2 { configureHistory() }
+        if state == 0 && rx.source == 2 { rx.source = 0 }
+      }
     #if targetEnvironment(simulator)
-      .onAppear { startSimulatorSession() }
+        .onAppear { startSimulatorSession() }
     #endif
   }
 
