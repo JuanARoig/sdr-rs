@@ -1,5 +1,7 @@
 # Lean verification of sdr-rs
 
+[Import state](Radio/ImportState.lean) models disabled receivers, spectrum-only imports and panel state after a removal.
+
 [Workspace](Radio/Workspace.lean) checks sidebar limits, panel reordering, tuning offsets, display bounds, FM and RAW rates, scanner thresholds, stale returns, gain steps and plugin limits. The generator reads the maximum bandwidth for each mode from Rust. These proofs cover the integer models. Rust tests exercise signal processing and the interface.
 
 [Gestures](Radio/Gestures.lean) models input ownership, absolute tuning steps, a fixed drag origin, unchanged settings and the scanner threshold range. Rust tests drive the application with pointer and keyboard events. The models do not verify the window system.

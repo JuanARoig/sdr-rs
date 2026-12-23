@@ -25,6 +25,35 @@ fn move_panel(order: &mut Vec<usize>, from: usize, to: usize, after: bool) {
         order.insert(pos + usize::from(after), from);
     }
 }
+// Stored keys refer to slots in the serialized receiver and recorder lists.
+// Shift the keys and invalidate egui's cached header state in the same edit.
+fn forget_panel(
+    order: &mut Vec<String>,
+    open: &mut std::collections::BTreeMap<String, bool>,
+    epoch: &mut u64,
+    kind: &str,
+    removed: usize,
+) {
+    let translate = |key: String| {
+        let Some(index) = key.strip_prefix(kind).and_then(|i| i.parse::<usize>().ok()) else {
+            return Some(key);
+        };
+        match index.cmp(&removed) {
+            std::cmp::Ordering::Less => Some(key),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(format!("{kind}{}", index - 1)),
+        }
+    };
+    *order = std::mem::take(order)
+        .into_iter()
+        .filter_map(translate)
+        .collect();
+    *open = std::mem::take(open)
+        .into_iter()
+        .filter_map(|(key, v)| Some((translate(key)?, v)))
+        .collect();
+    *epoch = epoch.wrapping_add(1);
+}
 fn recorder_template_controls(
     ui: &mut Ui,
     job: &mut crate::options::RecorderProfile,
@@ -195,6 +224,13 @@ impl Radio {
                     s.recording.vfo = None;
                 } else {
                     t.vfos.remove(self.active);
+                    forget_panel(
+                        &mut self.prefs.instance_order,
+                        &mut self.prefs.instance_open,
+                        &mut self.layout_epoch,
+                        "radio",
+                        self.active,
+                    );
                     if s.extra.rig_vfo > self.active {
                         s.extra.rig_vfo = if s.extra.rig_vfo == self.active + 1 {
                             0
@@ -2084,6 +2120,7 @@ impl Radio {
                     self.meters.clear();
                 }
                 s.extra.recorders.remove(i);
+forget_panel(&mut self.prefs.instance_order,&mut self.prefs.instance_open,&mut self.layout_epoch,"recorder",i+1);
                 let target = &mut s.extra.rig_recorder;
                 if *target == i + 1 {
                     *target = 0;
@@ -3699,4 +3736,44 @@ fn heading_reorder_moves_only_the_dragged_panel() {
     move_panel(&mut order, 3, 0, false);
     move_panel(&mut order, 2, 2, true);
     assert_eq!(order, [3, 0, 2, 1]);
+}
+
+#[test]
+fn removing_a_panel_preserves_survivors_across_reload() {
+    for (kind, start) in [("radio", 0), ("recorder", 1)] {
+        let mut p = Preferences::default();
+        let first = format!("{kind}{start}");
+        let next = format!("{kind}{}", start + 1);
+        let last = format!("{kind}{}", start + 2);
+        p.instance_order = vec![
+            next.clone(),
+            "recorder0".into(),
+            first.clone(),
+            last.clone(),
+        ];
+        for (key, v) in [
+            (first.clone(), false),
+            (next.clone(), true),
+            (last.clone(), false),
+            ("recorder0".into(), true),
+        ] {
+            p.instance_open.insert(key, v);
+        }
+        let mut epoch = 0;
+        forget_panel(
+            &mut p.instance_order,
+            &mut p.instance_open,
+            &mut epoch,
+            kind,
+            start,
+        );
+        let p: Preferences = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(
+            p.instance_order,
+            [first.clone(), "recorder0".into(), next.clone()]
+        );
+        assert!(p.instance_open[&first] && !p.instance_open[&next] && p.instance_open["recorder0"]);
+        assert!(!p.instance_open.contains_key(&last));
+        assert_eq!(epoch, 1);
+    }
 }

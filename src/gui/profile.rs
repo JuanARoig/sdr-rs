@@ -72,10 +72,11 @@ pub(super) fn load(path: &Path) -> Result<Preferences> {
     let mut decoder = 0;
     if let Some(modules) = config["moduleInstances"].as_object() {
         for (name, m) in modules {
-            if !flag(&m["enabled"], true) {
+            let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
+            // Keep radio indexing identical in both passes, including disabled entries.
+            if id != "radio" && !flag(&m["enabled"], true) {
                 continue;
             }
-            let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
             let offset = num(&config["vfoOffsets"][name], 0.).round() as i32;
             let x = &mut p.settings.extra;
             match id {
@@ -773,10 +774,11 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
     let mut decoders = Vec::new();
     if let Some(modules) = c["moduleInstances"].as_object() {
         for (name, m) in modules {
-            if !flag(&m["enabled"], true) {
+            let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
+            // Keep radio indexing identical in both passes, including disabled entries.
+            if id != "radio" && !flag(&m["enabled"], true) {
                 continue;
             }
-            let id = m["module"].as_str().or(m.as_str()).unwrap_or("");
             match id {
                 "radio" => names.push(name.as_str()),
                 "recorder" => recorders.push(name.as_str()),
@@ -809,6 +811,9 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
         }
     }
     let recorder = recorders.first().copied().unwrap_or("Recorder");
+    // A missing table is a legacy single-radio profile. An explicit table
+    // with no radios needs only the inactive slot used by the spectrum view.
+    let spectrum_only = names.is_empty() && c["moduleInstances"].is_object();
     if names.is_empty() {
         names.push("Radio");
     }
@@ -863,6 +868,13 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
         {
             let [_, r, g, b] = rgb.to_be_bytes();
             p.colors[i] = [r, g, b];
+        }
+        if spectrum_only {
+            s.tuning.vfos.push(Vfo {
+                disabled: true,
+                ..Default::default()
+            });
+            continue;
         }
         let r = &radios[name];
         let stream = &c["streams"][name];
@@ -981,6 +993,8 @@ fn convert(c: &Value, radios: &Value, rtl: &Value, rec: &Value) -> Result<Prefer
             v
         };
         let mut v = parse_mode(mode);
+        v.disabled = !flag(&c["moduleInstances"][name]["enabled"], true);
+        p.separate_panels |= v.disabled;
         for other in Mode::ALL {
             if other != mode && mode_config(other).is_object() {
                 v.modes.insert(
@@ -1484,8 +1498,9 @@ pub(super) fn summary(current: &Preferences, next: &Preferences) -> String {
     }
     for (i, v) in cfg.tuning.vfos.iter().enumerate().take(16) {
         message.push_str(&format!(
-            "\n{}  {:?}  {} Hz, {} Hz bandwidth{}",
+            "\n{}{}  {:?}  {} Hz, {} Hz bandwidth{}",
             v.label(i),
+            if v.disabled { " (disabled)" } else { "" },
             v.mode,
             cfg.tuning.center.saturating_add_signed(i64::from(v.offset)),
             v.bandwidth,
@@ -1553,4 +1568,44 @@ fn importing_out_of_range_filters_reports_the_radio_and_width() {
         e.contains("Voice") && e.contains("250001") && e.contains("250000"),
         "{e}"
     );
+}
+
+#[test]
+fn explicitly_inactive_profiles_never_create_an_active_receiver() {
+    use serde_json::json;
+    let read = |cfg: Value| convert(&cfg, &Value::Null, &Value::Null, &Value::Null).unwrap();
+    assert!(!read(json!({"frequency":99900000})).settings.tuning.vfos[0].disabled);
+    for modules in [
+        json!({}),
+        json!({"Tape":"recorder"}),
+        json!({"Keep":{"module":"radio","enabled":false}}),
+    ] {
+        let p = read(json!({"moduleInstances":modules}));
+        assert_eq!(p.settings.tuning.vfos.len(), 1);
+        assert!(p.settings.tuning.vfos[0].disabled);
+        assert!(summary(&Preferences::default(), &p).contains("(disabled)"));
+        p.settings.validate_saved().unwrap();
+    }
+}
+
+#[test]
+fn disabled_radios_keep_identity_and_output_index() -> Result<()> {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("sdr-rs-mixed-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let cfg = json!({"moduleInstances":{"A":{"module":"radio","enabled":false},"B":"radio"},
+        "vfoOffsets":{"A":12345,"B":45678},"streams":{"B":{"sink":"Audio"}}});
+    fs::write(dir.join("config.json"), cfg.to_string())?;
+    fs::write(
+        dir.join("audio_sink_config.json"),
+        json!({"B":{"device":"Desk"}}).to_string(),
+    )?;
+    let p = load(&dir)?;
+    let v = &p.settings.tuning.vfos;
+    assert_eq!(v.len(), 2);
+    assert!(v[0].disabled && !v[1].disabled && p.separate_panels);
+    assert_eq!((v[0].name.as_str(), v[0].offset), ("A", 12345));
+    assert_eq!((v[1].name.as_str(), v[1].output.as_str()), ("B", "Desk"));
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }
