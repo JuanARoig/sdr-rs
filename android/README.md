@@ -19,6 +19,8 @@ Requires Android 9 or newer with OpenGL ES 3. Tap **Controls** to switch views o
 
 Under **Controls->Source**, enable **Keep receiving with screen locked** before starting USB reception or audio playback. Allow notifications. Use the notification to mute, resume audio or stop reception.
 
+In v0.20.0, you can save new WAV recordings outside the app folder. To choose a folder, stop reception. Under **Controls->Recorder**, tap **Choose WAV folder** and select a writable local folder in Files. Android remembers the folder. Use Files to open those recordings. Tap **Use app folder** to switch back. Existing files stay where they are. SigMF files use the app folder.
+
 Choose the WAV source and tap **Choose I/Q WAV in Files** to copy a file into the app folder. After stopping reception, use **Controls->Recorder** and **Export WAV from app folder** to save a copy elsewhere. See [instant replay and schedules](../docs/commands.md#instant-replay-and-schedules).
 
 ## PlutoSDR over IP in v0.7.0

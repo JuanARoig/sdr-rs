@@ -16,6 +16,40 @@ fn choice<T: Copy + std::fmt::Debug + PartialEq>(
         });
 }
 impl Radio {
+    fn save_recent(&self, iq: bool) {
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
+        let kind = if iq { "iq" } else { "audio" };
+        let p = PathBuf::from(&self.prefs.record_dir).join(format!("replay-{kind}-{stamp}.wav"));
+        self.send(Control::SaveReplay(iq, p));
+    }
+    pub(super) fn replay_strip(&mut self, ui: &mut egui::Ui) {
+        let (ms, paused, _) = self.tools.shift;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
+                self.send(Control::Shift(ms, !paused));
+            }
+            if ui.button("-5 s").clicked() {
+                self.send(Control::Shift(ms.saturating_add(5000), false));
+            }
+            if ui.button("Live").clicked() {
+                self.send(Control::Shift(0, false));
+            }
+            ui.menu_button("Save", |ui| {
+                for (iq, name) in [(false, "Audio"), (true, "I/Q")] {
+                    if (!iq || self.prefs.replay.iq) && ui.button(name).clicked() {
+                        self.save_recent(iq);
+                        ui.close();
+                    }
+                }
+            });
+            if ms != 0 {
+                ui.small(format!("-{:.1} s", ms as f32 / 1000.));
+            }
+            if let Some(hz) = self.tools.history_hz {
+                ui.small(format!("I/Q {hz} Hz"));
+            }
+        });
+    }
     pub(super) fn planning(&mut self, ui: &mut egui::Ui) {
         ui.collapsing("Instant replay", |ui| {
             let mut config = self.prefs.replay;
@@ -54,11 +88,7 @@ impl Radio {
                 ui.horizontal_wrapped(|ui| {
                     for (iq, label) in [(false, "Save audio"), (true, "Save I/Q")] {
                         if (!iq || config.iq) && ui.button(label).clicked() {
-                            let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
-                            let kind = if iq { "iq" } else { "audio" };
-                            let p = PathBuf::from(&self.prefs.record_dir)
-                                .join(format!("replay-{kind}-{stamp}.wav"));
-                            self.send(Control::SaveReplay(iq, p));
+                            self.save_recent(iq);
                         }
                     }
                 });

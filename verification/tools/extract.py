@@ -93,7 +93,7 @@ def header():
     return """import Radio.Index
 namespace Radio.Extracted
 open Radio.Flow
-set_option maxRecDepth 18000
+set_option maxRecDepth 32768
 set_option maxHeartbeats 12000000
 """
 
@@ -288,6 +288,13 @@ checks += [
         r"Scanner::observe\(",
     ),
     (
+        "historyBeforePreview",
+        "desktop",
+        r"^fn (?:replay::)?history_block\(",
+        r" = (?:replay::)?history_skip\(",
+        r"::resize\(",
+    ),
+    (
         "capacityBeforeEncoding",
         "desktop",
         r"^fn sink::.*::write\(_1: &mut Recorders,",
@@ -426,7 +433,7 @@ checks += [
         "desktop",
         r"::store::\{closure#0\}\(",
         r"std::fs::write::",
-        r" = rename::",
+        r" = (?:std::fs::)?rename::",
     ),
     (
         "cliParse",

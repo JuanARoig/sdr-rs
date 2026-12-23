@@ -530,6 +530,10 @@ pub trait Source {
         bail!("No server controls")
     }
     fn rate(&self) -> u32;
+    /// Report only known missing sample pairs, never infer loss from display timing.
+    fn lost_samples(&self) -> u64 {
+        0
+    }
     /// Return zero only at end of input.
     fn read(&mut self, dst: &mut [C]) -> Result<usize>;
     fn rsp_model(&self) -> Option<u8> {

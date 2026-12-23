@@ -18,6 +18,8 @@ struct Panel {
     rate: u32,
     session: Option<Session>,
     input: Option<Input>,
+    scanning: bool,
+    mode: u32,
     note: String,
     stopping: bool,
     started: bool,
@@ -47,6 +49,7 @@ pub struct Dial {
     relative: i32,
     secondary_mode: u32,
     secondary_level: f32,
+    automatic: bool,
 }
 
 #[unsafe(no_mangle)]
@@ -63,6 +66,7 @@ unsafe extern "C" fn sdr_begin(source: u32, dial: Dial, audio: bool, file: *cons
         };
         let mut settings = receiver(dial.hz, dial.mode, dial.volume, dial.gain, input)?;
         settings.audio = audio;
+        settings.tuning.vfos[0].auto_squelch = dial.automatic;
         super::secondary(
             &mut settings,
             dial.relative,
@@ -87,6 +91,7 @@ unsafe extern "C" fn sdr_begin(source: u32, dial: Dial, audio: bool, file: *cons
         *p = Panel {
             rate: super::RATE,
             input: Some(input),
+            mode: dial.mode,
             session: Some(Session::start(
                 settings,
                 RunOptions {
@@ -118,6 +123,7 @@ extern "C" fn sdr_adjust(dial: Dial, gain_changed: bool) -> bool {
             bail!("Receiver stopped")
         };
         let mut settings = receiver(dial.hz, dial.mode, dial.volume, dial.gain, input)?;
+        settings.tuning.vfos[0].auto_squelch = dial.automatic;
         super::secondary(
             &mut settings,
             dial.relative,
@@ -125,9 +131,14 @@ extern "C" fn sdr_adjust(dial: Dial, gain_changed: bool) -> bool {
             dial.secondary_level,
             p.rate,
         )?;
+        if p.scanning {
+            return p.send(Control::ScanVolume(dial.volume));
+        }
         if gain_changed && input == Input::Rtl {
             p.send(Control::Rtl(settings.source))?;
         }
+        p.mode = dial.mode;
+        p.scanning = false;
         p.send(Control::Tune(settings.tuning))
     })
 }
@@ -145,6 +156,80 @@ extern "C" fn sdr_channel_shift(mode: u32, width: u32) -> f32 {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn sdr_shift(delay: u32, paused: bool, hz: u32) -> bool {
+    apply(|p| {
+        p.send(if hz == 0 {
+            Control::Shift(delay, paused)
+        } else {
+            Control::TuneHistory(0, hz.into(), delay)
+        })
+    })
+}
+#[unsafe(no_mangle)]
+extern "C" fn sdr_scan(first: u32, last: u32, step: u32, threshold: f32, adaptive: bool) -> bool {
+    apply(|p| {
+        if first == 0 {
+            p.send(if step == 0 {
+                Control::Scan(None)
+            } else {
+                Control::Skip
+            })?;
+            if step == 0 {
+                p.scanning = false;
+            }
+            return Ok(());
+        }
+        ensure!(
+            first >= 24_000_000 && first <= last && last <= 1_766_000_000 && step > 0,
+            "Invalid scan range"
+        );
+        p.send(Control::Scan(Some((
+            0,
+            crate::scan::ScanRange {
+                start: first.into(),
+                stop: last.into(),
+                step: step.into(),
+                threshold,
+                adaptive,
+                ..Default::default()
+            },
+        ))))?;
+        p.scanning = true;
+        Ok(())
+    })
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_scan_list(
+    freq: *const u32,
+    mode: *const u32,
+    count: u32,
+    threshold: f32,
+    adaptive: bool,
+) -> bool {
+    apply(|p| {
+        ensure!(
+            !freq.is_null() && !mode.is_null() && (1..=4096).contains(&count),
+            "Select 1 to 4096 bookmarks"
+        );
+        let mut items = Vec::with_capacity(count as usize);
+        for i in 0..count as usize {
+            // SAFETY: Swift lends two equally sized arrays for this synchronous call.
+            let (hz, m) = unsafe { (*freq.add(i), *mode.add(i)) };
+            ensure!(
+                (24_000_000..=1_766_000_000).contains(&hz),
+                "Invalid bookmark frequency"
+            );
+            let mode = *super::Mode::ALL
+                .get(m as usize)
+                .ok_or_else(|| anyhow::anyhow!("Invalid mode"))?;
+            items.push((hz.into(), mode));
+        }
+        p.send(Control::ScanList(items, threshold, adaptive))?;
+        p.scanning = true;
+        Ok(())
+    })
+}
+#[unsafe(no_mangle)]
 extern "C" fn sdr_history(seconds: u32, iq: bool) -> bool {
     apply(|p| p.send(Control::Replay(crate::replay::Config { seconds, iq })))
 }
@@ -160,7 +245,7 @@ unsafe extern "C" fn sdr_save_history(file: *const c_char, iq: bool) -> bool {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn sdr_record(file: *const c_char, baseband: bool) -> bool {
+unsafe extern "C" fn sdr_record(file: *const c_char, baseband: bool, split_mib: u32) -> bool {
     apply(|p| {
         let mut paths = Paths::default();
         if !file.is_null() {
@@ -172,7 +257,11 @@ unsafe extern "C" fn sdr_record(file: *const c_char, baseband: bool) -> bool {
                 paths.audio = Some(path)
             }
         }
-        p.send(Control::Record(paths, Default::default()))?;
+        let options = crate::sink::RecordOptions {
+            split_mib,
+            ..Default::default()
+        };
+        p.send(Control::Record(paths, options))?;
         p.recording = !file.is_null();
         Ok(())
     })
@@ -203,6 +292,20 @@ pub struct Readout {
     recording: bool,
     replay_result: u8,
     replay_error: [u8; 256],
+    delay: u32,
+    available: u32,
+    preview: u32,
+    scan_hz: u32,
+    scan_mode: u32,
+    center: u32,
+    paused: bool,
+    scanning: bool,
+    retryable: bool,
+    clipped: u64,
+    stalls: u64,
+    lost: u64,
+    missing: u64,
+    dropped: u64,
 }
 
 fn text(dst: &mut [u8], s: &str) {
@@ -221,6 +324,7 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
         let mut changed = false;
         let mut ended = false;
         out.replay_result = 0;
+        out.retryable = false;
         if let Some(s) = &p.session {
             for e in s.events.try_iter() {
                 match e {
@@ -229,6 +333,15 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                         p.rate = rate;
                         out.rate = rate;
                     }
+                    Event::Remote(t) if p.scanning => {
+                        if let Some(v) = t.vfos.first() {
+                            p.mode = super::Mode::ALL
+                                .iter()
+                                .position(|m| *m == v.mode)
+                                .unwrap_or(0) as u32;
+                        }
+                    }
+                    Event::ScanStopped => p.scanning = false,
                     Event::Recording(paths) => p.recording = paths != Paths::default(),
                     Event::ReplaySaved(Ok(_)) => out.replay_result = 1,
                     Event::ReplaySaved(Err(error)) => {
@@ -240,13 +353,32 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                         ended = true;
                         match result {
                             Ok(report) => out.samples = report.samples,
-                            Err(err) => p.note = format!("{err:#}"),
+                            Err(err) => {
+                                p.note = format!("{err:#}");
+                                out.retryable = !p.stopping
+                                    && p.input == Some(Input::Rtl)
+                                    && (!p.started
+                                        || p.note.contains("Reading I/Q")
+                                        || p.note.contains("USB"));
+                            }
                         }
                     }
                     _ => {}
                 }
             }
             if let Some(d) = s.display.try_iter().last() {
+                out.delay = d.shift.0;
+                out.paused = d.shift.1;
+                out.preview = d.history_hz.unwrap_or(0) as u32;
+                out.available = d.history_ms;
+                out.center = d.center as u32;
+                out.scan_hz = d.channel_hz.first().copied().flatten().unwrap_or(0) as u32;
+                out.scan_mode = p.mode;
+                out.clipped = d.health.clipped;
+                out.stalls = d.health.stalls;
+                out.lost = d.health.lost_iq;
+                out.missing = d.health.missing_audio;
+                out.dropped = d.health.dropped_audio;
                 if d.bins.len() == FFT {
                     out.bins.copy_from_slice(&d.bins);
                     changed = true;
@@ -273,8 +405,86 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
         } else {
             1
         };
+        out.scanning = p.scanning && !ended;
         out.recording = !ended && p.recording;
         text(&mut out.message, &p.note);
         changed
     })
+}
+
+#[test]
+fn ipad_controls_rewind_and_scan_a_running_demo() {
+    use std::time::{Duration, Instant};
+    fn dial(volume: f32) -> Dial {
+        Dial {
+            hz: 99_900_000,
+            mode: 1,
+            volume,
+            gain: -1,
+            relative: 0,
+            secondary_mode: u32::MAX,
+            secondary_level: 0.,
+            automatic: false,
+        }
+    }
+    fn until(out: &mut Readout, ready: impl Fn(&Readout) -> bool) {
+        let start = Instant::now();
+        loop {
+            // SAFETY: we own the initialized readout for this synchronous call.
+            unsafe {
+                sdr_poll(out);
+            }
+            if ready(out) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "{}: {} Hz, delay {}, preview {}, scanning {}",
+                String::from_utf8_lossy(&out.message),
+                out.scan_hz,
+                out.delay,
+                out.preview,
+                out.scanning
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // SAFETY: Readout contains only integers, floats, booleans and arrays.
+    let mut out: Readout = unsafe { std::mem::zeroed() };
+    // SAFETY: Demo has no file argument.
+    assert!(unsafe { sdr_begin(1, dial(0.4), false, std::ptr::null()) });
+    until(&mut out, |r| r.state == 2);
+    assert!(sdr_history(15, true));
+    until(&mut out, |r| r.available >= 200);
+    let start = out.samples;
+    assert!(sdr_shift(100, true, 0));
+    until(&mut out, |r| r.paused && r.delay > 100);
+    assert!(sdr_shift(100, false, 99_800_000));
+    until(&mut out, |r| !r.paused && r.preview == 99_800_000);
+    assert_eq!(out.scan_hz, 99_900_000);
+    assert!(out.samples > start);
+    assert!(sdr_shift(0, false, 0));
+    until(&mut out, |r| r.preview == 0 && r.delay == 0);
+    assert!(!sdr_scan(99900000, 99800000, 1, -40., false));
+    assert!(sdr_scan(99800000, 99900000, 100000, 0., false));
+    until(&mut out, |r| r.scanning && r.scan_hz == 99800000);
+    assert!(!sdr_adjust(dial(f32::NAN), false));
+    assert!(sdr_adjust(dial(0.), false));
+    assert!(sdr_scan(0, 0, 1, 0., false));
+    until(&mut out, |r| r.scanning && r.scan_hz == 99900000);
+    assert!(sdr_scan(0, 0, 0, 0., false));
+    let hz = [99_750_000, 99_795_000];
+    let modes = [2, 0];
+    // SAFETY: the frequency and mode arrays each contain two entries.
+    assert!(unsafe { sdr_scan_list(hz.as_ptr(), modes.as_ptr(), 2, 0., true) });
+    until(&mut out, |r| {
+        r.scanning && r.scan_hz == 99750000 && r.scan_mode == 2
+    });
+    assert!(sdr_scan(0, 0, 1, 0., false));
+    until(&mut out, |r| {
+        r.scanning && r.scan_hz == 99795000 && r.scan_mode == 0
+    });
+    sdr_stop();
+    until(&mut out, |r| r.state == 0);
+    assert!(!out.scanning && !out.retryable);
 }

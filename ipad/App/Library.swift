@@ -34,7 +34,35 @@ struct Preset: Codable, Equatable, Identifiable {
   var mode: Int
 }
 
+struct USBRecovery {
+  private(set) var attempts = 0
+  private(set) var time: Date?
+  mutating func cancel() { attempts = 0; time = nil }
+  mutating func failed(now: Date, received: Bool, enabled: Bool) {
+    time = nil
+    guard enabled, received || attempts > 0, attempts < 8 else { return }
+    time = now.addingTimeInterval(Double(1 << min(4, attempts)))
+    attempts += 1
+  }
+  mutating func due(_ now: Date) -> Bool {
+    guard let time, now >= time else { return false }
+    self.time = nil
+    return true
+  }
+}
+
 enum RadioLibrary {
+  static func toHz(_ text: String) -> UInt32? {
+    guard let mhz = Double(text.replacingOccurrences(of: ",", with: ".")),
+          (24...1766).contains(mhz) else { return nil }
+    return UInt32((mhz * 1e6).rounded())
+  }
+  static func delay(row: Int, times: [UInt64], rate: Int, seconds: Int) -> UInt32? {
+    guard rate > 0, seconds > 0, times.indices.contains(row), times[row] <= times[0] else { return nil }
+    let pairs = times[0] - times[row]
+    guard pairs <= UInt64(rate) * UInt64(seconds) else { return nil }
+    return UInt32(pairs * 1000 / UInt64(rate))
+  }
   static let limits = 24_000_000...1_766_000_000
   static func presets(_ bytes: Data) -> [Preset] {
     ((try? JSONDecoder().decode([Preset].self, from: bytes)) ?? []).filter {
@@ -57,7 +85,7 @@ enum RadioLibrary {
     let parts = url.deletingPathExtension().lastPathComponent.split(separator: "_")
     guard parts.count >= 4, parts[0] == "IQ", let center = Int(parts[1]),
       limits.contains(center), let mode = modes.firstIndex(of: String(parts[2])) else { return nil }
-    let hz = parts.count > 4 ? Int(parts[4]) : center + 245_000
+    let hz = parts.count > 4 ? parts[4].split(separator: ".").first.flatMap { Int($0) } : center + 245_000
     guard let hz, limits.contains(hz), max(limits.lowerBound, hz - 245_000) == center else { return nil }
     return (hz,mode)
   }

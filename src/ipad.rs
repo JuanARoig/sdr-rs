@@ -5,7 +5,7 @@ use crate::engine::Settings;
 use crate::source::Input;
 use anyhow::{Result, ensure};
 
-#[cfg(target_os = "ios")]
+#[cfg(any(test, target_os = "ios"))]
 mod app;
 #[cfg(target_os = "ios")]
 pub(crate) mod usb;
@@ -219,6 +219,7 @@ mod model_comparison {
         let (mut rings, mut tunings, mut centers) = (0, 0, 0);
         let (mut history, mut jobs, mut media) = (0, 0, 0);
         let mut listening = 0;
+        let mut receiver_tools = 0;
         let (mut rates, mut returns) = (0, 0);
         for row in std::fs::read_to_string(path).unwrap().lines() {
             let v = row.split_whitespace().collect::<Vec<_>>();
@@ -229,7 +230,43 @@ mod model_comparison {
             ) {
                 listening += 1;
             }
+            if matches!(v[0], "window" | "part" | "hold" | "gate" | "health") {
+                receiver_tools += 1;
+            }
             match v[0] {
+                "window" => assert_eq!(
+                    crate::replay::history_skip(n(1) as usize, n(2) as usize, n(3) as usize),
+                    (v[4] == "true").then(|| n(5) as usize),
+                    "{row}"
+                ),
+                "part" => assert_eq!(
+                    crate::sink::part_frames(n(1) as u32, n(2) as u32),
+                    n(3) as u32,
+                    "{row}"
+                ),
+                "hold" => assert_eq!(
+                    crate::scan::leave_carrier(v[1] == "true", v[2] == "true", n(3), 15000),
+                    v[4] == "true",
+                    "{row}"
+                ),
+                "gate" => assert_eq!(
+                    crate::dsp::effective_squelch(
+                        v[1] == "true",
+                        v[2].parse().unwrap(),
+                        v[3].parse().unwrap()
+                    ),
+                    v[4].parse::<f32>().unwrap(),
+                    "{row}"
+                ),
+                "health" => {
+                    let mut h = crate::engine::Health {
+                        stalls: 2,
+                        longest_ms: 500,
+                        ..Default::default()
+                    };
+                    h.read_time(n(1));
+                    assert_eq!((h.stalls, h.longest_ms), (n(2), n(3)), "{row}");
+                }
                 "sample" => assert_eq!(
                     crate::scan::current_sample((n(2) != 0).then(|| n(2)), n(1)),
                     v[3] == "true",
@@ -361,6 +398,8 @@ mod model_comparison {
                 _ => panic!("unknown reference {row}"),
             }
         }
+        assert_eq!(receiver_tools, 356);
+        println!("matched Lean: {receiver_tools} receiver, scanning and file boundary cases");
         assert_eq!(listening, 656);
         println!("matched Lean: {listening} listening and recording cases");
         assert_eq!((history, jobs, media), (297, 120, 8));

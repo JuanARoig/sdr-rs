@@ -21,9 +21,9 @@ fn decode(status: i32) -> Result<Reply> {
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use bridge::Access;
-#[cfg(target_os = "android")]
 pub use bridge::Background;
+#[cfg(target_os = "android")]
+pub(crate) use bridge::{Access, create_wav, current_folder, set_folder};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Media {
@@ -57,7 +57,56 @@ mod bridge {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::time::{Duration, Instant};
 
-    pub(crate) struct Access {
+    thread_local! {
+        // Bound to this receiver thread. A session has a single destination.
+        static FOLDER: std::cell::RefCell<Option<(Access, std::path::PathBuf)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    pub(crate) fn current_folder() -> Option<(Access, std::path::PathBuf)> {
+        FOLDER.with_borrow(|f| {
+            f.as_ref()
+                .map(|(api, dir)| (Access::new(api.activity.clone()), dir.clone()))
+        })
+    }
+    pub(crate) fn set_folder(dest: Option<(Access, std::path::PathBuf)>) {
+        FOLDER.with_borrow_mut(|f| *f = dest);
+    }
+    pub(crate) fn create_wav(path: &std::path::Path) -> Result<std::fs::File> {
+        FOLDER.with_borrow(|dest| {
+            if let Some((api, dir)) = dest
+                && path.parent() == Some(dir.as_path())
+            {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| anyhow::anyhow!("Invalid WAV filename"))?;
+                let fd = JavaVM::singleton()?.attach_current_thread(|env| -> Result<i32> {
+                    let raw = api.activity.activity_as_ptr() as jni::sys::jobject;
+                    // SAFETY: Access holds the activity for this call.
+                    let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+                    let value = env.new_string(name)?;
+                    let result = env.call_method(
+                        activity,
+                        jni_str!("newWav"),
+                        jni_sig!((java.lang.String) -> int),
+                        &[JValue::Object(&value)],
+                    );
+                    if env.exception_check() {
+                        env.exception_clear();
+                        bail!("Android file provider unavailable");
+                    }
+                    Ok(result?.i()?)
+                })?;
+                if fd < 0 {
+                    bail!("Cannot create WAV. Choose a writable local folder in Recorder.")
+                }
+                // SAFETY: newWav detaches one fresh descriptor and transfers ownership here.
+                return Ok(unsafe { std::fs::File::from_raw_fd(fd) });
+            }
+            Ok(std::fs::File::create_new(path)?)
+        })
+    }
+    pub struct Access {
         activity: AndroidApp,
         pending: Option<Instant>,
     }
@@ -119,6 +168,12 @@ mod bridge {
                 }
                 Ok(result?.i()?)
             })
+        }
+        pub(crate) fn folder(&self, path: &str) -> Option<(Self, std::path::PathBuf)> {
+            self.documents(95)
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|_| (Self::new(self.activity.clone()), path.into()))
         }
         pub(crate) fn documents(&self, op: i32) -> Result<String> {
             JavaVM::singleton()?.attach_current_thread(|env| -> Result<String> {

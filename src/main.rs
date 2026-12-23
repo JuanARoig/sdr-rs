@@ -91,6 +91,12 @@ struct Args {
     raw_rate_lock: bool,
     #[arg(long,default_value_t=-120.,allow_negative_numbers=true)]
     squelch: f32,
+    /// Derive a gate from the measured noise floor instead of manual squelch.
+    #[arg(long)]
+    auto_squelch: bool,
+    /// Adapt the range scanner to noise and move past persistent carriers.
+    #[arg(long)]
+    adaptive_scan: bool,
     /// Impulse blanker threshold above mean power (0 disables).
     #[arg(long, default_value_t = 0)]
     blanker_db: u8,
@@ -175,6 +181,9 @@ struct Args {
     /// WAV output sample rate. The audio mixer runs at 48 kHz.
     #[arg(long, default_value_t = 48000)]
     record_rate: u32,
+    /// Split audio and I/Q WAVs at this payload size in MiB. Zero disables splitting.
+    #[arg(long, default_value_t = 0)]
+    split_mib: u32,
     #[arg(long, default_value = "float32")]
     iq_format: Encoding,
     /// Record a single VFO (numbered from 1). Default captures the full mix.
@@ -365,6 +374,7 @@ fn main() -> Result<()> {
         mode: a.mode,
         offset: a.offset,
         bandwidth,
+        auto_squelch: a.auto_squelch,
         squelch: a.squelch,
         ctcss: a.ctcss,
         blanker_db: a.blanker_db,
@@ -417,6 +427,7 @@ fn main() -> Result<()> {
             gain_db: a.record_gain_db,
             audio: a.audio_format,
             audio_rate: a.record_rate,
+            split_mib: a.split_mib,
             iq: a.iq_format,
             mono: a.mono,
             vfo: a.record_vfo.map(|i| i.get() - 1),
@@ -499,6 +510,7 @@ fn main() -> Result<()> {
             step: r[2],
             dwell_ms: a.dwell_ms,
             linger_ms: a.linger_ms,
+            adaptive: a.adaptive_scan,
             threshold: a.hold_db,
             reverse: a.reverse,
             fft_search: a.fft_search,

@@ -32,7 +32,7 @@ impl Encoding {
         Self::Pcm32,
         Self::Float32,
     ];
-    fn bits(self) -> u16 {
+    pub(crate) fn bits(self) -> u16 {
         match self {
             Self::Pcm8 => 8,
             Self::Pcm16 => 16,
@@ -54,6 +54,8 @@ impl Encoding {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RecordOptions {
+    /// Zero keeps a single WAV. Otherwise rotate at a whole-frame payload boundary.
+    pub split_mib: u32,
     pub audio_rate: u32,
     pub muted: bool,
     pub gain_db: f32,
@@ -69,6 +71,7 @@ pub struct RecordOptions {
 impl Default for RecordOptions {
     fn default() -> Self {
         Self {
+            split_mib: 0,
             audio_rate: AUDIO_RATE,
             muted: false,
             gain_db: 0.,
@@ -111,6 +114,9 @@ fn wav(path: &Path, rate: u32, encoding: Encoding, channels: u16) -> Result<Wav>
             SampleFormat::Int
         },
     };
+    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+    let file = crate::android_usb::create_wav(path)?;
+    #[cfg(not(all(target_os = "android", feature = "gui", feature = "rtl")))]
     let file = File::create_new(path)
         .with_context(|| format!("Cannot create {} (choose a new filename)", path.display()))?;
     Ok(WavWriter::new(BufWriter::new(file), spec)?)
@@ -123,6 +129,62 @@ fn capacity(w: &Wav, count: usize) -> Result<()> {
     Ok(())
 }
 
+/// Leave room for the largest header and align to complete frames.
+pub(crate) fn part_frames(mib: u32, bytes: u32) -> u32 {
+    ((u64::from(mib) << 20).min(4_294_967_199) / u64::from(bytes.max(1))) as u32
+}
+#[derive(Default)]
+struct Series {
+    part: u32,
+    prior: u64,
+    limit: u32,
+}
+impl Series {
+    fn new(mib: u32, writer: &Option<Wav>) -> Self {
+        let limit = writer.as_ref().map_or(0, |w| {
+            let s = w.spec();
+            part_frames(
+                mib,
+                u32::from(s.bits_per_sample / 8) * u32::from(s.channels),
+            )
+        });
+        Self {
+            limit,
+            ..Default::default()
+        }
+    }
+    fn room(&mut self, w: &mut Wav, path: &Path, enc: Encoding) -> Result<usize> {
+        if self.limit == 0 {
+            return Ok(usize::MAX);
+        }
+        if w.duration() >= self.limit {
+            let n = self
+                .part
+                .checked_add(1)
+                .filter(|n| *n < u32::MAX)
+                .context("Too many WAV parts")?;
+            let mut name = path
+                .file_stem()
+                .context("Missing recording name")?
+                .to_os_string();
+            name.push(format!(".part{:04}.wav", n + 1));
+            let spec = w.spec();
+            let next = wav(
+                &path.with_file_name(name),
+                spec.sample_rate,
+                enc,
+                spec.channels,
+            )?;
+            self.prior += u64::from(w.duration());
+            self.part = n;
+            std::mem::replace(w, next).finalize()?;
+        }
+        Ok((self.limit - w.duration()) as usize)
+    }
+    fn seconds(&self, w: &Wav) -> f64 {
+        (self.prior + u64::from(w.duration())) as f64 / f64::from(w.spec().sample_rate)
+    }
+}
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Meter {
     pub recording: bool,
@@ -132,6 +194,8 @@ pub struct Meter {
 #[derive(Default)]
 pub struct Recorders {
     peaks: [f32; 2],
+    audio_parts: Series,
+    iq_parts: Series,
     audio: Option<Wav>,
     iq: Option<Wav>,
     paths: Paths,
@@ -142,15 +206,13 @@ pub struct Recorders {
 }
 impl Recorders {
     pub fn meter(&mut self) -> Meter {
-        let duration = |w: &Wav| f64::from(w.duration()) / f64::from(w.spec().sample_rate);
         Meter {
             recording: self.active(),
             seconds: self
                 .audio
-                .iter()
-                .chain(self.iq.iter())
-                .map(duration)
-                .fold(0., f64::max),
+                .as_ref()
+                .map_or(0., |w| self.audio_parts.seconds(w))
+                .max(self.iq.as_ref().map_or(0., |w| self.iq_parts.seconds(w))),
             peaks: std::mem::take(&mut self.peaks),
         }
     }
@@ -193,7 +255,7 @@ impl Recorders {
     }
     pub fn configure(&mut self, paths: Paths, rate: u32, opts: RecordOptions) -> Result<()> {
         ensure!(
-            self.opts == opts || self.paths == Paths::default(),
+            self.opts == opts || self.paths == Paths::default() || paths == Paths::default(),
             "Stop recording to change format"
         );
         ensure!(
@@ -269,9 +331,11 @@ impl Recorders {
                 )
             });
             self.peaks = [0.; 2];
+            self.audio_parts = Series::new(opts.split_mib, &audio);
             retired[0] = std::mem::replace(&mut self.audio, audio);
         }
         if paths.iq != self.paths.iq {
+            self.iq_parts = Series::new(opts.split_mib, &iq);
             retired[1] = std::mem::replace(&mut self.iq, iq);
         }
         self.opts = opts;
@@ -286,10 +350,19 @@ impl Recorders {
     }
     pub fn write(&mut self, iq: &[C], audio: &[Frame]) -> Result<()> {
         if let Some(w) = &mut self.iq {
-            capacity(w, iq.len())?;
-            for x in iq {
-                self.opts.iq.write(w, x.re)?;
-                self.opts.iq.write(w, x.im)?;
+            let mut data = iq;
+            while !data.is_empty() {
+                let count = data.len().min(self.iq_parts.room(
+                    w,
+                    self.paths.iq.as_deref().unwrap(),
+                    self.opts.iq,
+                )?);
+                capacity(w, count)?;
+                for x in &data[..count] {
+                    self.opts.iq.write(w, x.re)?;
+                    self.opts.iq.write(w, x.im)?;
+                }
+                data = &data[count..];
             }
         }
         if let Some(w) = &mut self.audio {
@@ -302,7 +375,16 @@ impl Recorders {
             } else {
                 audio
             };
-            capacity(w, audio.len())?;
+            // Validate the exact batch that can fit in this part. Rotate only
+            // after the silence gate accepts the first frame of the next part.
+            let mut room = if self.audio_parts.limit == 0 {
+                audio.len()
+            } else {
+                audio
+                    .len()
+                    .min(self.audio_parts.limit.saturating_sub(w.duration()) as usize)
+            };
+            capacity(w, room)?;
             let threshold = 10f32.powf(self.opts.threshold_db / 20.);
             let hang = ((self.opts.hang_ms as u64 * self.opts.audio_rate as u64) / 1000) as u32;
             let gain = if self.opts.muted {
@@ -323,6 +405,14 @@ impl Recorders {
                 if self.opts.skip_silence && !self.gate.keep(peak, threshold, hang) {
                     continue;
                 }
+                if room == 0 {
+                    room = self
+                        .audio_parts
+                        .room(w, self.paths.audio.as_deref().unwrap(), self.opts.audio)?
+                        .min(audio.len());
+                    capacity(w, room)?;
+                }
+                room -= 1;
                 if self.opts.mono {
                     self.opts.audio.write(w, avg)?;
                 } else {
@@ -502,6 +592,79 @@ impl UdpSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parts_keep_complete_frames_and_refuse_collisions() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("sdr-parts-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let paths = Paths {
+            audio: Some(dir.join("a.wav")),
+            iq: Some(dir.join("b.wav")),
+        };
+        let mut rec = Recorders::default();
+        assert_eq!(RecordOptions::default().split_mib, 0);
+        rec.configure(
+            paths.clone(),
+            48000,
+            RecordOptions {
+                split_mib: 1,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            (rec.audio_parts.limit, rec.iq_parts.limit),
+            (262144, 131072)
+        );
+        assert_eq!(part_frames(u32::MAX, 6), 4_294_967_199 / 6);
+        rec.audio_parts.limit = 3;
+        rec.iq_parts.limit = 4;
+        let iq: Vec<_> = (0..8).map(|i| C::new(i as f32 / 8., -0.25)).collect();
+        rec.write(&iq[..2], &[[0.25, -0.5]; 2])?;
+        rec.write(&iq[2..], &[[0.25, -0.5]; 6])?;
+        assert_eq!(rec.meter().seconds, 8. / 48000.);
+        rec.configure(Paths::default(), 48000, RecordOptions::default())?;
+        for (file, frames) in [
+            ("a.wav", 3),
+            ("a.part0002.wav", 3),
+            ("a.part0003.wav", 2),
+            ("b.wav", 4),
+            ("b.part0002.wav", 4),
+        ] {
+            let mut wav = hound::WavReader::open(dir.join(file))?;
+            assert_eq!(wav.duration(), frames);
+            if file.starts_with('b') {
+                let start = if file == "b.wav" { 0 } else { 4 };
+                let samples = wav
+                    .samples::<f32>()
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                assert_eq!(
+                    samples,
+                    iq[start..start + 4]
+                        .iter()
+                        .flat_map(|x| [x.re, x.im])
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        let collision = dir.join("c.part0003.wav");
+        std::fs::write(&collision, b"keep")?;
+        rec.configure(
+            Paths {
+                iq: Some(dir.join("c.wav")),
+                audio: None,
+            },
+            48000,
+            RecordOptions {
+                split_mib: 1,
+                ..Default::default()
+            },
+        )?;
+        rec.iq_parts.limit = 2;
+        assert!(rec.write(&iq, &[]).is_err());
+        assert_eq!(std::fs::read(dir.join("c.part0003.wav"))?, b"keep");
+        rec.set(Paths::default(), 48000)?;
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn portable_utc_filename_uses_the_selected_dial() {
         let mut s = crate::engine::Settings::default();

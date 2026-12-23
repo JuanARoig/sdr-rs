@@ -13,7 +13,7 @@ use rustfft::num_complex::Complex32 as C;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -247,6 +247,12 @@ impl Speaker {
             last_log: Instant::now(),
         })
     }
+    pub(crate) fn losses(&self) -> (u64, u64) {
+        (
+            self.state.missing.load(Ordering::Relaxed) as u64,
+            self.dropped as u64,
+        )
+    }
     pub(crate) fn monitor_rate(&self) -> u32 {
         self.rate
     }
@@ -320,9 +326,13 @@ fn output<T: SizedSample + FromSample<f32>>(
 struct Soundcard {
     _stream: Stream,
     queue: HeapCons<C>,
+    lost: Arc<AtomicU64>,
     rate: u32,
 }
 impl Source for Soundcard {
+    fn lost_samples(&self) -> u64 {
+        self.lost.load(Ordering::Relaxed)
+    }
     fn rate(&self) -> u32 {
         self.rate
     }
@@ -398,16 +408,18 @@ pub fn input_named(name: &str, rate: u32) -> Result<Box<dyn Source>> {
         .with_sample_rate(cpal::SampleRate(rate));
     let cfg = supported.config();
     let (prod, queue) = HeapRb::new(rate as usize / 2).split();
+    let lost = Arc::new(AtomicU64::new(0));
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => capture::<f32>(&dev, &cfg, prod)?,
-        SampleFormat::I16 => capture::<i16>(&dev, &cfg, prod)?,
-        SampleFormat::I32 => capture::<i32>(&dev, &cfg, prod)?,
-        SampleFormat::U16 => capture::<u16>(&dev, &cfg, prod)?,
+        SampleFormat::F32 => capture::<f32>(&dev, &cfg, prod, lost.clone())?,
+        SampleFormat::I16 => capture::<i16>(&dev, &cfg, prod, lost.clone())?,
+        SampleFormat::I32 => capture::<i32>(&dev, &cfg, prod, lost.clone())?,
+        SampleFormat::U16 => capture::<u16>(&dev, &cfg, prod, lost.clone())?,
         f => bail!("Unsupported input format {f:?}"),
     };
     stream.play()?;
     Ok(Box::new(Soundcard {
         _stream: stream,
+        lost,
         queue,
         rate,
     }))
@@ -416,6 +428,7 @@ fn capture<T: SizedSample>(
     dev: &Device,
     cfg: &StreamConfig,
     mut prod: HeapProd<C>,
+    lost: Arc<AtomicU64>,
 ) -> Result<Stream>
 where
     f32: FromSample<T>,
@@ -424,10 +437,15 @@ where
         cfg,
         move |buf: &[T], _| {
             for frame in buf.as_chunks::<2>().0 {
-                let _ = prod.try_push(C::new(
-                    f32::from_sample(frame[0]),
-                    f32::from_sample(frame[1]),
-                ));
+                if prod
+                    .try_push(C::new(
+                        f32::from_sample(frame[0]),
+                        f32::from_sample(frame[1]),
+                    ))
+                    .is_err()
+                {
+                    lost.fetch_add(1, Ordering::Relaxed);
+                }
             }
         },
         |e| eprintln!("Audio input error {e}"),

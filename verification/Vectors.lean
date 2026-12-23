@@ -1,3 +1,4 @@
+import Radio.ReceiverTools
 import Radio.Listening
 import Radio.History
 import Radio.Delivery
@@ -5,7 +6,26 @@ import Radio.Operation
 import Radio.Bindings
 open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 
+open Radio.ReceiverTools
 def main : IO Unit := do
+  for b in [0,1,2,5,16,1024,268435456] do
+    for d in [0,1,2,7,b/2,b/2+1] do
+      for n in [0,1,2,3,d,d+1] do
+        let r := historySkip b d n
+        IO.println s!"window {b} {d} {n} {r.isSome} {r.getD 0}"
+  for m in [0,1,64,1024,4095,4096,4097,4294967295] do
+    for f in [0,1,2,3,4,6,8] do
+      IO.println s!"part {m} {f} {frames m f}"
+  for enabled in [true,false] do
+    for opened in [true,false] do
+      for elapsed in [0,1,14999,15000,15001,100000] do
+        IO.println s!"hold {enabled} {opened} {elapsed} {leaveCarrier enabled opened elapsed 15000}"
+    for manual in ([-120,-63,0] : List Int) do
+      for learned in ([-119,-41,0] : List Int) do
+        IO.println s!"gate {enabled} {manual} {learned} {squelch enabled manual learned}"
+  for ms in [0,249,250,251,1000,99999] do
+    let (stalls, longest) := readHealth 2 500 ms
+    IO.println s!"health {ms} {stalls} {longest}"
   for hz in [99700000,99900000,100100000] do
     for observed in [0,99700000,99900000,100100000] do
       let value := if observed == 0 then none else some observed

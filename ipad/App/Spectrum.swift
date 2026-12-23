@@ -23,8 +23,11 @@ struct Trace {
   var image: CGImage?
   private var pixels = Data(repeating: 0, count: width * height * 3)
 
-  mutating func push(_ bins: [Float]) {
+  private(set) var times = [UInt64]()
+  mutating func push(_ bins: [Float], samples: UInt64) {
     guard bins.count == Self.width else { return }
+    times.insert(samples, at: 0)
+    if times.count > Self.height { times.removeLast() }
     var row = [UInt8]()
     row.reserveCapacity(Self.width * 3)
     if levels.isEmpty { levels = Array(repeating: -100, count: Self.width) }
@@ -56,12 +59,14 @@ struct Spectrum: View {
   let step: Int
   let rate: Int
   let second: Int?
+  let capture: Int
+  let replay: ((Int, Int) -> Void)?
   let tune: (Int) -> Void
   @State private var zoom = 1.0
   @GestureState private var magnification = 1.0
+  @State private var verticalDrag = false
   @State private var origin: Int?
   @State private var pinching = false
-  private var capture: Int { Int(sdr_capture_center(UInt32(hz))) }
   private let span = 1_024_000
   private var inputSpan: Int { rate > 0 ? rate : span }
   private var visibleSpan: Int { Int(Double(inputSpan) / min(16, max(1, zoom * magnification))) }
@@ -130,7 +135,11 @@ struct Spectrum: View {
       .clipShape(RoundedRectangle(cornerRadius: 16))
       .onTapGesture { point in
         let delta = (point.x / max(frame.size.width, 1) - 0.5) * CGFloat(visibleSpan)
-        tune(Int((Double(center) + Double(delta)).rounded() / 1000.0 + 0.5) * 1000)
+        let frequency = Int((Double(center) + Double(delta)).rounded() / 1000.0 + 0.5) * 1000
+        if let replay, point.y > h + 29 {
+          let row = Int((point.y - h - 29) * CGFloat(Trace.height) / max(1, frame.size.height - h - 29))
+          replay(row, frequency)
+        } else { tune(frequency) }
       }
       .simultaneousGesture(
         MagnifyGesture().updating($magnification) { value, state, _ in state = value.magnification }
@@ -142,13 +151,14 @@ struct Spectrum: View {
       .simultaneousGesture(
         DragGesture(minimumDistance: 10)
           .onChanged { value in
-            guard !pinching, abs(value.translation.width) > abs(value.translation.height) else { return }
+            if origin == nil && abs(value.translation.height) >= abs(value.translation.width) { verticalDrag = true }
+            guard !pinching, !verticalDrag, abs(value.translation.width) > 1.5 * abs(value.translation.height) else { return }
             let start = origin ?? hz
             origin = start
             let next = RadioLibrary.drag(start, value.translation.width, frame.size.width, visibleSpan, step)
             if next != hz { tune(next) }
           }
-          .onEnded { _ in origin = nil })
+          .onEnded { _ in origin = nil; verticalDrag = false })
       .onContinuousHover { phase in
         if case let .active(point) = phase { pointerY = point.y } else { pointerY = nil }
       }

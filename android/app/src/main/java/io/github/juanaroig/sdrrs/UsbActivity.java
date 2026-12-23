@@ -293,7 +293,46 @@ public final class UsbActivity extends NativeActivity {
         }
     }
 
-    private static final int IMPORT = 91, EXPORT = 92;
+    private static final int IMPORT = 91, EXPORT = 92, FOLDER = 93;
+    private static final int TREE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    private String folder() {
+        return getPreferences(MODE_PRIVATE).getString("wavFolder", "");
+    }
+    private void changeFolder(String value) {
+        String old = folder();
+        if (old.equals(value)) return;
+        getPreferences(MODE_PRIVATE).edit().putString("wavFolder", value).apply();
+        if (!old.isEmpty()) {
+            try { getContentResolver().releasePersistableUriPermission(android.net.Uri.parse(old), TREE_FLAGS); }
+            catch (RuntimeException ignored) { /* The user can revoke a grant in Settings. */ }
+        }
+    }
+    // A newly created document is required: an existing file must never be truncated.
+    public int newWav(String name) {
+        if (name.isEmpty() || name.contains("/") || name.equals("..") || name.equals(".")) return -1;
+        String value = folder();
+        if (value.isEmpty()) return -2;
+        android.net.Uri file = null;
+        try {
+            android.net.Uri tree = android.net.Uri.parse(value);
+            String id = android.provider.DocumentsContract.getTreeDocumentId(tree);
+            android.net.Uri parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id);
+            file = android.provider.DocumentsContract.createDocument(getContentResolver(), parent, "audio/wav", name);
+            if (file == null) return -1;
+            try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(file, "rw")) {
+                if (fd == null || fd.getStatSize() != 0) return -1;
+                android.system.Os.lseek(fd.getFileDescriptor(), 0L, android.system.OsConstants.SEEK_SET);
+                return fd.detachFd();
+            }
+        } catch (Exception e) {
+            // WAV needs a seekable file, which some remote providers cannot supply.
+        }
+        if (file != null) {
+            try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), file); }
+            catch (Exception ignored) { /* Only attempted for the new, empty file. */ }
+        }
+        return -1;
+    }
     private String imported = "";
     private volatile boolean importing;
     private String importPrefix(android.net.Uri uri) {
@@ -321,6 +360,22 @@ public final class UsbActivity extends NativeActivity {
             String result = imported;
             imported = "";
             return result;
+        }
+        if (op == 94) { changeFolder(""); return ""; }
+        if (op == 95) {
+            String value = folder();
+            if (value.isEmpty()) return "";
+            return android.provider.DocumentsContract.getTreeDocumentId(android.net.Uri.parse(value));
+        }
+        if (op == FOLDER) {
+            runOnUiThread(() -> {
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(TREE_FLAGS | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
+                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), FOLDER);
+                } catch (RuntimeException e) { toast("No folder picker available"); }
+            });
+            return "";
         }
         if (op == IMPORT) importing = true;
         runOnUiThread(() -> {
@@ -350,6 +405,18 @@ public final class UsbActivity extends NativeActivity {
     }
     @Override protected void onActivityResult(int code, int status, Intent data) {
         super.onActivityResult(code, status, data);
+        if (code == FOLDER) {
+            if (status == RESULT_OK && data != null && data.getData() != null) {
+                android.net.Uri tree = data.getData();
+                try {
+                    if (!"content".equals(tree.getScheme()) || !android.provider.DocumentsContract.isTreeUri(tree)) return;
+                    getContentResolver().takePersistableUriPermission(tree, TREE_FLAGS);
+                    changeFolder(tree.toString());
+                    toast("WAV recording folder selected");
+                } catch (RuntimeException e) { toast("Unable to keep access. Choose a local folder."); }
+            }
+            return;
+        }
         if (code != IMPORT && code != EXPORT) return;
         if (status != RESULT_OK || data == null || data.getData() == null
                 || !"content".equals(data.getData().getScheme())) {

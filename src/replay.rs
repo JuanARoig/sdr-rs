@@ -141,6 +141,9 @@ impl Replay {
             );
         }
     }
+    pub fn available_ms(&self, rate: u32) -> u32 {
+        (self.iq.bytes as u64 * 500 / u64::from(rate.max(1))) as u32
+    }
     pub fn save(&mut self, iq: bool, rate: u32, path: PathBuf) -> Result<()> {
         ensure!(
             self.writer.is_none(),
@@ -149,10 +152,18 @@ impl Replay {
         let ring = if iq { &self.iq } else { &self.audio };
         ensure!(ring.bytes > 0, "No replay samples yet");
         let snapshot = ring.clone();
+        #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+        let destination = crate::android_usb::current_folder();
         self.writer = Some(
             std::thread::Builder::new()
                 .name("save-replay".into())
                 .spawn(move || {
+                    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+                    let f = {
+                        crate::android_usb::set_folder(destination);
+                        crate::android_usb::create_wav(&path)?
+                    };
+                    #[cfg(not(all(target_os = "android", feature = "gui", feature = "rtl")))]
                     let f = File::create_new(&path)
                         .with_context(|| format!("Cannot create {}", path.display()))?;
                     snapshot.write(f, if iq { rate } else { AUDIO_RATE }, iq)?;
@@ -179,9 +190,167 @@ impl Drop for Replay {
     }
 }
 
+/// Read a window measured from the end, without flattening the retained I/Q.
+pub(crate) fn history_skip(bytes: usize, delay: usize, count: usize) -> Option<usize> {
+    if count == 0 || count > delay || delay > bytes / 2 {
+        return None;
+    }
+    Some((delay - count) * 2)
+}
+fn history_block(ring: &Ring, delay: usize, count: usize, out: &mut Vec<Complex32>) -> bool {
+    out.clear();
+    let Some(mut skip) = history_skip(ring.bytes, delay, count) else {
+        return false;
+    };
+    out.resize(count, Complex32::ZERO);
+    let mut end = count;
+    for block in ring.chunks.iter().rev() {
+        if skip >= block.len() {
+            skip -= block.len();
+            continue;
+        }
+        let right = block.len() - skip;
+        let n = (right / 2).min(end);
+        for (pair, z) in block[right - n * 2..right]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(&mut out[end - n..end])
+        {
+            *z = Complex32::new(pair[0] as i8 as f32 / 128., pair[1] as i8 as f32 / 128.);
+        }
+        end -= n;
+        if end == 0 {
+            return true;
+        }
+        skip = 0;
+    }
+    false
+}
+
+pub(crate) struct Preview {
+    pub index: usize,
+    pub hz: u64,
+    channel: crate::dsp::Channel,
+    iq: Vec<Complex32>,
+    pub frames: Vec<Frame>,
+}
+impl Preview {
+    pub fn new(
+        index: usize,
+        hz: u64,
+        t: &crate::engine::Tuning,
+        rate: u32,
+        phase: u64,
+    ) -> Result<Self> {
+        let mut config = t.vfos.get(index).context("Select a channel")?.clone();
+        config.offset =
+            i32::try_from(i128::from(hz) - i128::from(t.center)).context("Outside the capture")?;
+        ensure!(
+            !config.disabled && config.in_capture(rate),
+            "Choose a channel inside the I/Q history"
+        );
+        ensure!(
+            !config.auxiliary
+                && config.route != crate::dsp::Route::Silent
+                && config.mode != crate::dsp::Mode::RAW,
+            "Select a demodulated audio channel"
+        );
+        config.decode_rds = false;
+        Ok(Self {
+            index,
+            hz,
+            channel: crate::dsp::Channel::with_phase(&config, rate, phase),
+            iq: vec![],
+            frames: vec![],
+        })
+    }
+    pub fn process(
+        &mut self,
+        replay: &Replay,
+        v: &crate::dsp::Vfo,
+        rate: u32,
+        delay_ms: u32,
+        n: usize,
+        noise: &crate::scan::Noise,
+    ) -> bool {
+        let delay = (u64::from(rate) * u64::from(delay_ms) / 1000) as usize;
+        if !history_block(&replay.iq, delay, n, &mut self.iq) {
+            return false;
+        }
+        self.channel
+            .monitor_controls(v, noise.threshold(v.bandwidth, rate));
+        self.channel.process(&self.iq, &mut self.frames);
+        for frame in &mut self.frames {
+            *frame = v.route.apply(*frame);
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn buffered_tuner_uses_saved_samples_and_does_not_move_the_radio() -> Result<()> {
+        let mut replay = Replay::default();
+        let rate = 1024000;
+        replay.configure(
+            Config {
+                seconds: 15,
+                iq: true,
+            },
+            rate,
+        )?;
+        let t = crate::engine::Tuning::default();
+        let hz = t.center + 125000;
+        let mut p = Preview::new(0, hz, &t, rate, 0)?;
+        assert!(Preview::new(0, t.center + rate as u64, &t, rate, 0).is_err());
+        let mut phase = 0.0f32;
+        let signal: Vec<_> = (0..102400)
+            .map(|i| {
+                let wave = (std::f32::consts::TAU * 1000. * i as f32 / rate as f32).sin();
+                phase = (phase + std::f32::consts::TAU * (125000. + 30000. * wave) / rate as f32)
+                    % std::f32::consts::TAU;
+                Complex32::from_polar(0.8, phase)
+            })
+            .collect();
+        replay.push(&[], &signal);
+        let noise = crate::scan::Noise::default();
+        assert!(p.process(&replay, &t.vfos[0], rate, 100, signal.len(), &noise));
+        assert_eq!(p.frames.len(), 4800);
+        assert!(
+            p.frames
+                .iter()
+                .skip(1000)
+                .any(|frame| frame[0].abs() > 0.01)
+        );
+        assert_eq!(t.vfos[0].offset, 0);
+        replay.retuned();
+        assert!(!p.process(&replay, &t.vfos[0], rate, 100, signal.len(), &noise));
+        Ok(())
+    }
+    #[test]
+    fn history_is_bounded_even_with_an_evicted_partial_chunk() {
+        let mut ring = Ring {
+            cap: 10,
+            ..Default::default()
+        };
+        ring.push(vec![1, 0, 2, 0, 3, 0]);
+        ring.push(vec![4, 0, 5, 0, 6, 0]);
+        let mut out = vec![];
+        assert!(history_block(&ring, 5, 4, &mut out));
+        assert_eq!(
+            out.iter().map(|z| z.re * 128.).collect::<Vec<_>>(),
+            [2., 3., 4., 5.]
+        );
+        assert!(history_block(&ring, 1, 1, &mut out));
+        assert_eq!(out[0].re * 128., 6.);
+        for (ms, n) in [(0, 0), (1, 2), (6, 1), (usize::MAX, 1)] {
+            assert!(!history_block(&ring, ms, n, &mut out));
+            assert!(out.is_empty());
+        }
+    }
     #[test]
     fn partial_blocks_and_snapshot_are_sample_exact() {
         let mut ring = Ring {

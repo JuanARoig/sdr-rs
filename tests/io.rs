@@ -348,6 +348,51 @@ fn range_scan_visits_every_step_in_sample_time_and_wraps() -> Result<()> {
     Ok(())
 }
 #[test]
+fn scan_volume_does_not_interrupt_bookmark_mode_or_traversal() -> Result<()> {
+    use sdr_rs::dsp::Mode;
+    use sdr_rs::engine::Control;
+    let cfg = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    let center = cfg.tuning.center;
+    let session = Session::start(
+        cfg,
+        RunOptions {
+            seconds: Some(4.),
+            realtime: true,
+            ..Default::default()
+        },
+    );
+    session
+        .commands
+        .send(Control::ScanList(
+            vec![(center, Mode::WFM), (center + 10000, Mode::AM)],
+            0.,
+            false,
+        ))
+        .unwrap();
+    let next = || -> Result<_> {
+        loop {
+            match session.events.recv_timeout(Duration::from_secs(5))? {
+                Event::Remote(t) => return Ok(t),
+                Event::ScanStopped | Event::Ended(_) => anyhow::bail!("Scan stopped early"),
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(next()?.vfos[0].mode, Mode::WFM);
+    for (volume, mode) in [(0., Mode::AM), (0.4, Mode::WFM)] {
+        session.commands.send(Control::ScanVolume(volume)).unwrap();
+        session.commands.send(Control::Skip).unwrap();
+        let t = next()?;
+        assert_eq!(t.vfos[0].mode, mode);
+        assert_eq!((t.vfos[0].volume, t.vfos[0].muted), (volume, volume == 0.));
+    }
+    session.commands.send(Control::Stop).unwrap();
+    Ok(())
+}
+#[test]
 fn channel_export_and_full_band_file_have_distinct_clocks() -> Result<()> {
     let rx = UdpSocket::bind("127.0.0.1:0")?;
     rx.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -1685,7 +1730,7 @@ fn pause_and_seek_keep_trigger_and_sigmf_recording_live() -> Result<()> {
         anyhow::bail!("Timed out waiting for monitor state")
     };
     send(Control::Replay(Config {
-        iq: false,
+        iq: true,
         seconds: 15,
     }));
     send(Control::SigMf(Some(meta.clone())));
@@ -1706,6 +1751,16 @@ fn pause_and_seek_keep_trigger_and_sigmf_recording_live() -> Result<()> {
     let resumed = until(|d| d.capturing && !d.shift.1 && d.shift.2 && d.shift.0 > 0)?;
     assert!(resumed.samples > paused.samples);
     assert_eq!(resumed.trigger_file, paused.trigger_file);
+    send(Control::TuneHistory(0, center + 25000, 100));
+    let history = until(|d| d.history_hz.is_some())?;
+    assert_eq!(history.history_hz, Some(center + 25000));
+    assert_eq!(history.center, center);
+    assert_eq!(history.channel_hz, paused.channel_hz);
+    assert_eq!(history.trigger_file, paused.trigger_file);
+    assert!(history.capturing && history.samples > resumed.samples);
+    send(Control::Shift(0, false));
+    let live = until(|d| d.history_hz.is_none() && d.shift == (0, false, true))?;
+    assert!(live.capturing);
     send(Control::Shift(0, false));
     send(Control::Doppler(None));
     send(Control::SigMf(None));

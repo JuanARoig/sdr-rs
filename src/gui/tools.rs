@@ -105,14 +105,22 @@ struct Excursion {
 }
 #[derive(Default)]
 pub(super) struct Tools {
+    pub health: crate::engine::Health,
+    pub floor: Option<f32>,
+    pub field: super::field::Panel,
     pub channel_hz: Vec<Option<u64>>,
     pub trigger_file: Option<PathBuf>,
     pub shift: (u32, bool, bool),
+    pub history_hz: Option<u64>,
+    pub history_ms: u32,
+    tune_history: bool,
+    history_target: Option<u64>,
     pub capturing: bool,
     pub reconnect: bool,
     pub retry: Option<(Instant, Box<crate::source::SourceConfig>)>,
     attempt: u32,
     pub satellite: super::orbit::Panel,
+    #[cfg(not(target_os = "android"))]
     pub images: super::pictures::Panel,
     trigger_db: Option<f32>,
     pre: Option<u32>,
@@ -150,6 +158,10 @@ impl Tools {
         self.last = 0;
         self.open = false;
         self.shift = (0, false, false);
+        self.history_hz = None;
+        self.history_ms = 0;
+        self.history_target = None;
+        self.tune_history = false;
         self.capturing = false;
     }
     pub fn failed(&mut self, samples: u64, source: &crate::source::SourceConfig) {
@@ -312,7 +324,14 @@ impl Tools {
         }
         Ok(None)
     }
-    fn timeline(&mut self, ui: &mut Ui) -> Option<Control> {
+    fn timeline(
+        &mut self,
+        ui: &mut Ui,
+        iq: bool,
+        index: usize,
+        hz: u64,
+        rate: u32,
+    ) -> Option<Control> {
         let (delay, paused, _) = self.shift;
         let mut cmd = None;
         ui.horizontal_wrapped(|ui| {
@@ -328,7 +347,37 @@ impl Tools {
             }
             ui.label(format!("{:.1} s behind", delay as f32 / 1000.));
         });
-        let (first, last) = (self.rows.front()?, self.rows.back()?);
+        if iq {
+            ui.checkbox(&mut self.tune_history, "Tune recorded I/Q")
+                .on_hover_text("Select a signal in the history. Only the speaker output changes.");
+            if self.tune_history {
+                let freq = self.history_target.get_or_insert(hz);
+                ui.add(DragValue::new(freq).suffix(" Hz").speed(100.));
+                if ui
+                    .add_enabled(self.history_ms >= 25, Button::new("Listen to I/Q"))
+                    .clicked()
+                {
+                    cmd = Some(Control::TuneHistory(
+                        index,
+                        *freq,
+                        if delay == 0 {
+                            self.history_ms.min(5000)
+                        } else {
+                            delay
+                        },
+                    ));
+                }
+                ui.small(format!(
+                    "{:.1} s of I/Q available at this center",
+                    self.history_ms as f32 / 1000.
+                ));
+            }
+        } else {
+            self.tune_history = false;
+        }
+        let (Some(first), Some(last)) = (self.rows.front(), self.rows.back()) else {
+            return cmd;
+        };
         let span = (last.0 - first.0) as u32;
         let (rect, response) = ui.allocate_exact_size(
             vec2(ui.available_width().max(1.), 128.),
@@ -351,7 +400,27 @@ impl Tools {
             {
                 self.seek =
                     (((pos.y - rect.top()) / rect.height()).clamp(0., 1.) * span as f32) as u32;
-                cmd = Some(Control::Shift(self.seek, false));
+                if self.tune_history {
+                    let offset = ((pos.x - rect.left()) / rect.width() - 0.5) * rate as f32;
+                    let target = self
+                        .field
+                        .center
+                        .saturating_add_signed(offset.round() as i64);
+                    self.history_target = Some(target);
+                    let at = last.0.saturating_sub(u64::from(self.seek));
+                    let row = self
+                        .rows
+                        .partition_point(|r| r.0 < at)
+                        .min(self.rows.len() - 1);
+                    if self.rows[row].1 == self.field.center
+                        && self.seek <= self.history_ms
+                        && self.seek >= 25
+                    {
+                        cmd = Some(Control::TuneHistory(index, target, self.seek));
+                    }
+                } else {
+                    cmd = Some(Control::Shift(self.seek, false));
+                }
             }
             let mut pixels = Vec::with_capacity(128 * 256);
             for y in 0..128 {
@@ -426,7 +495,11 @@ impl Radio {
         });
         if live && self.prefs.replay.seconds > 0 {
             ui.collapsing("Time shift and waterfall history", |ui| {
-                if let Some(cmd) = self.tools.timeline(ui) {
+                let hz = dial(&self.prefs.settings.tuning, self.active);
+                if let Some(cmd) =
+                    self.tools
+                        .timeline(ui, self.prefs.replay.iq, self.active, hz, self.rate)
+                {
                     self.send(cmd);
                 }
             });
@@ -549,6 +622,31 @@ impl Radio {
                 "Throughput {:.2} Mbit/s   reconnect attempts {}",
                 self.throughput, self.tools.attempt
             ));
+            let h = self.tools.health;
+            ui.label(format!(
+                "Near full scale {} I/Q pairs   reported lost {}",
+                h.clipped, h.lost_iq
+            ));
+            if h.clipped > self.samples / 1000 {
+                ui.small("Possible clipping. Reduce tuner gain.");
+            }
+            ui.label(format!(
+                "Reads over 250 ms: {}   longest {} ms",
+                h.stalls, h.longest_ms
+            ));
+            if h.stalls > 0 || h.lost_iq > 0 {
+                ui.small("Check USB or network and try a lower sample rate.");
+            }
+            ui.label(format!(
+                "Speaker frames missing {}   dropped {}",
+                h.missing_audio, h.dropped_audio
+            ));
+            if h.missing_audio > 0 || h.dropped_audio > 0 {
+                ui.small("If counts keep rising, lower the FFT rate or disable unused channels.");
+            }
+            if let Some(db) = self.tools.floor {
+                ui.small(format!("Estimated full-band noise {db:.1} dBFS"));
+            }
             for (i, l) in self.levels.iter().enumerate() {
                 ui.label(format!(
                     "VFO {}   {l:.1} dBFS   SNR {:.1} dB",

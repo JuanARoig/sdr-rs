@@ -30,6 +30,7 @@ unsafe extern "C" {
 struct Radio {
     driver: NonNull<c_void>,
     cursor: u64,
+    lost: u64,
     buffer: Vec<u8>,
 }
 
@@ -67,6 +68,7 @@ pub(crate) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     let mut radio = Radio {
         driver,
         cursor: 0,
+        lost: 0,
         buffer: vec![],
     };
     radio.skip_backlog();
@@ -114,6 +116,9 @@ impl Radio {
 }
 
 impl Source for Radio {
+    fn lost_samples(&self) -> u64 {
+        self.lost
+    }
     fn rate(&self) -> u32 {
         RATE
     }
@@ -135,6 +140,9 @@ impl Source for Radio {
             if !plan.intact(self.written()) {
                 continue;
             }
+            self.lost = self
+                .lost
+                .saturating_add(plan.start.saturating_sub(self.cursor) / 2);
             self.publish(plan.end);
             for (z, bytes) in dst.iter_mut().zip(self.buffer.as_chunks::<2>().0) {
                 *z = Format::Cu8.decode(bytes);

@@ -1,5 +1,7 @@
 # Lean verification of sdr-rs
 
+[ReceiverTools](Radio/ReceiverTools.lean) covers I/Q preview bounds, whole-frame WAV limits, manual and automatic squelch selection, carrier hold times, slow reads and bounded retries. The Rust comparison checks 356 examples. It does not measure signal quality or prove device behavior.
+
 [Listening](Radio/Listening.lean) covers rewind limits, clip endpoints, pre-roll, scanner frequency matching, trigger recording status, quiet intervals, RDS alternative frequencies, Morse symbol indices, reconnect delays, Doppler bounds, channel offsets and recording clocks. The comparison checks 656 cases against Rust. Compiler checks cover the order of validation and use in scan logging, bookmark creation, trigger filenames, SigMF loading, WAV export, audio replay, portable settings and Meteor conversion. The proofs do not cover RF performance, codec output, satellite position accuracy or external programs.
 
 The optional recording tests use local files. With the [desktop decoders](../docs/v0.19.0.md#desktop-decoders) on your PATH, set the following environment variables before running each test.
@@ -39,7 +41,7 @@ GitHub Actions runs the full proof check before building any platform. The check
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) evaluates 10,657 cases covering 297 replay windows, 120 schedule decisions, eight Android commands, 6,336 tuning choices, 900 USB ring windows, eight iPad capture centers, 20 sample rate selections, 2,312 recording decisions and 656 listening cases. The [Rust comparison](../src/ipad.rs) checks the results and compares fixed-input scanner acceptance with 3,168 of the tuning choices. The comparison runs explicitly because a normal Cargo test does not install Lean. These are sampled comparisons, not an equivalence proof.
+[Vectors.lean](Vectors.lean) evaluates 11,013 cases covering 356 receiver and recording checks, 297 replay windows, 120 schedule decisions, eight Android commands, 6,336 tuning choices, 900 USB ring windows, eight iPad capture centers, 20 sample rate selections, 2,312 recording decisions and 656 listening cases. The [Rust comparison](../src/ipad.rs) checks the results and compares fixed-input scanner acceptance with 3,168 of the tuning choices. The comparison runs explicitly because a normal Cargo test does not install Lean. These are sampled comparisons, not an equivalence proof.
 
 ### Regenerate the compiler data
 

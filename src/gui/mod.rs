@@ -5,10 +5,12 @@ mod assets;
 mod bookmarks;
 mod controls;
 mod devices;
+mod field;
 mod instances;
 mod module_view;
 mod orbit;
 mod picker;
+#[cfg(not(target_os = "android"))]
 mod pictures;
 mod planner;
 mod preview;
@@ -707,6 +709,8 @@ impl Radio {
                 realtime: true,
                 #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
                 background,
+                #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+                folder: self.usb.folder(&self.prefs.record_dir),
                 #[cfg(all(target_os = "android", feature = "rtl"))]
                 usb,
                 ..Default::default()
@@ -950,6 +954,11 @@ impl Radio {
                 self.prefs.replay.seconds,
                 self.prefs.settings.tuning.center,
             );
+            self.tools.history_hz = frame.history_hz;
+            self.tools.history_ms = frame.history_ms;
+            self.tools.health = frame.health;
+            self.tools.floor = frame.noise;
+            self.tools.field.center = frame.center;
             self.tools.shift = frame.shift;
             self.tools.trigger_file = frame.trigger_file;
             self.tools.capturing = frame.capturing;
@@ -1075,12 +1084,16 @@ impl eframe::App for Radio {
         self.orbit_tick();
         self.scanner();
         let screen = ctx.screen_rect();
-        let compact = screen.width() < 540.;
+        let compact =
+            screen.width() < 540. || (cfg!(target_os = "android") && screen.width() < 700.);
         let was_center = self.prefs.center_mode;
         egui::TopBottomPanel::top("transport").show(ctx, |ui| {
             self.header(ui, compact);
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            if self.session.is_some() && self.prefs.replay.seconds > 0 {
+                self.replay_strip(ui);
+            }
             if ctx.screen_rect().height() < 350. {
                 ui.horizontal(|ui| {
                     if ui.button("100%").on_hover_text("Reset UI scale").clicked() {
@@ -1762,6 +1775,25 @@ mod interaction_tests {
         s.frame(vec![]);
         assert_eq!(s.app.prefs.instance_order, order);
         assert_eq!(s.app.prefs.settings.tuning.center, 99900000);
+    }
+    #[test]
+    fn lock_prevents_plot_drag_and_keyboard_retune() {
+        let mut s = Screen::new("dial_lock");
+        s.app.tools.field.locked = true;
+        assert_eq!(s.drag(770., 1224.), 99_900_000);
+        s.frame(vec![Event::PointerMoved(pos2(840., 235.))]);
+        assert_eq!(
+            s.frame(vec![Event::Key {
+                key: Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE
+            }]),
+            99_900_000
+        );
+        s.app.tools.field.locked = false;
+        assert_ne!(s.drag(770., 1224.), 99_900_000);
     }
     #[test]
     fn drag_has_a_fixed_origin_and_absolute_grid() {

@@ -59,7 +59,10 @@ impl Shift {
         {
             return None;
         }
-        let tape = self.tapes.entry(id.to_owned()).or_default();
+        if !self.tapes.contains_key(id) {
+            self.tapes.insert(id.to_owned(), Tape::default());
+        }
+        let tape = self.tapes.get_mut(id).unwrap();
         if tape.hz != hz {
             *tape = Tape {
                 hz,

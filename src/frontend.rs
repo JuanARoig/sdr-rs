@@ -48,6 +48,9 @@ impl Front {
     }
 }
 impl Source for Front {
+    fn lost_samples(&self) -> u64 {
+        self.inner.lost_samples()
+    }
     fn rate(&self) -> u32 {
         self.rate
     }

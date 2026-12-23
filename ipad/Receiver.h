@@ -9,6 +9,7 @@ typedef struct {
     int32_t gain, relative;
     uint32_t secondary_mode;
     float secondary_level;
+    bool automatic;
 } Dial;
 
 typedef struct {
@@ -23,6 +24,9 @@ typedef struct {
     // One poll only. 0 = no result, 1 = finalized, 2 = failed.
     uint8_t replay_result;
     uint8_t replay_error[256];
+    uint32_t delay, available, preview, scan_hz, scan_mode, center;
+    bool paused, scanning, retryable;
+    uint64_t clipped, stalls, lost, missing, dropped;
 } Readout;
 
 // Main thread only. Source 0 is USB, 1 demo, 2 a stereo I/Q WAV, 3 rtl_tcp, 4 SDR++ server.
@@ -34,7 +38,11 @@ uint32_t sdr_capture_center(uint32_t hz);
 float sdr_channel_shift(uint32_t mode, uint32_t width);
 bool sdr_history(uint32_t seconds, bool iq);
 bool sdr_save_history(const char *file, bool iq);
-bool sdr_record(const char *file, bool baseband);
+bool sdr_record(const char *file, bool baseband, uint32_t split_mib);
+bool sdr_shift(uint32_t delay, bool paused, uint32_t hz);
+// First = 0 stops scanning. First = 0 and step > 0 skips to next.
+bool sdr_scan(uint32_t first, uint32_t last, uint32_t step, float threshold, bool adaptive);
+bool sdr_scan_list(const uint32_t *freq, const uint32_t *mode, uint32_t count, float threshold, bool adaptive);
 void sdr_stop(void);
 bool sdr_poll(Readout *out);
 #endif

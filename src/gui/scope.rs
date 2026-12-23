@@ -27,7 +27,7 @@ fn unpack_db(b: u8) -> f32 {
 
 #[derive(Default)]
 pub struct Scope {
-    bins: Vec<f32>,
+    pub(super) bins: Vec<f32>,
     peak: Vec<f32>,
     view: Option<(usize, f32, f32)>,
     dirty: usize,
@@ -634,7 +634,7 @@ impl Radio {
                         b.name, b.hz, b.mode, b.bw
                     ));
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    if response.clicked() {
+                    if response.clicked() && !self.tools.field.locked {
                         let can = tunable(p.settings.source.kind)
                             || p.settings.extra.rig_if != 0
                             || self.session.is_none();
@@ -757,6 +757,12 @@ impl Radio {
         let can = tunable(p.settings.source.kind)
             || p.settings.extra.rig_if != 0
             || self.session.is_none();
+        if self.tools.field.locked {
+            self.scope.gesture = None;
+            self.scope.drag_center = None;
+            self.scope.pan_drag = false;
+            return;
+        }
         let center = (p.center_mode || (tuning.vfos.len() == 1 && tuning.vfos[0].disabled)) && can;
         let on_axis = |pt: Pos2| pt.y >= axis && pt.y <= axis + 24.;
         let over_axis = response.hover_pos().is_some_and(on_axis);

@@ -263,6 +263,7 @@ pub enum Control {
     Doppler(Option<(usize, i32)>),
     SigMf(Option<std::path::PathBuf>),
     Shift(u32, bool),
+    TuneHistory(usize, u64, u32),
     Trigger(Option<crate::monitor::Gate>),
     SaveReplay(bool, std::path::PathBuf),
     Schedule(Vec<crate::schedule::Job>, std::path::PathBuf),
@@ -270,9 +271,12 @@ pub enum Control {
     Hardware(SourceConfig),
     Rtl(SourceConfig),
     Scan(Option<(usize, ScanRange)>),
+    ScanList(Vec<(u64, crate::dsp::Mode)>, f32, bool),
     Skip,
     Direction(bool),
     ScanThreshold(f32),
+    /// Adjust listening level without racing the scanner's next retune.
+    ScanVolume(f32),
     #[cfg(feature = "audio")]
     Playback(bool),
 }
@@ -299,7 +303,29 @@ pub enum Event {
     Warning(String),
     Ended(Result<Report>),
 }
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Health {
+    pub clipped: u64,
+    pub stalls: u64,
+    pub longest_ms: u64,
+    pub missing_audio: u64,
+    pub dropped_audio: u64,
+    pub lost_iq: u64,
+}
+impl Health {
+    pub(crate) fn read_time(&mut self, ms: u64) {
+        self.longest_ms = self.longest_ms.max(ms);
+        if ms >= 250 {
+            self.stalls += 1;
+        }
+    }
+}
 pub struct Display {
+    pub center: u64,
+    pub history_hz: Option<u64>,
+    pub history_ms: u32,
+    pub health: Health,
+    pub noise: Option<f32>,
     /// Dial frequency of each enabled channel when this sample block was processed.
     pub channel_hz: Vec<Option<u64>>,
     pub capturing: bool,
@@ -341,6 +367,8 @@ pub struct Report {
 pub struct RunOptions {
     #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
     pub background: Option<crate::android_usb::Background>,
+    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+    pub folder: Option<(crate::android_usb::Access, std::path::PathBuf)>,
     pub record: Paths,
     pub scan: Option<ScanRange>,
     pub seconds: Option<f64>,
@@ -448,6 +476,8 @@ fn run(
     settings.validate()?;
     #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
     let mut background = opts.background;
+    #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+    crate::android_usb::set_folder(opts.folder);
     let mut deferred = Vec::new();
     let initial_outputs = crate::stream::Primary::from_settings(&settings);
     let mut tuning = settings.tuning;
@@ -685,6 +715,7 @@ fn run(
     let mut shift = crate::monitor::Shift::default();
     let mut trigger: Option<crate::monitor::Trigger> = None;
     let mut replay = crate::replay::Replay::default();
+    let mut preview = None::<crate::replay::Preview>;
     let mut planner = crate::schedule::Planner::default();
     let mut recorded_mix = Vec::<Frame>::new();
     let mut silent = Vec::<Frame>::new();
@@ -695,7 +726,9 @@ fn run(
     if settings.window != crate::dsp::Window::Hann {
         fft.set_window(settings.window);
     }
-    let mut search_fft = Spectrum::new(4096);
+    let mut search_fft = None::<Spectrum>;
+    let mut floor = crate::scan::Noise::default();
+    let mut health = Health::default();
     let mut dc = C::ZERO;
     let mut deadline = Instant::now();
     let mut screen = Instant::now();
@@ -1095,7 +1128,28 @@ fn run(
                         }
                     }
                 }
-                Control::Shift(ms, paused) => shift.seek(ms, paused),
+                Control::Shift(ms, paused) => {
+                    if ms == 0 && !paused {
+                        preview = None;
+                    }
+                    shift.seek(ms, paused);
+                }
+                Control::TuneHistory(index, hz, ms) => {
+                    let delay = ms.min(replay.available_ms(rate));
+                    if delay < 25 {
+                        events.send(Event::Warning(
+                            "Wait for I/Q history or choose an earlier time".into(),
+                        ))?;
+                    } else {
+                        match crate::replay::Preview::new(index, hz, &tuning, rate, frame_phase) {
+                            Ok(p) => {
+                                preview = Some(p);
+                                shift.seek(delay, false);
+                            }
+                            Err(e) => events.send(Event::Warning(e.to_string()))?,
+                        }
+                    }
+                }
                 Control::Trigger(gate) => {
                     match gate.map(crate::monitor::Trigger::new).transpose() {
                         Ok(t) => trigger = t,
@@ -1106,6 +1160,7 @@ fn run(
                     if let Err(e) = replay.configure(cfg, rate) {
                         events.send(Event::Warning(e.to_string()))?;
                     } else {
+                        preview = None;
                         shift.clear(cfg.seconds);
                     }
                 }
@@ -1141,6 +1196,18 @@ fn run(
                     events.send(Event::Recording(recorder.paths().clone()))?;
                 }
                 Control::Hardware(cfg) | Control::Rtl(cfg) => rtl = Some(cfg),
+                Control::ScanList(items, threshold, adaptive) => {
+                    scanner = match Scanner::bookmarks(
+                        items, threshold, adaptive, rate, &tuning, can_tune,
+                    ) {
+                        Ok(scan) => Some(scan),
+                        Err(e) => {
+                            events.send(Event::Warning(e.to_string()))?;
+                            events.send(Event::ScanStopped)?;
+                            None
+                        }
+                    }
+                }
                 Control::Scan(plan) => {
                     scanner = match plan {
                         Some((index, range)) => {
@@ -1154,6 +1221,16 @@ fn run(
                             }
                         }
                         None => None,
+                    }
+                }
+                Control::ScanVolume(volume) => {
+                    if let Some(scan) = &scanner
+                        && (0.0..=1.).contains(&volume)
+                    {
+                        let v = &mut tuning.vfos[scan.index];
+                        v.volume = volume;
+                        v.muted = volume == 0.;
+                        changed = true;
                     }
                 }
                 Control::ScanThreshold(level) => {
@@ -1300,7 +1377,10 @@ fn run(
             dc = C::ZERO;
             channels.clear();
             fft.reset();
-            search_fft.reset();
+            if let Some(spec) = &mut search_fft {
+                spec.reset();
+            }
+            floor = Default::default();
             changed = true;
         }
         if reopened {
@@ -1319,6 +1399,9 @@ fn run(
         }
         let src = receiver.as_mut().context("Receiver unavailable")?;
         if old_center != tuning.center || reopened {
+            if preview.take().is_some() {
+                shift.seek(0, false);
+            }
             replay.retuned();
             if !reopened && x.rig_if == 0 {
                 src.tune(tuning.center)?;
@@ -1327,7 +1410,10 @@ fn run(
             dc = C::ZERO;
             channels.clear();
             fft.reset();
-            search_fft.reset();
+            if let Some(spec) = &mut search_fft {
+                spec.reset();
+            }
+            floor = Default::default();
         }
         if let Some(mut cfg) = rtl {
             cfg.center = if x.rig_if > 0 {
@@ -1480,7 +1566,10 @@ fn run(
         }
         let chunk = rate.div_ceil(settings.fft_fps.max(100)).max(64) as usize;
         let size = (limit - report.samples).min(buf.len().min(chunk) as u64) as usize;
+        let before_read = Instant::now();
         let n = src.read(&mut buf[..size]).context("Reading I/Q")?;
+        health.read_time(before_read.elapsed().as_millis() as u64);
+        health.lost_iq = src.lost_samples();
         if let Some(info) = src.spy_info() {
             events.send(Event::Spy(info))?;
         }
@@ -1495,6 +1584,7 @@ fn run(
             if !x.re.is_finite() || !x.im.is_finite() || x.norm_sqr() > 1e12 {
                 *x = C::ZERO;
             }
+            health.clipped += u64::from(x.re.abs() >= 0.99 || x.im.abs() >= 0.99);
             if tuning.swap {
                 std::mem::swap(&mut x.re, &mut x.im);
             }
@@ -1549,7 +1639,23 @@ fn run(
             }
         }
         fft.feed(iq);
-        search_fft.feed(iq);
+        // One optional Hann spectrum for all noise gates and the range scanner.
+        let measure = tuning.vfos.iter().any(|v| v.auto_squelch && !v.disabled)
+            || scanner.as_ref().is_some_and(|s| s.adaptive());
+        if measure || scanner.as_ref().is_some_and(|s| s.uses_fft()) {
+            let spec = search_fft.get_or_insert_with(|| Spectrum::new(4096));
+            spec.feed(iq);
+            if measure && spec.ready() && floor.due(n, rate) {
+                floor.observe(spec.bins());
+            }
+        } else if search_fft.take().is_some() {
+            floor = Default::default();
+        }
+        if let Some(s) = &mut scanner
+            && s.adaptive()
+        {
+            s.learn(floor.threshold(tuning.vfos[s.index].bandwidth, rate));
+        }
         let ticks = frame_phase + n as u64 * AUDIO_RATE as u64;
         let due = (ticks / rate as u64) as usize;
         frame_phase = ticks % rate as u64;
@@ -1617,6 +1723,9 @@ fn run(
                 .filter(|(id, _)| *id == i)
                 .map_or(0, |(_, hz)| hz.clamp(-100000, 100000));
             ch.doppler(delta);
+            if tuning.vfos[i].auto_squelch {
+                ch.threshold(floor.threshold(tuning.vfos[i].bandwidth, rate));
+            }
             ch.process(iq, &mut scratch);
             ensure!(
                 scratch.len() == due,
@@ -1726,7 +1835,12 @@ fn run(
                         {
                             slot.insert(crate::dsp::WideBus::new(v.bandwidth)?);
                         }
-                        ch.monitor_level = Some(wide.get_mut(&key).unwrap().add(i, v, rate, iq)?);
+                        ch.monitor_level = Some(wide.get_mut(&key).unwrap().add(
+                            i,
+                            ch.monitor_vfo(),
+                            rate,
+                            iq,
+                        )?);
                     } else {
                         for (a, &b) in frames.iter_mut().zip(&scratch) {
                             let frame = v.route.apply(b);
@@ -1757,7 +1871,10 @@ fn run(
             let open =
                 v.mode != crate::dsp::Mode::NFM || crate::filters::tone_passes(v.ctcss, ch.tone());
             scan.observe(n, ch.level(), open);
-            if scan.wants_fft() && search_fft.ready() {
+            if scan.wants_fft()
+                && let Some(search_fft) = &mut search_fft
+                && search_fft.ready()
+            {
                 scan.search(&search_fft.bins(), &tuning, rate);
             }
         }
@@ -1775,6 +1892,19 @@ fn run(
         {
             capture = None;
             events.send(Event::Warning(format!("SigMF stopped: {e}")))?;
+        }
+        if !shift.pause
+            && let Some(player) = preview.as_mut()
+            && !tuning
+                .vfos
+                .get(player.index)
+                .is_some_and(|v| player.process(&replay, v, rate, shift.delay_ms, n, &floor))
+        {
+            preview = None;
+            shift.seek(0, false);
+            events.send(Event::Warning(
+                "I/Q history expired. Returned to live audio.".into(),
+            ))?;
         }
         replay.push(&recorded_mix, record_iq);
         let record_audio: &[Frame] = if record_vfo.is_some() {
@@ -1854,7 +1984,17 @@ fn run(
                 p.write(delayed.as_deref().unwrap_or(data), true)?;
             } else {
                 let delayed = shift.feed(&format!("portaudio:{id:?}"), AUDIO_RATE, port_frames);
-                p.write(delayed.as_deref().unwrap_or(port_frames), false)?;
+                let prior = preview.as_ref().filter(|p| {
+                    !shift.pause
+                        && tuning
+                            .vfos
+                            .get(p.index)
+                            .is_some_and(|v| v.port_device.or(x.portaudio_device) == *id)
+                });
+                p.write(
+                    prior.map_or_else(|| delayed.as_deref().unwrap_or(port_frames), |p| &p.frames),
+                    false,
+                )?;
             }
         }
         #[cfg(feature = "audio")]
@@ -1869,8 +2009,14 @@ fn run(
                 (bus.frames.as_slice(), AUDIO_RATE)
             };
             let delayed = shift.feed(name, hz, samples);
+            let prior = preview.as_ref().filter(|p| {
+                !shift.pause && tuning.vfos.get(p.index).is_some_and(|v| &v.output == name)
+            });
+            let (samples, hz) = prior.map_or((delayed.as_deref().unwrap_or(samples), hz), |p| {
+                (&p.frames[..], AUDIO_RATE)
+            });
             if let Some(s) = &mut bus.speaker
-                && let Err(e) = s.write(delayed.as_deref().unwrap_or(samples), hz)
+                && let Err(e) = s.write(samples, hz)
             {
                 events.send(Event::Warning(e.to_string()))?;
                 bus.speaker = None;
@@ -1878,8 +2024,23 @@ fn run(
         }
         shift.advance(due);
         if Instant::now() >= screen {
+            #[cfg(feature = "audio")]
+            {
+                (health.missing_audio, health.dropped_audio) = outputs
+                    .values()
+                    .filter_map(|b| b.speaker.as_ref())
+                    .map(|s| s.losses())
+                    .fold((0u64, 0u64), |(a, b), (c, d)| {
+                        (a.saturating_add(c), b.saturating_add(d))
+                    });
+            }
             if display
                 .try_send(Display {
+                    history_hz: preview.as_ref().map(|p| p.hz),
+                    history_ms: replay.available_ms(rate),
+                    center: tuning.center,
+                    health,
+                    noise: floor.density,
                     channel_hz: tuning
                         .vfos
                         .iter()
@@ -2060,4 +2221,13 @@ fn recording_clock_survives_buffering_without_leaking_local_audio() {
         [[0.75, 0.25], [0.25, -0.25], [0.25, -0.25], [0.75, 0.25]]
     );
     assert_eq!(isolated, [[0.5; 2], [0.; 2], [0.; 2], [0.5; 2]]);
+}
+
+#[test]
+fn health_distinguishes_slow_and_stalled_reads() {
+    let mut h = Health::default();
+    for ms in [249, 250, 812, 1] {
+        h.read_time(ms);
+    }
+    assert_eq!((h.stalls, h.longest_ms), (2, 812));
 }

@@ -118,7 +118,9 @@ fn offset_control(ui: &mut Ui, offset: &mut i32, step: i32, rate: u32) {
 
 impl Radio {
     pub fn header(&mut self, ui: &mut Ui, compact: bool) {
-        let tight = ui.available_width() < 430. || ui.ctx().screen_rect().height() < 350.;
+        let tight = (cfg!(target_os = "android") && compact)
+            || ui.available_width() < 430.
+            || ui.ctx().screen_rect().height() < 350.;
         #[cfg(test)]
         self.transport_test.clear();
         ui.add_space(6.);
@@ -308,7 +310,7 @@ impl Radio {
             let mut hz = t
                 .center
                 .saturating_add_signed(t.vfos[self.active].offset as i64);
-            let dial = ui.scope(|ui| {
+            let dial = ui.add_enabled_ui(!self.tools.field.locked, |ui| {
                 ui.style_mut().override_text_style = Some(egui::TextStyle::Heading);
                 ui.visuals_mut().override_text_color = Some(c);
                 let changed = if self.prefs.digit_tuning && !tight {
@@ -368,8 +370,15 @@ impl Radio {
                 Slider::new(&mut v.volume, 0.0..=1.).show_value(false),
             )
             .on_hover_text("Selected channel volume");
-            ui.toggle_value(&mut self.prefs.center_mode, "Center")
-                .on_hover_text("Center the selected station");
+            ui.toggle_value(
+                &mut self.tools.field.locked,
+                if tight { "Lock" } else { "Lock tuning" },
+            )
+            .on_hover_text("Prevent accidental tuning on the dial and waterfall.");
+            ui.add_enabled_ui(!self.tools.field.locked, |ui| {
+                ui.toggle_value(&mut self.prefs.center_mode, "Center")
+                    .on_hover_text("Center the selected station");
+            });
             if tight {
                 return;
             }
@@ -1157,6 +1166,7 @@ impl Radio {
     }
     fn source_controls(&mut self, ui: &mut Ui) {
         self.reconnect_ui(ui);
+        self.calibration_ui(ui);
         let live = self.session.is_some() || self.waiting_usb();
         let s = &mut self.prefs.settings;
         let src = &mut s.source;
@@ -1810,17 +1820,20 @@ impl Radio {
         {
             let _ = session.commands.send(Control::Playback(s.audio));
         }
-        ui.add_enabled_ui(!live || s.extra.rig_if != 0 || tunable(src.kind), |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Center");
-                ui.add(
-                    DragValue::new(&mut s.tuning.center)
-                        .speed(self.prefs.step)
-                        .range(0..=100000000000u64)
-                        .suffix(" Hz"),
-                );
-            });
-        });
+        ui.add_enabled_ui(
+            !self.tools.field.locked && (!live || s.extra.rig_if != 0 || tunable(src.kind)),
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Center");
+                    ui.add(
+                        DragValue::new(&mut s.tuning.center)
+                            .speed(self.prefs.step)
+                            .range(0..=100000000000u64)
+                            .suffix(" Hz"),
+                    );
+                });
+            },
+        );
         ui.horizontal(|ui| {
             ui.checkbox(&mut s.tuning.swap, "Swap I/Q");
             ui.checkbox(&mut s.tuning.dc_block, "Block DC");
@@ -1835,6 +1848,9 @@ impl Radio {
             field(ui, "Receiver name", &mut v.name);
         }
         ui.horizontal(|ui| {
+            if self.tools.field.locked {
+                ui.disable();
+            }
             ui.label("Offset");
             let step = match v.snap_hz {
                 0 => self.prefs.step,
@@ -1924,7 +1940,12 @@ impl Radio {
             ui.small("Zero inherits the dial step or bypasses a filter.");
         });
         ui.add(Slider::new(&mut v.volume, 0.0..=1.0).text("Volume"));
-        ui.add(
+        ui.checkbox(&mut v.auto_squelch, "Automatic squelch")
+            .on_hover_text(
+                "Open 8 dB above estimated channel noise. Uncheck to restore your manual setting.",
+            );
+        ui.add_enabled(
+            !v.auto_squelch,
             Slider::new(&mut v.squelch, -120.0..=0.)
                 .integer()
                 .text("Squelch"),
@@ -2385,8 +2406,49 @@ impl Radio {
                 );
             }
         });
-        field(ui, "Output directory", &mut self.prefs.record_dir);
-        picker::browse(ui, &mut self.prefs.record_dir, true);
+        ui.add_enabled(
+            self.recording == crate::sink::Paths::default(),
+            DragValue::new(&mut self.prefs.settings.recording.split_mib)
+                .range(0..=4096)
+                .prefix("Split WAV at ")
+                .suffix(" MiB (0 off)"),
+        );
+        #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
+        let selected = {
+            let cache = &mut self.tools.field.folder;
+            if cache
+                .as_ref()
+                .is_none_or(|(t, _)| t.elapsed().as_secs() >= 1)
+            {
+                *cache = Some((Instant::now(), self.usb.documents(95).unwrap_or_default()));
+            }
+            let chosen = cache.as_ref().unwrap().1.clone();
+            ui.add_enabled_ui(self.session.is_none() && !self.waiting_usb(), |ui| {
+                if ui.button("Choose WAV folder").clicked()
+                    && let Err(e) = self.usb.documents(93)
+                {
+                    self.note = e.to_string();
+                }
+                if !chosen.is_empty()
+                    && ui.button("Use app folder").clicked()
+                    && let Err(e) = self.usb.documents(94)
+                {
+                    self.note = e.to_string();
+                }
+            });
+            if !chosen.is_empty() {
+                ui.label(format!("WAV folder: {chosen}"));
+                ui.small("Open these recordings in Files. Space depends on the selected provider. SigMF stays in the app folder.");
+            }
+            !chosen.is_empty()
+        };
+        #[cfg(not(all(target_os = "android", feature = "gui", feature = "rtl")))]
+        let selected = false;
+        if !selected {
+            self.space_ui(ui);
+            field(ui, "Output directory", &mut self.prefs.record_dir);
+            picker::browse(ui, &mut self.prefs.record_dir, true);
+        }
         field(ui, "WAV file name", &mut self.prefs.record_template);
         ui.small("{kind}  {date}  {time}  {ms}  {hz}  {vfo}  {mode}");
         ui.checkbox(&mut self.prefs.record_utc, "UTC time");
@@ -2503,6 +2565,7 @@ impl Radio {
                     .range(0..=60000)
                     .suffix(" ms linger"),
             );
+            ui.checkbox(&mut plan.adaptive,"Adaptive scan").on_hover_text("Measure noise and skip continuous carriers for one sweep after 15 seconds or two dwell periods.");
             ui.checkbox(&mut plan.reverse, "Scan downward");
             ui.checkbox(&mut plan.fft_search, "Skip quiet channels using FFT");
             if plan.fft_search {
@@ -2510,7 +2573,8 @@ impl Radio {
             }
         });
         let changed = ui
-            .add(
+            .add_enabled(
+                !plan.adaptive,
                 Slider::new(
                     &mut plan.threshold,
                     crate::scan::ScanRange::MIN_THRESHOLD..=0.,
@@ -2753,7 +2817,8 @@ impl Radio {
 }
 impl Radio {
     fn decoder_controls(&mut self, ui: &mut Ui, only: Option<usize>) {
-        if only.unwrap_or(0) == 0 && !cfg!(target_os = "android") {
+        #[cfg(not(target_os = "android"))]
+        if only.unwrap_or(0) == 0 {
             self.tools.images.ui(ui, &self.prefs.record_dir);
         }
         let grouped = !self.prefs.separate_panels;

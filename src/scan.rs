@@ -13,6 +13,7 @@ pub(crate) fn current_sample(measured: Option<u64>, dial: u64) -> bool {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScanRange {
+    pub adaptive: bool,
     pub start: u64,
     pub stop: u64,
     pub step: u64,
@@ -29,6 +30,7 @@ impl Default for ScanRange {
             start: 88_100_000,
             stop: 107_900_000,
             step: 200_000,
+            adaptive: false,
             dwell_ms: 450,
             linger_ms: 1000,
             threshold: -45.,
@@ -88,7 +90,44 @@ impl ScanRange {
     }
 }
 
+/// Estimate full-band white noise power. A Hann bin has 1.5 bins of equivalent
+/// noise bandwidth and the median exponential power is ln(2) times its mean.
+#[derive(Default)]
+pub(crate) struct Noise {
+    pub density: Option<f32>,
+    ticks: u64,
+}
+impl Noise {
+    pub fn due(&mut self, n: usize, rate: u32) -> bool {
+        self.ticks += n as u64;
+        if self.density.is_some() && self.ticks < u64::from(rate) / 10 {
+            return false;
+        }
+        self.ticks = 0;
+        true
+    }
+    pub fn observe(&mut self, mut bins: Vec<f32>) {
+        let n = bins.len();
+        if n == 0 {
+            return;
+        }
+        let middle = *bins.select_nth_unstable_by(n / 2, f32::total_cmp).1;
+        let db = middle + 10. * (n as f32 / (1.5 * std::f32::consts::LN_2)).log10();
+        if db.is_finite() {
+            self.density = Some(self.density.map_or(db, |prev| prev + 0.20 * (db - prev)));
+        }
+    }
+    pub fn threshold(&self, bw: u32, rate: u32) -> f32 {
+        self.density.map_or(0., |noise| {
+            (noise + 10. * (bw.max(1) as f32 / rate.max(1) as f32).log10() + 8.).clamp(-119., 0.)
+        })
+    }
+}
 pub(crate) struct Scanner {
+    bookmarks: Vec<(u64, crate::dsp::Mode)>,
+    position: usize,
+    hold_limit: u64,
+    avoid: std::collections::VecDeque<u64>,
     range: ScanRange,
     tunable: bool,
     pub index: usize,
@@ -99,6 +138,9 @@ pub(crate) struct Scanner {
     elapsed: u64,
     until: u64,
     receiving: bool,
+}
+pub(crate) fn leave_carrier(adaptive: bool, receiving: bool, elapsed: u64, limit: u64) -> bool {
+    adaptive && receiving && elapsed >= limit
 }
 impl Scanner {
     pub fn new(
@@ -112,6 +154,10 @@ impl Scanner {
         let samples = |ms: u32| (u64::from(ms) * u64::from(rate)).div_ceil(1000);
         let dwell = samples(range.dwell_ms);
         Ok(Self {
+            bookmarks: vec![],
+            position: 0,
+            hold_limit: samples(15_000).max(dwell.saturating_mul(2)),
+            avoid: Default::default(),
             range,
             tunable,
             index,
@@ -128,7 +174,38 @@ impl Scanner {
             receiving: false,
         })
     }
+    pub fn bookmarks(
+        items: Vec<(u64, crate::dsp::Mode)>,
+        threshold: f32,
+        adaptive: bool,
+        rate: u32,
+        t: &Tuning,
+        tunable: bool,
+    ) -> Result<Self> {
+        let first = items.first().context("Save a bookmark first")?.0;
+        let range = ScanRange {
+            start: first,
+            stop: first,
+            threshold,
+            adaptive,
+            ..Default::default()
+        };
+        let mut scan = Self::new(range, 0, rate, t, tunable)?;
+        let mut check = t.clone();
+        for &(hz, mode) in &items {
+            check.vfos[0].set_mode(mode);
+            ensure!(
+                crate::engine::select_frequency(&mut check, 0, hz, rate, tunable),
+                "Bookmark outside capture"
+            );
+        }
+        scan.bookmarks = items;
+        Ok(scan)
+    }
     pub fn tune(&mut self, t: &mut Tuning, rate: u32) -> bool {
+        if let Some((_, mode)) = self.bookmarks.get(self.position) {
+            t.vfos[self.index].set_mode(*mode);
+        }
         self.pending = false;
         crate::engine::select_frequency(t, self.index, self.hz, rate, self.tunable)
     }
@@ -151,6 +228,15 @@ impl Scanner {
     pub fn direction(&mut self, reverse: bool) {
         self.range.reverse = reverse;
         self.skip();
+    }
+    pub fn uses_fft(&self) -> bool {
+        self.range.fft_search
+    }
+    pub fn adaptive(&self) -> bool {
+        self.range.adaptive
+    }
+    pub fn learn(&mut self, threshold: f32) {
+        self.range.threshold = threshold.max(ScanRange::MIN_THRESHOLD);
     }
     pub fn wants_fft(&self) -> bool {
         self.range.fft_search && self.pending
@@ -180,7 +266,15 @@ impl Scanner {
                 break;
             }
             budget -= hi - lo;
-            if bins[lo..hi].iter().any(|&db| db >= self.range.threshold) {
+            let band = &bins[lo..hi];
+            let detected = if self.range.adaptive {
+                // The learned threshold describes integrated power, not a single bin.
+                let power: f32 = band.iter().map(|&db| 10f32.powf(db / 10.)).sum();
+                power >= 1.5 * 10f32.powf(self.range.threshold / 10.)
+            } else {
+                band.iter().any(|&db| db >= self.range.threshold)
+            };
+            if detected {
                 break;
             }
             self.hz = self.range.next(self.hz);
@@ -189,8 +283,28 @@ impl Scanner {
             }
         }
     }
+    fn advance(&mut self) {
+        if self.bookmarks.is_empty() {
+            self.hz = self.range.next(self.hz);
+        } else {
+            self.position = if self.range.reverse {
+                (self.position + self.bookmarks.len() - 1) % self.bookmarks.len()
+            } else {
+                (self.position + 1) % self.bookmarks.len()
+            };
+            self.hz = self.bookmarks[self.position].0;
+        }
+    }
     pub fn skip(&mut self) {
-        self.hz = self.range.next(self.hz);
+        self.advance();
+        // Give intermittent signals a turn. Skip a continuous carrier for one sweep.
+        for _ in 0..self.avoid.len() {
+            let Some(i) = self.avoid.iter().position(|h| *h == self.hz) else {
+                break;
+            };
+            self.avoid.remove(i);
+            self.advance();
+        }
         self.elapsed = 0;
         self.receiving = false;
         self.until = self.dwell;
@@ -201,7 +315,18 @@ impl Scanner {
         // Ignore the first quarter of a dwell while the channel filter settles.
         self.receiving =
             self.elapsed >= self.dwell / 4 && level >= self.range.threshold && tone_open;
-        if self.receiving {
+        if leave_carrier(
+            self.range.adaptive,
+            self.receiving,
+            self.elapsed,
+            self.hold_limit,
+        ) {
+            if self.avoid.len() == 32 {
+                self.avoid.pop_front();
+            }
+            self.avoid.push_back(self.hz);
+            self.skip();
+        } else if self.receiving {
             self.until = self.dwell.max(self.elapsed.saturating_add(self.linger));
         } else if self.elapsed >= self.until {
             self.skip();
@@ -353,4 +478,58 @@ fn changing_threshold_does_not_retune() {
     assert_eq!(scan.hz, range.start);
     scan.direction(true);
     assert_eq!(scan.status(), "Tuning");
+}
+
+#[test]
+fn learned_floor_and_bounded_carrier_skip() -> Result<()> {
+    let mut noise = Noise::default();
+    let mut bins = vec![-90.; 4096];
+    bins[0] = 0.;
+    noise.observe(bins);
+    let db = noise.threshold(16000, 1024000);
+    assert!((-65.0..-63.0).contains(&db), "{db}");
+    let t = Tuning::default();
+    let mut range = ScanRange {
+        start: t.center,
+        stop: t.center + 20000,
+        step: 10000,
+        ..Default::default()
+    };
+    assert!(!range.adaptive);
+    let mut normal = Scanner::new(range, 0, 1024000, &t, false)?;
+    normal.observe(1024000 * 20, -15., true);
+    assert_eq!(normal.hz, t.center);
+    range.adaptive = true;
+    let mut scan = Scanner::new(range, 0, 1024000, &t, false)?;
+    scan.learn(db);
+    scan.observe(1024000 * 15, -15., true);
+    assert_eq!(scan.hz, t.center + 10000);
+    scan.skip();
+    scan.skip();
+    assert_eq!(scan.hz, t.center + 10000);
+    scan.skip();
+    scan.skip();
+    assert_eq!(scan.hz, t.center);
+    Ok(())
+}
+#[test]
+fn bookmark_scan_wraps_in_order_and_changes_mode() -> Result<()> {
+    use crate::dsp::Mode;
+    let mut t = Tuning::default();
+    let hz = t.center;
+    let mut s = Scanner::bookmarks(
+        vec![(hz, Mode::WFM), (hz + 10000, Mode::AM)],
+        -45.,
+        false,
+        1024000,
+        &t,
+        false,
+    )?;
+    for mode in [Mode::WFM, Mode::AM, Mode::WFM] {
+        assert!(s.tune(&mut t, 1024000));
+        assert_eq!(t.vfos[0].mode, mode);
+        s.skip();
+    }
+    assert!(Scanner::bookmarks(vec![], -45., false, 1024000, &t, false).is_err());
+    Ok(())
 }

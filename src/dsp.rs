@@ -102,6 +102,7 @@ pub struct Vfo {
     pub offset: i32,
     pub mode: Mode,
     pub bandwidth: u32,
+    pub auto_squelch: bool,
     pub squelch: f32,
     pub volume: f32,
     pub muted: bool,
@@ -212,6 +213,7 @@ impl Default for Vfo {
             offset: 0,
             mode: Mode::NFM,
             bandwidth: 12500,
+            auto_squelch: false,
             squelch: -120.,
             volume: 0.45,
             muted: false,
@@ -579,6 +581,9 @@ pub struct Channel {
     pending: Option<Frame>,
     pub(crate) monitor_level: Option<f32>,
 }
+pub(crate) fn effective_squelch(enabled: bool, manual: f32, learned: f32) -> f32 {
+    if enabled { learned } else { manual }
+}
 impl Channel {
     pub fn new(config: &Vfo, sample_rate: u32) -> Self {
         Self::with_phase(config, sample_rate, 0)
@@ -716,6 +721,19 @@ impl Channel {
     }
     pub fn tone(&self) -> Option<u16> {
         self.detector.ctcss.as_ref()?.tone
+    }
+    pub(crate) fn monitor_controls(&mut self, v: &Vfo, automatic: f32) {
+        self.config.muted = v.muted || v.disabled || v.route == Route::Silent;
+        self.config.volume = v.volume;
+        self.config.squelch = effective_squelch(v.auto_squelch, v.squelch, automatic);
+    }
+    #[cfg(feature = "audio")]
+    pub(crate) fn monitor_vfo(&self) -> &Vfo {
+        &self.config
+    }
+    pub(crate) fn threshold(&mut self, db: f32) {
+        // This copy belongs to the DSP channel. Never overwrite the saved manual threshold.
+        self.config.squelch = db;
     }
     pub fn level(&self) -> f32 {
         self.monitor_level
@@ -1226,4 +1244,23 @@ fn wide_raw_preserves_positive_and_negative_frequencies_above_24khz() {
             );
         }
     }
+}
+
+#[test]
+fn optional_squelch_preserves_manual_threshold() {
+    let mut v = Vfo {
+        squelch: -63.,
+        ..Default::default()
+    };
+    assert!(!v.auto_squelch);
+    let mut channel = Channel::new(&v, 1024000);
+    channel.monitor_controls(&v, -41.);
+    assert_eq!(channel.config.squelch, -63.);
+    v.auto_squelch = true;
+    channel.monitor_controls(&v, -41.);
+    assert_eq!(channel.config.squelch, -41.);
+    assert_eq!(v.squelch, -63.);
+    v.auto_squelch = false;
+    channel.update(&v, 1024000);
+    assert_eq!(channel.config.squelch, -63.);
 }
