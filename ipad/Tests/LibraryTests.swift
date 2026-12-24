@@ -1,7 +1,52 @@
 import Foundation
 @main
 struct LibraryTests {
+  static func compareLean(_ lines: String) {
+    let now = Date(timeIntervalSince1970: 100)
+    var counts = [0, 0, 0]
+    for row in lines.split(separator: "\n") {
+      let v = row.split(separator: " ")
+      func n(_ i: Int) -> Int { Int(v[i])! }
+      func b(_ i: Int) -> Bool { Bool(String(v[i]))! }
+      switch v[0] {
+      case "lock":
+        precondition(RadioLibrary.canTune(source: n(1), locked: b(2), scanning: b(3), reconnecting: b(4)) == b(5), String(row))
+        counts[0] += 1
+      case "usb":
+        var retry = USBRecovery()
+        for _ in 0..<n(3) {
+          retry.failed(now: now, received: true, enabled: true)
+          precondition(retry.due(now.addingTimeInterval(16)))
+        }
+        retry.failed(now: now, received: b(2), enabled: b(1))
+        if b(4) { retry.cancel() }
+        precondition(retry.attempts == n(5), String(row))
+        if n(6) > 0 {
+          let due = now.addingTimeInterval(Double(n(6)))
+          precondition(!retry.due(due.addingTimeInterval(-0.1)) && retry.due(due), String(row))
+        }
+        precondition(!retry.due(now.addingTimeInterval(100)), String(row))
+        counts[1] += 1
+      case "capture":
+        // The filename retains the pair. The Rust reader checks the WAV passband.
+        let file = URL(fileURLWithPath: "IQ_\(n(1))_WFM_1234_\(n(2)).part0002.wav")
+        let parsed = RadioLibrary.dial(file, modes: ["NFM", "WFM"])
+        precondition(parsed?.hz == n(2) && parsed?.center == n(1) && parsed?.mode == 1, String(row))
+        counts[2] += 1
+      default: preconditionFailure("Unexpected Lean case")
+      }
+    }
+    precondition(counts == [40, 72, 54])
+    print("Matched Lean against 166 Swift tuning, recovery and recording cases")
+  }
+
   static func main() throws {
+    let a = URL(fileURLWithPath: "/tmp/clip.wav")
+    precondition(RadioLibrary.nextPart(a)?.lastPathComponent == "clip.part0002.wav")
+    precondition(RadioLibrary.nextPart(RadioLibrary.nextPart(a)!)?.lastPathComponent == "clip.part0003.wav")
+    if let cases = ProcessInfo.processInfo.environment["SDR_RS_LEAN_CASES"] {
+      compareLean(cases)
+    }
     let now = Date(timeIntervalSince1970: 100)
     var retry = USBRecovery()
     retry.failed(now: now, received: true, enabled: false)
@@ -40,6 +85,18 @@ struct LibraryTests {
     let file = dir.appendingPathComponent("IQ_24000000_WFM_1234_24012500.wav")
     let part = dir.appendingPathComponent("IQ_99655000_WFM_1234_99900000.part0002.wav")
     precondition(RadioLibrary.dial(part, modes: ["NFM","WFM"])?.0 == 99_900_000)
+    for (center, hz) in [(99_655_000, 99_700_000), (100_100_000, 100_100_000), (100_100_000, 99_900_000)] {
+      for suffix in ["", ".part0002"] {
+        let clip = dir.appendingPathComponent("IQ_\(center)_WFM_1234_\(hz)\(suffix).wav")
+        let parsed = RadioLibrary.dial(clip, modes: ["NFM", "WFM"])
+        precondition(parsed?.hz == hz && parsed?.center == center && parsed?.mode == 1)
+      }
+    }
+    let old = dir.appendingPathComponent("IQ_99655000_WFM_1234.wav")
+    precondition(RadioLibrary.dial(old, modes: ["WFM"])?.hz == 99_900_000)
+    for name in ["IQ_99655000_WFM_1234_0", "IQ_99655000_WFM_1234_", "IQ_99655000_WFM_1234_99900000.partbad"] {
+      precondition(RadioLibrary.dial(dir.appendingPathComponent(name + ".wav"), modes: ["WFM"]) == nil)
+    }
     try Data().write(to: file)
     precondition(RadioLibrary.allowed(file, in: dir, active: nil))
     precondition(!RadioLibrary.allowed(file, in: dir, active: file))

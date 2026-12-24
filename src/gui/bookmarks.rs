@@ -395,6 +395,7 @@ impl Radio {
                 bw: v.bandwidth,
             });
         }
+        let unlocked = self.tools.field.unlocked();
         let mut recall = None;
         let mut remove = None;
         for (i, b) in list.items.iter_mut().enumerate() {
@@ -412,7 +413,7 @@ impl Radio {
                         checked,
                         format!("{}  {:.6} {:?}", b.name, b.hz as f64 / 1e6, b.mode),
                     );
-                    if label.double_clicked() {
+                    if unlocked && label.double_clicked() {
                         recall = Some(i);
                     } else if label.clicked() {
                         let modifiers = ui.input(|i| i.modifiers);
@@ -428,7 +429,10 @@ impl Radio {
                             lib.selected.insert(i);
                         }
                     }
-                    if ui.small_button("Tune").clicked() {
+                    if ui
+                        .add_enabled(unlocked, egui::Button::new("Tune").small())
+                        .clicked()
+                    {
                         recall = Some(i);
                     }
                     if ui.button("Edit").clicked() {
@@ -498,7 +502,10 @@ impl Radio {
         ui.add(egui::Slider::new(&mut self.prefs.scan_db, -110.0..=0.).text("Hold dBFS"));
         if ui
             .add_enabled(
-                self.session.is_some() && !self.scanning_range && !list.items.is_empty(),
+                unlocked
+                    && self.session.is_some()
+                    && !self.scanning_range
+                    && !list.items.is_empty(),
                 egui::Button::new(if self.scan.is_some() {
                     "Stop scan"
                 } else {
@@ -510,8 +517,14 @@ impl Radio {
             self.scan = if self.scan.is_some() {
                 None
             } else {
-                recall = Some(0);
-                Some((0, Instant::now() + Duration::from_millis(450)))
+                let start = list.items.iter().position(|b| {
+                    !self.prefs.lockouts.contains(&b.hz) && !self.temporary.contains(&b.hz)
+                });
+                if start.is_none() {
+                    self.note = "All bookmarks excluded".into()
+                }
+                recall = start;
+                start.map(|i| (i, Instant::now() + Duration::from_millis(450)))
             };
         }
         ui.collapsing("SDR++ JSON files", |ui| {

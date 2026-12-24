@@ -16,11 +16,19 @@ fn choice<T: Copy + std::fmt::Debug + PartialEq>(
         });
 }
 impl Radio {
+    fn clip_controls(&mut self, ui: &mut egui::Ui) {
+        let seconds = self.prefs.replay.seconds.max(1);
+        ui.add(egui::Slider::new(&mut self.clip.end, 0..=seconds - 1).text("End (seconds ago)"));
+        ui.add(
+            egui::Slider::new(&mut self.clip.length, 0..=seconds - self.clip.end)
+                .text("Length (0 = all)"),
+        );
+    }
     fn save_recent(&self, iq: bool) {
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
         let kind = if iq { "iq" } else { "audio" };
         let p = PathBuf::from(&self.prefs.record_dir).join(format!("replay-{kind}-{stamp}.wav"));
-        self.send(Control::SaveReplay(iq, p));
+        self.send(Control::SaveExcerpt(iq, p, self.clip));
     }
     pub(super) fn replay_strip(&mut self, ui: &mut egui::Ui) {
         let (ms, paused, _) = self.tools.shift;
@@ -35,6 +43,7 @@ impl Radio {
                 self.send(Control::Shift(0, false));
             }
             ui.menu_button("Save", |ui| {
+                self.clip_controls(ui);
                 for (iq, name) in [(false, "Audio"), (true, "I/Q")] {
                     if (!iq || self.prefs.replay.iq) && ui.button(name).clicked() {
                         self.save_recent(iq);
@@ -77,6 +86,7 @@ impl Radio {
                 }
             };
             if config != self.prefs.replay {
+                self.clip = Default::default();
                 self.prefs.replay = config;
                 self.send(Control::Replay(if valid {
                     config
@@ -85,6 +95,7 @@ impl Radio {
                 }));
             }
             ui.add_enabled_ui(enabled && valid && self.session.is_some(), |ui| {
+                self.clip_controls(ui);
                 ui.horizontal_wrapped(|ui| {
                     for (iq, label) in [(false, "Save audio"), (true, "Save I/Q")] {
                         if (!iq || config.iq) && ui.button(label).clicked() {

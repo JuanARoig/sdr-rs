@@ -28,16 +28,18 @@ unsafe extern "C" {
 }
 
 struct Radio {
+    rate: u32,
     driver: NonNull<c_void>,
     cursor: u64,
+    first_read: bool,
     lost: u64,
     buffer: Vec<u8>,
 }
 
 fn gain(cfg: &SourceConfig) -> Result<i32> {
     ensure!(
-        !cfg.bias_tee && cfg.rate == RATE,
-        "Use 1.024 MS/s with bias power off"
+        !cfg.bias_tee && matches!(cfg.rate, RATE | 2_000_000),
+        "Use 1.024 or 2 MS/s with bias power off"
     );
     match cfg.gain {
         None => Ok(-1),
@@ -51,23 +53,27 @@ pub(crate) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     let hz = cfg.center.try_into()?;
     let setting = gain(cfg)?;
     // SAFETY: connect either initializes one owned mapping or cleans up on failure.
-    let code = unsafe { sdr_connect(&mut ptr, RATE, hz, setting) };
+    let code = unsafe { sdr_connect(&mut ptr, cfg.rate, hz, setting) };
     let driver = match code {
         0 => NonNull::new(ptr).ok_or_else(|| anyhow::anyhow!("Missing USB handle"))?,
         1 => bail!("Enable RTLBridge in Settings under Apps, then connect the RTL-SDR to USB-C."),
         2 => bail!("Driver access denied. Check the Communicates with Drivers entitlement."),
         3 => bail!("RTLBridge cannot read device information. Reconnect the receiver."),
-        4 => bail!("Stop the radio or server in RTLBridge before starting sdr-rs."),
+        4 => bail!(
+            "USB is busy. Stop other receivers and the RTLBridge server. If none are running, reconnect the RTL-SDR."
+        ),
         5 => bail!("The tuner rejected the USB settings. Check the frequency and gain."),
-        6 => bail!("The RTL-SDR did not accept 1.024 MS/s."),
+        6 => bail!("The RTL-SDR rejected the sample rate."),
         7 => bail!("Cannot map the RTLBridge I/Q buffer. Check the driver version."),
         8 => bail!("RTLBridge could not start the USB stream."),
         10 => bail!("USB requires a physical M-series iPad. Choose Demo in Simulator."),
         _ => bail!("Cannot open the RTL-SDR ({code})"),
     };
     let mut radio = Radio {
+        rate: cfg.rate,
         driver,
         cursor: 0,
+        first_read: true,
         lost: 0,
         buffer: vec![],
     };
@@ -93,7 +99,7 @@ impl Radio {
         unsafe { sdr_consumed(self.driver.as_ptr(), cursor) }
     }
     fn skip_backlog(&mut self) {
-        self.publish(self.written() & !1);
+        self.publish(Window::live_edge(self.written()));
     }
 
     fn copy_pairs(&mut self, plan: &Window) -> Result<()> {
@@ -120,10 +126,15 @@ impl Source for Radio {
         self.lost
     }
     fn rate(&self) -> u32 {
-        RATE
+        self.rate
     }
     fn read(&mut self, dst: &mut [Complex32]) -> Result<usize> {
         ensure!(!dst.is_empty(), "Empty I/Q destination");
+        // Audio device setup can take longer than the playback queue. Start
+        // at the live edge once, before accepting the first sample.
+        if std::mem::take(&mut self.first_read) {
+            self.skip_backlog();
+        }
         let started = Instant::now();
         loop {
             ensure!(

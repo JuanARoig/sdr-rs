@@ -135,6 +135,20 @@ impl Radio {
                 ui.add_space(14.);
             }
             ui.toggle_value(&mut self.show_controls, "Controls");
+            if self.last_manual.contains_key(&self.active)
+                && ui
+                    .add_enabled(
+                        self.tools.field.unlocked()
+                            && self.scan.is_none()
+                            && !self.scanning_range
+                            && !self.tools.watching(),
+                        Button::new("Previous"),
+                    )
+                    .on_hover_text("Previous frequency (Backspace)")
+                    .clicked()
+            {
+                self.previous()
+            }
             let live = self.session.is_some() || self.waiting_usb();
             let text = if self.waiting_usb() {
                 "Cancel USB"
@@ -310,7 +324,7 @@ impl Radio {
             let mut hz = t
                 .center
                 .saturating_add_signed(t.vfos[self.active].offset as i64);
-            let dial = ui.add_enabled_ui(!self.tools.field.locked, |ui| {
+            let dial = ui.add_enabled_ui(self.tools.field.unlocked(), |ui| {
                 ui.style_mut().override_text_style = Some(egui::TextStyle::Heading);
                 ui.visuals_mut().override_text_color = Some(c);
                 let changed = if self.prefs.digit_tuning && !tight {
@@ -370,12 +384,18 @@ impl Radio {
                 Slider::new(&mut v.volume, 0.0..=1.).show_value(false),
             )
             .on_hover_text("Selected channel volume");
-            ui.toggle_value(
-                &mut self.tools.field.locked,
-                if tight { "Lock" } else { "Lock tuning" },
-            )
-            .on_hover_text("Prevent accidental tuning on the dial and waterfall.");
-            ui.add_enabled_ui(!self.tools.field.locked, |ui| {
+            let scanning = self.scan.is_some() || self.scanning_range || self.tools.watching();
+            ui.add_enabled_ui(!scanning, |ui| {
+                ui.toggle_value(
+                    &mut self.tools.field.locked,
+                    if tight { "Lock" } else { "Lock tuning" },
+                )
+                .on_hover_text("Prevent tuning from the dial, waterfall and bookmarks.");
+            })
+            .response
+            .on_disabled_hover_text("Stop scanning or priority checks to lock tuning.");
+            ui.add_enabled_ui(self.tools.field.unlocked(), |ui| {
+                ui.checkbox(&mut self.prefs.peak_snap, "Snap to peak");
                 ui.toggle_value(&mut self.prefs.center_mode, "Center")
                     .on_hover_text("Center the selected station");
             });
@@ -1821,7 +1841,7 @@ impl Radio {
             let _ = session.commands.send(Control::Playback(s.audio));
         }
         ui.add_enabled_ui(
-            !self.tools.field.locked && (!live || s.extra.rig_if != 0 || tunable(src.kind)),
+            self.tools.field.unlocked() && (!live || s.extra.rig_if != 0 || tunable(src.kind)),
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Center");
@@ -1848,7 +1868,7 @@ impl Radio {
             field(ui, "Receiver name", &mut v.name);
         }
         ui.horizontal(|ui| {
-            if self.tools.field.locked {
+            if !self.tools.field.unlocked() {
                 ui.disable();
             }
             ui.label("Offset");
@@ -1940,6 +1960,8 @@ impl Radio {
             ui.small("Zero inherits the dial step or bypasses a filter.");
         });
         ui.add(Slider::new(&mut v.volume, 0.0..=1.0).text("Volume"));
+        ui.checkbox(&mut v.hysteresis, "Squelch hysteresis (3 dB)");
+        ui.checkbox(&mut v.soft_gate, "Fade squelch (5 ms)");
         ui.checkbox(&mut v.auto_squelch, "Automatic squelch")
             .on_hover_text(
                 "Open 8 dB above estimated channel noise. Uncheck to restore your manual setting.",
@@ -2538,6 +2560,74 @@ impl Radio {
     }
     fn range_controls(&mut self, ui: &mut Ui) {
         self.watch_ui(ui);
+        if !self.scanning_range
+            && self.scan.is_none()
+            && ui
+                .add_enabled(
+                    self.session.is_some() && self.tools.field.unlocked() && !self.stopping,
+                    Button::new("Find strongest NOAA weather channel"),
+                )
+                .clicked()
+        {
+            self.weather = true;
+            self.scanning_range = true;
+            self.send(Control::Weather(self.active));
+        }
+        if (self.scanning_range || self.scan.is_some()) && !self.weather {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(if self.hold { "Resume scan" } else { "Hold" })
+                    .clicked()
+                {
+                    self.hold = !self.hold;
+                    self.send(Control::Hold(self.hold))
+                }
+                let t = &self.prefs.settings.tuning;
+                let hz = if self.scanning_range {
+                    self.scan_state.map(|v| v.0)
+                } else {
+                    Some(
+                        t.center
+                            .saturating_add_signed(t.vfos[self.active].offset.into()),
+                    )
+                };
+                for (permanent, label) in
+                    [(false, "Exclude this session"), (true, "Always exclude")]
+                {
+                    if let Some(hz) = hz
+                        && ui.button(label).clicked()
+                    {
+                        if permanent {
+                            self.prefs.lockouts.insert(hz);
+                        } else {
+                            self.temporary.insert(hz);
+                        }
+                        self.send(Control::Lockouts(self.lockouts()));
+                        if let Some((i, _)) = self.scan {
+                            self.hold = false;
+                            self.scan = Some((i, Instant::now()));
+                            self.step_bookmark(i)
+                        }
+                    }
+                }
+            });
+        }
+        if !self.temporary.is_empty() || !self.prefs.lockouts.is_empty() {
+            ui.collapsing("Excluded frequencies", |ui| {
+                for hz in self.lockouts() {
+                    let kind = if self.prefs.lockouts.contains(&hz) {
+                        "saved"
+                    } else {
+                        "session"
+                    };
+                    if ui.button(format!("Restore {hz} Hz ({kind})")).clicked() {
+                        self.temporary.remove(&hz);
+                        self.prefs.lockouts.remove(&hz);
+                        self.send(Control::Lockouts(self.lockouts()))
+                    }
+                }
+            });
+        }
         let plan = &mut self.prefs.scan_range;
         ui.add_enabled_ui(!self.scanning_range, |ui| {
             for (label, value, min) in [
@@ -2595,6 +2685,9 @@ impl Radio {
                     self.scanning_range = false;
                     self.send(Control::Scan(None));
                 }
+                if self.weather {
+                    return;
+                }
                 for (reverse, dir) in [(true, "↓"), (false, "↑")] {
                     if ui.selectable_label(plan.reverse == reverse, dir).clicked() {
                         self.prefs.scan_range.reverse = reverse;
@@ -2607,13 +2700,17 @@ impl Radio {
             });
         } else if ui
             .add_enabled(
-                self.session.is_some() && !self.stopping && self.scan.is_none(),
+                self.tools.field.unlocked()
+                    && self.session.is_some()
+                    && !self.stopping
+                    && self.scan.is_none(),
                 Button::new(format!("Scan on VFO {}", self.active + 1)),
             )
             .clicked()
         {
             self.scanning_range = true;
             self.send(Control::Scan(Some((self.active, plan))));
+            self.send(Control::Lockouts(self.lockouts()));
         }
     }
     fn display_controls(&mut self, ui: &mut Ui) {
@@ -3133,6 +3230,11 @@ impl Radio {
         ui.horizontal_wrapped(|ui| {
             for (id, label) in [
                 (Kind::Off, "Off"),
+                (Kind::Adsb, "ADS-B"),
+                (Kind::Ais, "AIS"),
+                (Kind::Aprs, "APRS"),
+                (Kind::Same, "Weather alerts (SAME)"),
+                (Kind::Sstv, "SSTV"),
                 (Kind::Vor, "VOR"),
                 (Kind::Dab, "DAB/DAB+"),
                 (Kind::Hrpt, "NOAA HRPT"),
@@ -3161,6 +3263,23 @@ impl Radio {
         );
         Self::auxiliary(ui, t, colors, &mut x.decoder_vfo);
         match x.decoder {
+            Kind::Adsb => {
+                ui.small(
+                    "1090 MHz, 2 MS/s or higher. Center the VFO. DF17 aircraft and position log.",
+                );
+            }
+            Kind::Ais => {
+                ui.small("161.975 or 162.025 MHz. One AIS channel per VFO.");
+            }
+            Kind::Aprs => {
+                ui.small("1200 baud AFSK. Tune the local APRS frequency.");
+            }
+            Kind::Same => {
+                ui.small("NOAA Weather Radio, NFM. Requires two matching headers. Experimental, do not rely on it for warnings.");
+            }
+            Kind::Sstv => {
+                ui.small("Robot 36 over FM. Save images as PPM.");
+            }
             Kind::Vor => {
                 ui.small("48 kS/s. Bearing and quality estimates for experimentation only.");
             }

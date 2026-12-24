@@ -132,38 +132,63 @@ pub fn preview(
         matches!(spec.channels, 1 | 2) && (8000..=192000).contains(&spec.sample_rate),
         "Preview requires mono or stereo audio"
     );
-    let (first, count) = selection(spec.sample_rate, start, end, r.duration())?;
+    let (first, mut count) = selection(spec.sample_rate, start, end, r.duration())?;
     r.seek(first)?;
     let mut speaker = crate::audio::Speaker::open_for_source(false, "", None)?;
     let start_clock = std::time::Instant::now();
     let mut frames = Vec::with_capacity(1024);
-    let mut samples: Box<dyn Iterator<Item = Result<f32, hound::Error>> + '_> =
-        if spec.sample_format == hound::SampleFormat::Float {
-            Box::new(r.samples::<f32>())
-        } else {
-            let gain = 2f32.powi(1 - i32::from(spec.bits_per_sample));
-            Box::new(r.samples::<i32>().map(move |v| v.map(|x| x as f32 * gain)))
+    let mut cursor = path.to_owned();
+    let mut played = 0u64;
+    loop {
+        let mut samples: Box<dyn Iterator<Item = Result<f32, hound::Error>> + '_> =
+            if spec.sample_format == hound::SampleFormat::Float {
+                Box::new(r.samples::<f32>())
+            } else {
+                let gain = 2f32.powi(1 - i32::from(spec.bits_per_sample));
+                Box::new(r.samples::<i32>().map(move |v| v.map(|x| x as f32 * gain)))
+            };
+        let mut sample = || {
+            samples
+                .next()
+                .context("Incomplete recording")?
+                .map(|x| if x.is_finite() { x.clamp(-1., 1.) } else { 0. })
+                .map_err(anyhow::Error::from)
         };
-    let mut sample = || {
-        samples
-            .next()
-            .context("Incomplete recording")?
-            .map(|x| if x.is_finite() { x.clamp(-1., 1.) } else { 0. })
-            .map_err(anyhow::Error::from)
-    };
-    for i in 0..count {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(());
-        }
-        let x = sample()?;
-        frames.push([x, if spec.channels == 2 { sample()? } else { x }]);
-        if frames.len() == 1024 || i + 1 == count {
-            speaker.write(&frames, spec.sample_rate)?;
-            frames.clear();
-            std::thread::sleep(
-                std::time::Duration::from_secs_f64((i + 1) as f64 / spec.sample_rate as f64)
+        for i in 0..count {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(());
+            }
+            let x = sample()?;
+            frames.push([x, if spec.channels == 2 { sample()? } else { x }]);
+            if frames.len() == 1024 || i + 1 == count {
+                speaker.write(&frames, spec.sample_rate)?;
+                frames.clear();
+                std::thread::sleep(
+                    std::time::Duration::from_secs_f64(
+                        (played + u64::from(i) + 1) as f64 / spec.sample_rate as f64,
+                    )
                     .saturating_sub(start_clock.elapsed()),
-            );
+                );
+            }
+        }
+        drop(samples);
+        played += u64::from(count);
+        if end != 0 || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let Some(next) = next_part(&cursor) else {
+            break;
+        };
+        if !next.is_file() {
+            break;
+        }
+        let next_file = hound::WavReader::open(&next)?;
+        ensure!(next_file.spec() == spec, "Split WAV format changed");
+        cursor = next;
+        r = next_file;
+        count = r.duration();
+        if count == 0 {
+            break;
         }
     }
     speaker.drain();
@@ -219,4 +244,29 @@ fn captures_are_portable_and_trim_by_frame() -> Result<()> {
     }
     std::fs::remove_dir_all(dir)?;
     Ok(())
+}
+
+pub(crate) fn next_part(path: &Path) -> Option<std::path::PathBuf> {
+    if !path.extension()?.eq_ignore_ascii_case("wav") {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let (name, n) = match stem.rsplit_once(".part") {
+        Some((s, num)) if num.len() >= 4 && num.bytes().all(|c| c.is_ascii_digit()) => {
+            (s, num.parse::<u32>().ok()?.checked_add(1)?)
+        }
+        _ => (stem, 2),
+    };
+    Some(path.with_file_name(format!("{name}.part{n:04}.wav")))
+}
+#[test]
+fn split_names() {
+    for (file, next) in [
+        ("x.wav", "x.part0002.wav"),
+        ("x.part0009.wav", "x.part0010.wav"),
+        ("x.part9999.wav", "x.part10000.wav"),
+    ] {
+        assert_eq!(next_part(Path::new(file)).unwrap(), Path::new(next));
+    }
+    assert!(next_part(Path::new("x.raw")).is_none());
 }

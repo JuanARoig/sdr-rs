@@ -74,6 +74,8 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 
 ### Pixel 6 Pro with Android 16
 
+**v0.21.0** played 99.9 FM and NOAA Weather Radio at 162.550 MHz clearly with a Nooelec NESDR SMArt v5. The receiver also decoded ADS-B at 1090 MHz.
+
 **v0.20.0** played 99.9 MHz WFM clearly through the phone speaker with a Nooelec NESDR SMArt v5 over USB at 1.024 MS/s.
 
 **v0.19.0** was tested on the Pixel before the Android ID changed. It played KISS99.9 clearly at 99.9 MHz in WFM mode with a Nooelec NESDR SMArt v5 over USB at 1.024 MS/s. We paused and rewound live audio, then returned to live playback. FM discovery logged KISS99.9 only at 99.9 MHz. Disarming the signal trigger closed the WAV file and cleared the recording indicator. After we reconnected the receiver and granted USB access, playback resumed automatically.

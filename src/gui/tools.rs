@@ -89,6 +89,8 @@ impl Portable {
 }
 #[derive(Default, Serialize)]
 struct Hit {
+    mode: Option<Mode>,
+    bw: u32,
     utc: String,
     hz: u64,
     peak: f32,
@@ -163,6 +165,9 @@ impl Tools {
         self.history_target = None;
         self.tune_history = false;
         self.capturing = false;
+    }
+    pub(super) fn watching(&self) -> bool {
+        self.watch.is_some()
     }
     pub fn failed(&mut self, samples: u64, source: &crate::source::SourceConfig) {
         if samples > 0 {
@@ -761,6 +766,8 @@ impl Radio {
         if heard {
             if !self.tools.open || self.tools.hits.front().is_none_or(|hit| hit.hz != hz) {
                 self.tools.hits.push_front(Hit {
+                    mode: Some(s.tuning.vfos[self.active].mode),
+                    bw: s.tuning.vfos[self.active].bandwidth,
                     utc: chrono::Utc::now().to_rfc3339(),
                     hz,
                     peak: level,
@@ -843,9 +850,50 @@ impl Radio {
             self.tools.watch = Some(w);
         }
     }
+    fn history_action(&mut self, i: usize, save: bool) {
+        if !save && !self.tools.field.unlocked() {
+            return;
+        }
+        let h = &self.tools.hits[i];
+        let b = Bookmark {
+            name: if h.station.is_empty() {
+                format!("{} Hz", h.hz)
+            } else {
+                h.station.clone()
+            },
+            hz: h.hz,
+            mode: h.mode.unwrap_or(Mode::NFM),
+            bw: h.bw,
+        };
+        if save {
+            let items = &mut self.prefs.library.current_mut().items;
+            if !items.iter().any(|v| v.hz == b.hz && v.mode == b.mode) {
+                items.push(b)
+            }
+        } else {
+            self.scan = None;
+            self.scanning_range = false;
+            self.send(Control::Scan(None));
+            let s = &mut self.prefs.settings;
+            let can = self.session.is_none() || tunable(s.source.kind) || s.extra.rig_if != 0;
+            if !tune_bookmark(
+                &mut s.tuning,
+                self.active,
+                &b,
+                self.rate,
+                can,
+                self.prefs.center_mode,
+            ) {
+                self.note = b.tune_error()
+            }
+        }
+    }
     pub(super) fn watch_ui(&mut self, ui: &mut Ui) {
-        let live =
-            self.session.is_some() && !self.stopping && self.scan.is_none() && !self.scanning_range;
+        let live = self.tools.field.unlocked()
+            && self.session.is_some()
+            && !self.stopping
+            && self.scan.is_none()
+            && !self.scanning_range;
         if let Some(w) = &self.tools.watch {
             if ui
                 .button(if w.priority {
@@ -926,11 +974,31 @@ impl Radio {
             egui::ScrollArea::vertical()
                 .max_height(175.)
                 .show(ui, |ui| {
-                    for h in &self.tools.hits {
+                    let mut action = None;
+                    for (i, h) in self.tools.hits.iter().enumerate() {
+                        ui.push_id(i, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        self.tools.field.unlocked(),
+                                        egui::Button::new("Tune"),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some((i, false))
+                                }
+                                if ui.button("Bookmark").clicked() {
+                                    action = Some((i, true))
+                                }
+                            })
+                        });
                         ui.label(format!(
                             "{}   {} Hz   {}   {:.1} dBFS   {:.1} s",
                             h.utc, h.hz, h.station, h.peak, h.seconds
                         ));
+                    }
+                    if let Some((i, save)) = action {
+                        self.history_action(i, save);
                     }
                 });
         });
@@ -1120,6 +1188,33 @@ fn discovery_logs_once_and_priority_returns_after_silence() -> Result<()> {
     r.samples += 512000;
     r.tools_tick(&ctx);
     assert!(r.tools.watch.is_none());
+    drop(r);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn activity_actions_use_saved_tuning_and_do_not_duplicate() -> Result<()> {
+    let (mut r, _, dir) = scan_fixture("actions")?;
+    let before = r.prefs.settings.tuning.clone();
+    r.tools.hits.push_back(Hit {
+        hz: 162450000,
+        mode: Some(Mode::NFM),
+        bw: 12500,
+        station: "Test".into(),
+        ..Default::default()
+    });
+    r.tools.field.locked = true;
+    r.history_action(0, false);
+    assert_eq!(r.prefs.settings.tuning, before);
+    let n = r.prefs.library.current().items.len();
+    r.history_action(0, true);
+    r.history_action(0, true);
+    assert_eq!(r.prefs.library.current().items.len(), n + 1);
+    r.tools.field.locked = false;
+    r.history_action(0, false);
+    assert_eq!(dial(&r.prefs.settings.tuning, 0), 162450000);
+    assert_eq!(r.prefs.settings.tuning.vfos[0].mode, Mode::NFM);
     drop(r);
     fs::remove_dir_all(dir)?;
     Ok(())

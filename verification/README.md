@@ -1,5 +1,23 @@
 # Lean verification of sdr-rs
 
+[Signals](Radio/Signals.lean) covers v0.21.0. The proofs check replay bounds, gate transitions, scan exclusions, tuning limits, alert timing and decoder buffer indices. The comparison runs 271 cases against Rust. The 20 new compiler checks cover checksum handling, track limits, replay selection, scan line buffers, filtering and tuning locks. These checks cover the models and selected implementation paths. They cannot establish how reliably the decoders receive real broadcasts.
+
+[Mobile](Radio/Mobile.lean) checks RadioText display bounds, gain limits, the USB retry interval and iPad I/Q alignment. The comparison runs 188 cases against Rust. Hardware recovery and reception still need device tests.
+
+[ReceiverState](Radio/ReceiverState.lean) covers the v0.20.1 fixes and related state changes.
+
+| Area | What the checks cover |
+| --- | --- |
+| Tuning lock | Local tuning edits leave the locked dial unchanged. Desktop and Android check the lock before bookmark recall. Swift checks availability by source, scan and reconnect state. |
+| Adaptive scanning | An FFT peak cannot override a one-sweep exclusion. The comparison tests both scan directions and every combination of peaks on a three-channel grid. |
+| I/Q recordings | A saved center and signed offset recover the original station. Swift reads the filename and Rust checks the passband, including stations below the center. |
+| Replay | Pausing advances the delay up to the history limit. Resume retains a valid preview. Live clears it. |
+| Split WAV | Part limits apply to whole frames. A failed rotation accepts no frames. The comparison opens small WAV files and forces filename collisions. |
+| USB recovery | Retry limits, cancellation, first successful read, foreground checks and deadlines. Swift tests the retry state with a simulated clock. |
+| Squelch and calibration | Smoothing and threshold bounds in millidecibels, signed ppm rounding and the correction limit. The Rust comparison checks the floating-point noise estimate within 0.001 dB on synthetic spectra. |
+
+The models assume complete frames and valid inputs where stated. They do not establish filesystem durability, USB timing, RF quality or the accuracy of a measured carrier.
+
 [ReceiverTools](Radio/ReceiverTools.lean) covers I/Q preview bounds, whole-frame WAV limits, manual and automatic squelch selection, carrier hold times, slow reads and bounded retries. The Rust comparison checks 356 examples. It does not measure signal quality or prove device behavior.
 
 [Listening](Radio/Listening.lean) covers rewind limits, clip endpoints, pre-roll, scanner frequency matching, trigger recording status, quiet intervals, RDS alternative frequencies, Morse symbol indices, reconnect delays, Doppler bounds, channel offsets and recording clocks. The comparison checks 656 cases against Rust. Compiler checks cover the order of validation and use in scan logging, bookmark creation, trigger filenames, SigMF loading, WAV export, audio replay, portable settings and Meteor conversion. The proofs do not cover RF performance, codec output, satellite position accuracy or external programs.
@@ -21,7 +39,7 @@ The optional recording tests use local files. With the [desktop decoders](../doc
 
 [Contributor guide](../CONTRIBUTING.md)
 
-The checked snapshot covers all 74 first-party Rust files in `src/`, `tests/`, `examples/` and `tools/dab/src/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
+The checked snapshot covers all 81 first-party Rust files in `src/`, `tests/`, `examples/` and `tools/dab/src/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
 
 [Panels](Radio/Panels.lean) models channel edge selection, panning at the edge of the display and the receiver's stopped state after a rig client disconnects. It also covers waterfall indexing, HRPT image offsets, device selection, output changes, RAW bandwidth, mono mixing, bridge buffering, decoder plots and plugin controls. The compiler checks cover operation order separately. The Rust tests exercise pointer gestures and socket connections.
 
@@ -41,7 +59,7 @@ GitHub Actions runs the full proof check before building any platform. The check
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) evaluates 11,013 cases covering 356 receiver and recording checks, 297 replay windows, 120 schedule decisions, eight Android commands, 6,336 tuning choices, 900 USB ring windows, eight iPad capture centers, 20 sample rate selections, 2,312 recording decisions and 656 listening cases. The [Rust comparison](../src/ipad.rs) checks the results and compares fixed-input scanner acceptance with 3,168 of the tuning choices. The comparison runs explicitly because a normal Cargo test does not install Lean. These are sampled comparisons, not an equivalence proof.
+[Vectors.lean](Vectors.lean) generates 12,126 cases. [Rust](../src/ipad.rs) checks 12,014 and [Swift](../ipad/Tests/LibraryTests.swift) checks 166, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
 
 ### Regenerate the compiler data
 

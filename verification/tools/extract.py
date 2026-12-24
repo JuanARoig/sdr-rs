@@ -372,6 +372,18 @@ checks += [
         r"_0 = std::result::Result::<usize, anyhow::Error>::Ok\(",
     ),
     (
+        "usbRetireBeforeReset", "android", r"^fn rtl::.*::restart\(_1: &mut rtl::Rtl",
+        r"RxStream::close\(", r"Device::configure\(",
+    ),
+    (
+        "usbResetBeforeReclaim", "android", r"^fn rtl::.*::restart\(_1: &mut rtl::Rtl",
+        r"Device::configure\(", r"Device::rx_stream\(",
+    ),
+    (
+        "usbReclaimBeforeRestart", "android", r"^fn rtl::.*::restart\(_1: &mut rtl::Rtl",
+        r"Device::rx_stream\(", r"RxStream::start\(",
+    ),
+    (
         "usbIdentityBeforeDescriptor",
         "usb_driver",
         r"^fn usb::.*::open_fd::\{closure#1\}\(",
@@ -587,18 +599,34 @@ checks += [
     ("instanceConsent", "desktop", r"^fn (?:gui::)?instances::.*::apply\(_1: &Manager,",
      r" = copy \(\(\*_1\)\.1: bool\)", r"String>::push\("),
 ]
+# Require the same signal checks on all three receiver front ends.
+for profile in ["desktop", "android", "ipad"]:
+    for name, fn, gate, op in [
+        ("AirChecksum", r"(?:signals::)?ads::.*::push\(_1: &mut (?:ads::)?Air,", r" = (?:ads::)?crc\(", r"Air::report\("),
+        ("RadioPacketChecksum", r"(?:packet::)?frame\(_1: &\[bool\]", r" = (?:packet::)?crc\(", r"Vec::<u8>::truncate\("),
+        ("TrackLimit", r"signals::.*::record\(_1: &mut (?:signals::)?Signals,", r"VecDeque.*::len\(", r"VecDeque.*::push_front\("),
+        ("ReplaySelection", r"replay::.*::export\(_1: &mut (?:replay::)?Replay,", r"Ring::slice\(", r"Builder::spawn::"),
+        ("RobotLine", r"(?:signals::)?robot::.*::push\(_1: &mut (?:robot::)?Robot,", r"Vec::<f32>::resize\(.*const 6768_usize", r" = (?:robot::)?sample\("),
+        ("SignalFilter", r"decoder::.*::process\(", r"Tap::process\(", r"Signals::push\("),
+    ]:
+        checks.append((profile + name, profile, "^fn " + fn, gate, op))
+
 # Follow the decoder, return stream and control boundaries in both GUI builds.
 for profile in ["desktop", "android"]:
     for name, fn, gate, op in [
         ("ImportRate", r"gui::profile::load\(", r"validate_rate\(", r"Settings::validate\("),
-        ("BookmarkMaximum", r"tune_bookmark\(", r"Mode::max_bandwidth\(", r"Vfo::set_mode\("),
-        ("BookmarkWidth", r"tune_bookmark\(", r"Mode::min_bandwidth\(", r"Vfo::set_mode\("),
+        ("BookmarkLock", r"gui::.*::recall\(", r"Panel::unlocked\(", r" = (?:gui::)?tune_bookmark\("),
+        ("PreviousLock", r"gui::.*::previous\(_1: &mut (?:gui::)?Radio\)", r"Panel::unlocked\(", r"select_frequency\("),
+        ("ScanExclusions", r"scan::.*::search\(_1: &mut Scanner,", r"ScanRange::next\(", r"Scanner::skip_avoided\("),
+        ("SplitOpen", r"sink::.*::room\(_1: &mut Series,", r" = wav\(", r"::replace::<"),
+        ("BookmarkMaximum", r"(?:gui::)?tune_bookmark\(", r"Mode::max_bandwidth\(", r"Vfo::set_mode\("),
+        ("BookmarkWidth", r"(?:gui::)?tune_bookmark\(", r"Mode::min_bandwidth\(", r"Vfo::set_mode\("),
         ("ScanBounds", r"scan::.*::validate\(_1: (?:scan::)?ScanRange,", r"Vfo::dial_limits\(", r" = inside\("),
         ("RecorderCommit", r"sink::.*::configure\(_1: &mut Recorders,", r"RangeInclusive::<f32>::contains", r"Recorders::commit\("),
         ("SpyDevice", r"spyserver::.*::open\(_1: TcpStream,", r" = capabilities\(", r" = saved_settings\("),
         ("OccupiedBand", r"engine::select_frequency\(", r"Vfo::dial_limits\(", r"\(\(\*_\d+\)\.\d+: (?:i32|u64)\) = "),
         ("CenterBounds", r"engine::select_frequency\(", r"::checked_add_signed\(", r"\(\(\*_\d+\)\.0: u64\) = "),
-        ("BookmarkFilter", r"tune_bookmark\(", r"\(\(\*_\d+\)\.\d+: u32\) = ", r"engine::select_frequency\("),
+        ("BookmarkFilter", r"(?:gui::)?tune_bookmark\(", r"\(\(\*_\d+\)\.\d+: u32\) = ", r"engine::select_frequency\("),
         ("PageOrder", r"adjacent\(", r"::sort_unstable_by_key", r"::index\("),
         ("DialBounds", r"parse_dial\(", r"RangeInclusive::<f64>::contains", r"::then::<u64"),
         ("InputFormat", r"input_named\(", r"::supported_input_configs\(", r" = capture::<"),
@@ -622,7 +650,7 @@ for profile in ["desktop", "android"]:
         ("BridgeGeneration", r"(?:native::)?bridge::.*::parse\(_1: &mut Bridge\)", r" = Eq\(", r"VecDeque.*::push_back\("),
         ("BridgeLevel", r"(?:native::)?bridge::.*::parse\(_1: &mut Bridge\)", r" = Le\(.*const 16f32", r"VecDeque.*::push_back\("),
         ("FicGroup", r"fibs\(", r"::as_chunks::<2304>", r" = viterbi\("),
-        ("FibCrc", r"fibs\(", r" = crc\(", r"Vec::<\[u8; 32\]>::push\("),
+        ("FibCrc", r"fibs\(", r" = (?:dab::)?crc\(", r"Vec::<\[u8; 32\]>::push\("),
         ("OverlayLabel", r"plugins::.*::exchange\(", r"Overlay::text\(", r"Vec::<Marker>::push\("),
         ("PlotCount", r"plugins::.*::plots\(", r"TryFrom<i32>>::try_from\(", r"::to_vec\("),
         ("PlotValues", r"plugins::.*::plots\(", r"Iterator>::all::<", r"::to_vec\("),
@@ -642,9 +670,13 @@ checks += [
     ("ipadRecorderCommit", "ipad", r"^fn sink::.*::configure\(_1: &mut Recorders,",
      r"RangeInclusive::<f32>::contains", r"Recorders::commit\("),
     ("ipadReceiverBeforeStart", "ipad", r"^fn sdr_begin::\{closure#0\}\(",
-     r" = receiver\(", r"Session::start\("),
+     r"Dial::settings\(", r"Session::start\("),
     ("ipadReceiverBeforeAdjustment", "ipad", r"^fn sdr_adjust::\{closure#0\}\(",
-     r" = receiver\(", r"Panel::send\("),
+     r"Dial::settings\(", r"Panel::send\("),
+    ("ipadSettingsFromReceiver", "ipad", r"^fn app::.*::settings\(_1: &(?:app::)?Dial,",
+     r" = receiver\(", r" = secondary\("),
+    ("ipadRestoreRate", "ipad", r"^fn restore_capture\(",
+     r"validate_rate\(", r"select_frequency\("),
     ("ipadGainBeforeConnect", "ipad", r"^fn usb::open\(",
      r" = gain\(", r"usb::sdr_connect\("),
     ("ipadCenterBeforeConnect", "ipad", r"^fn usb::open\(",

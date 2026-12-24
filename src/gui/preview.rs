@@ -41,7 +41,15 @@ impl Preview {
             self.bands = Some((size, data));
         } else {
             self.bands = None;
-            self.paint(ctx, id, ColorImage::from_gray(size, &data));
+            self.paint(
+                ctx,
+                id,
+                if data.len() == size[0] * size[1] * 3 {
+                    ColorImage::from_rgb(size, &data)
+                } else {
+                    ColorImage::from_gray(size, &data)
+                },
+            );
         }
     }
     pub(super) fn show(&mut self, ui: &mut Ui, id: usize) {

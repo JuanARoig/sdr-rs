@@ -33,6 +33,13 @@ impl Shift {
         self.pause = pause;
         self.held = 0;
     }
+    // Pause and rewind preserve the preview. Returning to Live drops it.
+    pub fn seek_output<T>(&mut self, preview: &mut Option<T>, ms: u32, paused: bool) {
+        self.seek(ms, paused);
+        if self.delay_ms == 0 && !paused {
+            *preview = None;
+        }
+    }
     pub fn advance(&mut self, n: usize) {
         if self.pause {
             self.held += n as u64 * 1000;

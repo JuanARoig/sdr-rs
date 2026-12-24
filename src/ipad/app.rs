@@ -15,6 +15,7 @@ use std::{
 
 #[derive(Default)]
 struct Panel {
+    image: Option<([usize; 2], Vec<u8>)>,
     rate: u32,
     session: Option<Session>,
     input: Option<Input>,
@@ -41,15 +42,60 @@ fn apply(f: impl FnOnce(&mut Panel) -> Result<()>) -> bool {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Dial {
     hz: u32,
     mode: u32,
+    replay_center: u32,
     volume: f32,
     gain: i32,
     relative: i32,
     secondary_mode: u32,
     secondary_level: f32,
     automatic: bool,
+    hysteresis: bool,
+    soft: bool,
+    decoder: u8,
+}
+
+impl Dial {
+    fn settings(&self, input: Input, rate: u32) -> Result<crate::engine::Settings> {
+        let mut s = receiver(self.hz, self.mode, self.volume, self.gain, input)?;
+        if input == Input::Wav {
+            super::restore_capture(&mut s, self.replay_center, self.hz, rate)?;
+        }
+        s.tuning.vfos[0].auto_squelch = self.automatic;
+        s.tuning.vfos[0].hysteresis = self.hysteresis;
+        s.tuning.vfos[0].soft_gate = self.soft;
+        use crate::decoder::Kind;
+        s.extra.decoder = match self.decoder {
+            0 => Kind::Off,
+            1 => Kind::Adsb,
+            2 => Kind::Same,
+            3 => Kind::Ais,
+            4 => Kind::Aprs,
+            5 => Kind::Sstv,
+            _ => bail!("Unknown decoder"),
+        };
+        s.extra.decoder_vfo = 1;
+        if self.decoder == 1 {
+            ensure!(rate >= 2_000_000, "ADS-B needs 2 MS/s");
+            if input != Input::Wav {
+                s.source.rate = rate;
+                s.source.center = self.hz.into();
+                s.tuning.center = self.hz.into();
+                s.tuning.vfos[0].offset = 0;
+            }
+        }
+        super::secondary(
+            &mut s,
+            self.relative,
+            self.secondary_mode,
+            self.secondary_level,
+            rate,
+        )?;
+        Ok(s)
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -64,19 +110,21 @@ unsafe extern "C" fn sdr_begin(source: u32, dial: Dial, audio: bool, file: *cons
             4 if !file.is_null() => Input::Sdrpp,
             _ => bail!("Select a receiver"),
         };
-        let mut settings = receiver(dial.hz, dial.mode, dial.volume, dial.gain, input)?;
+        let address = if matches!(input, Input::Wav | Input::RtlTcp | Input::Sdrpp) {
+            // SAFETY: Swift passes a NUL-terminated path or address for this call.
+            Some(unsafe { CStr::from_ptr(file) }.to_str()?)
+        } else {
+            None
+        };
+        let rate = match address {
+            Some(path) if input == Input::Wav => hound::WavReader::open(path)?.spec().sample_rate,
+            _ if dial.decoder == 1 => 2_000_000,
+            _ => super::RATE,
+        };
+        let mut settings = dial.settings(input, rate)?;
         settings.audio = audio;
-        settings.tuning.vfos[0].auto_squelch = dial.automatic;
-        super::secondary(
-            &mut settings,
-            dial.relative,
-            dial.secondary_mode,
-            dial.secondary_level,
-            super::RATE,
-        )?;
-        if matches!(input, Input::Wav | Input::RtlTcp | Input::Sdrpp) {
-            // SAFETY: Swift passes a NUL-terminated file path for this call.
-            settings.source.address = unsafe { CStr::from_ptr(file) }.to_str()?.to_owned();
+        if let Some(address) = address {
+            settings.source.address = address.to_owned();
         }
         if matches!(input, Input::RtlTcp | Input::Sdrpp) {
             let a = settings.source.address.trim();
@@ -89,7 +137,7 @@ unsafe extern "C" fn sdr_begin(source: u32, dial: Dial, audio: bool, file: *cons
             settings.source.address = a.to_owned();
         }
         *p = Panel {
-            rate: super::RATE,
+            rate,
             input: Some(input),
             mode: dial.mode,
             session: Some(Session::start(
@@ -122,15 +170,7 @@ extern "C" fn sdr_adjust(dial: Dial, gain_changed: bool) -> bool {
         let Some(input) = p.input else {
             bail!("Receiver stopped")
         };
-        let mut settings = receiver(dial.hz, dial.mode, dial.volume, dial.gain, input)?;
-        settings.tuning.vfos[0].auto_squelch = dial.automatic;
-        super::secondary(
-            &mut settings,
-            dial.relative,
-            dial.secondary_mode,
-            dial.secondary_level,
-            p.rate,
-        )?;
+        let settings = dial.settings(input, p.rate)?;
         if p.scanning {
             return p.send(Control::ScanVolume(dial.volume));
         }
@@ -235,12 +275,21 @@ extern "C" fn sdr_history(seconds: u32, iq: bool) -> bool {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn sdr_save_history(file: *const c_char, iq: bool) -> bool {
+unsafe extern "C" fn sdr_save_history(
+    file: *const c_char,
+    iq: bool,
+    end: u32,
+    length: u32,
+) -> bool {
     apply(|p| {
         ensure!(!file.is_null(), "Missing replay filename");
         // SAFETY: Swift keeps its NUL-terminated path alive through this call.
         let path = PathBuf::from(unsafe { CStr::from_ptr(file) }.to_str()?);
-        p.send(Control::SaveReplay(iq, path))
+        p.send(if iq {
+            Control::SaveCapturedIq(path, crate::replay::Window { end, length })
+        } else {
+            Control::SaveExcerpt(false, path, crate::replay::Window { end, length })
+        })
     })
 }
 
@@ -306,6 +355,11 @@ pub struct Readout {
     lost: u64,
     missing: u64,
     dropped: u64,
+    decoded: [u8; 2048],
+    image_width: u32,
+    image_height: u32,
+    image_size: u32,
+    hit: bool,
 }
 
 fn text(dst: &mut [u8], s: &str) {
@@ -325,6 +379,10 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
         let mut ended = false;
         out.replay_result = 0;
         out.retryable = false;
+        out.decoded[0] = 0;
+        out.image_size = 0;
+        out.hit = false;
+        let mut remote = None;
         if let Some(s) = &p.session {
             for e in s.events.try_iter() {
                 match e {
@@ -333,8 +391,21 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                         p.rate = rate;
                         out.rate = rate;
                     }
+                    Event::Decoded(d) => {
+                        text(&mut out.decoded, &d.message);
+                        if let Some((size, bytes)) = d.image {
+                            out.image_size = bytes.len() as u32;
+                            out.image_width = size[0] as u32;
+                            out.image_height = size[1] as u32;
+                            p.image = Some((size, bytes));
+                        }
+                    }
                     Event::Remote(t) if p.scanning => {
                         if let Some(v) = t.vfos.first() {
+                            remote = Some((
+                                t.center.saturating_add_signed(v.offset.into()) as u32,
+                                t.center as u32,
+                            ));
                             p.mode = super::Mode::ALL
                                 .iter()
                                 .position(|m| *m == v.mode)
@@ -374,6 +445,9 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                 out.center = d.center as u32;
                 out.scan_hz = d.channel_hz.first().copied().flatten().unwrap_or(0) as u32;
                 out.scan_mode = p.mode;
+                out.hit = d
+                    .scan_state
+                    .is_some_and(|(hz, status)| status == "Receiving" && hz == out.scan_hz as u64);
                 out.clipped = d.health.clipped;
                 out.stalls = d.health.stalls;
                 out.lost = d.health.lost_iq;
@@ -405,6 +479,14 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
         } else {
             1
         };
+        if let Some((hz, center)) = remote {
+            if out.scan_hz != hz {
+                out.hit = false
+            }
+            out.scan_hz = hz;
+            out.scan_mode = p.mode;
+            out.center = center;
+        }
         out.scanning = p.scanning && !ended;
         out.recording = !ended && p.recording;
         text(&mut out.message, &p.note);
@@ -419,12 +501,16 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
         Dial {
             hz: 99_900_000,
             mode: 1,
+            replay_center: 99_655_000,
             volume,
             gain: -1,
             relative: 0,
             secondary_mode: u32::MAX,
             secondary_level: 0.,
             automatic: false,
+            hysteresis: false,
+            soft: false,
+            decoder: 0,
         }
     }
     fn until(out: &mut Readout, ready: impl Fn(&Readout) -> bool) {
@@ -487,4 +573,163 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
     sdr_stop();
     until(&mut out, |r| r.state == 0);
     assert!(!out.scanning && !out.retryable);
+}
+
+#[test]
+fn saved_scan_replays_the_actual_offset_even_after_adjustment() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let dir = std::env::temp_dir().join(format!("sdr-rs-scan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let mut dial = Dial {
+        hz: 99_700_000,
+        mode: 1,
+        replay_center: 99_655_000,
+        volume: 0.4,
+        gain: -1,
+        relative: 0,
+        secondary_mode: u32::MAX,
+        secondary_level: 0.,
+        automatic: false,
+        hysteresis: false,
+        soft: false,
+        decoder: 0,
+    };
+    let rate = super::RATE;
+    let mut capture = receiver(99_900_000, 1, 0.4, -1, Input::Demo)?;
+    assert!(crate::engine::select_frequency(
+        &mut capture.tuning,
+        0,
+        dial.hz.into(),
+        rate,
+        false
+    ));
+    let path = super::iq_history_path(&dir.join("stale.wav"), &capture.tuning, 1234);
+    assert_eq!(
+        path.file_name().unwrap(),
+        "IQ_99655000_WFM_1234_99700000.wav"
+    );
+    let mut replay = crate::replay::Replay::default();
+    replay.configure(
+        crate::replay::Config {
+            seconds: 15,
+            iq: true,
+        },
+        rate,
+    )?;
+    replay.push(&[], &vec![Default::default(); rate as usize]);
+    replay.save(true, rate, path.clone())?;
+    replay.result(true).unwrap()?;
+    let file = std::ffi::CString::new(path.to_str().unwrap())?;
+    // SAFETY: the C string is live and all-zero Readout fields have valid representations.
+    let mut out: Readout = unsafe { std::mem::zeroed() };
+    assert!(unsafe { sdr_begin(2, dial, false, file.as_ptr()) });
+    let start = Instant::now();
+    let mut adjusted = false;
+    loop {
+        // SAFETY: no other thread has access to this readout.
+        if unsafe { sdr_poll(&mut out) } {
+            assert_eq!((out.center, out.scan_hz), (99_655_000, 99_700_000));
+            if !adjusted {
+                dial.volume = 0.1;
+                assert!(sdr_adjust(dial, false));
+                adjusted = true;
+            } else if out.samples > 300_000 {
+                break;
+            }
+        }
+        assert!(out.state != 0 && start.elapsed() < Duration::from_secs(4));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    sdr_stop();
+    while out.state != 0 {
+        unsafe { sdr_poll(&mut out) };
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    dial.replay_center = 99_900_000;
+    assert_eq!(
+        dial.settings(Input::Wav, rate)?.tuning.vfos[0].offset,
+        -200_000
+    );
+    assert!(dial.settings(Input::Wav, 200_000).is_err());
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sdr_weather() -> bool {
+    apply(|p| {
+        p.send(Control::Weather(0))?;
+        p.scanning = true;
+        Ok(())
+    })
+}
+#[unsafe(no_mangle)]
+extern "C" fn sdr_hold(hold: bool) -> bool {
+    apply(|p| p.send(Control::Hold(hold)))
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_exclude(items: *const u32, n: u32) -> bool {
+    if n > 4096 || (n > 0 && items.is_null()) {
+        return false;
+    }
+    // SAFETY: Swift passes n contiguous frequencies for the duration of the call.
+    let list = if n == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(items, n as usize) }
+            .iter()
+            .map(|&x| x as u64)
+            .collect()
+    };
+    apply(|p| p.send(Control::Lockouts(list)))
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_peak(out: *const Readout, offset: i32) -> i32 {
+    // SAFETY: Swift passes the current initialized readout.
+    unsafe { out.as_ref() }.map_or(offset, |d| crate::scan::peak_snap(&d.bins, d.rate, offset))
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_image(dest: *mut u8, n: u32) -> bool {
+    PANEL.with_borrow_mut(|p| {
+        let Some((_, bytes)) = p.image.take() else {
+            return false;
+        };
+        if dest.is_null() || bytes.len() != n as usize {
+            return false;
+        }
+        // SAFETY: Swift supplies an exclusive output buffer of n bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest, n as usize) }
+        true
+    })
+}
+#[test]
+fn aircraft_rate_is_opt_in() {
+    let mut d = Dial {
+        hz: 1090000000,
+        mode: 0,
+        replay_center: 0,
+        volume: 0.2,
+        gain: -1,
+        relative: 0,
+        secondary_mode: u32::MAX,
+        secondary_level: 0.,
+        automatic: false,
+        hysteresis: false,
+        soft: false,
+        decoder: 1,
+    };
+    let s = d.settings(Input::Rtl, 2000000).unwrap();
+    assert_eq!(s.source.rate, 2000000);
+    assert_eq!(s.tuning.vfos[0].offset, 0);
+    assert!(
+        crate::decoder::Decoder::new(&s.extra, 2000000, &s.tuning)
+            .unwrap()
+            .is_some()
+    );
+    d.decoder = 0;
+    assert_eq!(
+        d.settings(Input::Rtl, super::RATE).unwrap().source.rate,
+        super::RATE
+    );
 }

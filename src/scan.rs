@@ -123,7 +123,17 @@ impl Noise {
         })
     }
 }
+#[derive(Default)]
+struct Weather {
+    power: f64,
+    count: u64,
+    best: Option<(u64, f64)>,
+    done: bool,
+}
 pub(crate) struct Scanner {
+    held: bool,
+    blocked: std::collections::BTreeSet<u64>,
+    weather: Option<Weather>,
     bookmarks: Vec<(u64, crate::dsp::Mode)>,
     position: usize,
     hold_limit: u64,
@@ -154,6 +164,9 @@ impl Scanner {
         let samples = |ms: u32| (u64::from(ms) * u64::from(rate)).div_ceil(1000);
         let dwell = samples(range.dwell_ms);
         Ok(Self {
+            held: false,
+            blocked: Default::default(),
+            weather: None,
             bookmarks: vec![],
             position: 0,
             hold_limit: samples(15_000).max(dwell.saturating_mul(2)),
@@ -202,7 +215,51 @@ impl Scanner {
         scan.bookmarks = items;
         Ok(scan)
     }
+    pub fn weather(index: usize, rate: u32, t: &Tuning, tunable: bool) -> Result<Self> {
+        let mut check = t.clone();
+        let v = check.vfos.get_mut(index).context("Missing VFO")?;
+        v.set_mode(crate::dsp::Mode::NFM);
+        v.ctcss = None;
+        v.bandwidth = 12500;
+        let mut s = Self::new(
+            ScanRange {
+                start: 162400000,
+                stop: 162550000,
+                step: 25000,
+                dwell_ms: 400,
+                ..Default::default()
+            },
+            index,
+            rate,
+            &check,
+            tunable,
+        )?;
+        s.weather = Some(Weather::default());
+        Ok(s)
+    }
+    pub fn done(&self) -> bool {
+        self.weather.as_ref().is_some_and(|w| w.done)
+    }
+    pub fn hold(&mut self, h: bool) {
+        self.held = h
+    }
+    pub fn exclude(&mut self, items: Vec<u64>) -> bool {
+        if self.weather.is_some() {
+            return true;
+        }
+        self.blocked = items.into_iter().collect();
+        if self.blocked.contains(&self.hz) {
+            self.skip()
+        }
+        !self.blocked.contains(&self.hz)
+    }
     pub fn tune(&mut self, t: &mut Tuning, rate: u32) -> bool {
+        if self.weather.is_some() {
+            let v = &mut t.vfos[self.index];
+            v.set_mode(crate::dsp::Mode::NFM);
+            v.ctcss = None;
+            v.bandwidth = 12500;
+        }
         if let Some((_, mode)) = self.bookmarks.get(self.position) {
             t.vfos[self.index].set_mode(*mode);
         }
@@ -215,7 +272,11 @@ impl Scanner {
         }
     }
     pub fn status(&self) -> &'static str {
-        if self.pending || self.elapsed < self.dwell / 4 {
+        if self.held {
+            "Holding"
+        } else if self.weather.is_some() {
+            "Weather"
+        } else if self.pending || self.elapsed < self.dwell / 4 {
             "Tuning"
         } else if self.receiving {
             "Receiving"
@@ -226,6 +287,9 @@ impl Scanner {
         }
     }
     pub fn direction(&mut self, reverse: bool) {
+        if self.weather.is_some() {
+            return;
+        }
         self.range.reverse = reverse;
         self.skip();
     }
@@ -278,6 +342,7 @@ impl Scanner {
                 break;
             }
             self.hz = self.range.next(self.hz);
+            self.skip_avoided();
             if self.hz == first {
                 break;
             }
@@ -295,23 +360,66 @@ impl Scanner {
             self.hz = self.bookmarks[self.position].0;
         }
     }
-    pub fn skip(&mut self) {
-        self.advance();
-        // Give intermittent signals a turn. Skip a continuous carrier for one sweep.
-        for _ in 0..self.avoid.len() {
+    // Both dwell and FFT steps must consume the same one-sweep exclusions.
+    fn skip_avoided(&mut self) {
+        let bound = if self.bookmarks.is_empty() {
+            self.blocked.len() + 1
+        } else {
+            self.bookmarks.len()
+        };
+        for _ in 0..=self.avoid.len() {
+            for _ in 0..bound {
+                if !self.blocked.contains(&self.hz) {
+                    break;
+                }
+                self.advance();
+            }
             let Some(i) = self.avoid.iter().position(|h| *h == self.hz) else {
                 break;
             };
             self.avoid.remove(i);
             self.advance();
         }
+    }
+    pub fn skip(&mut self) {
+        if self.weather.is_some() {
+            return;
+        }
+        self.advance();
+        self.skip_avoided();
         self.elapsed = 0;
         self.receiving = false;
         self.until = self.dwell;
         self.pending = true;
     }
     pub fn observe(&mut self, n: usize, level: f32, tone_open: bool) {
+        if self.held {
+            return;
+        }
         self.elapsed = self.elapsed.saturating_add(n as u64);
+        if let Some(w) = &mut self.weather {
+            if self.elapsed >= self.dwell / 4 && level.is_finite() {
+                w.power += 10f64.powf(level as f64 / 10.) * n as f64;
+                w.count += n as u64;
+            }
+            if self.elapsed >= self.dwell {
+                let power = w.power / w.count.max(1) as f64;
+                if w.best.is_none_or(|(_, old)| power > old) {
+                    w.best = Some((self.hz, power))
+                }
+                if self.hz == self.range.stop {
+                    self.hz = w.best.unwrap().0;
+                    w.done = true
+                } else {
+                    self.hz = self.range.next(self.hz)
+                }
+                self.pending = true;
+                self.elapsed = 0;
+                w.power = 0.;
+                w.count = 0;
+            }
+            return;
+        }
         // Ignore the first quarter of a dwell while the channel filter settles.
         self.receiving =
             self.elapsed >= self.dwell / 4 && level >= self.range.threshold && tone_open;
@@ -513,6 +621,37 @@ fn learned_floor_and_bounded_carrier_skip() -> Result<()> {
     Ok(())
 }
 #[test]
+fn fft_respects_carrier_exclusion_for_one_sweep() -> Result<()> {
+    for reverse in [false, true] {
+        let mut t = Tuning::default();
+        t.vfos[0].bandwidth = 2000;
+        let range = ScanRange {
+            start: t.center - 10000,
+            stop: t.center + 10000,
+            step: 10000,
+            adaptive: true,
+            fft_search: true,
+            reverse,
+            ..Default::default()
+        };
+        let mut scan = Scanner::new(range, 0, 64000, &t, false)?;
+        let carrier = scan.hz;
+        assert!(scan.tune(&mut t, 64000));
+        scan.observe(15 * 64000, -10., true);
+        assert!(scan.wants_fft());
+        let mut bins = [-100.; 64];
+        bins[if reverse { 42 } else { 22 }] = -20.;
+        scan.search(&bins, &t, 64000);
+        assert_eq!(scan.hz, t.center);
+        assert!(scan.avoid.is_empty());
+        scan.skip();
+        scan.search(&bins, &t, 64000);
+        assert_eq!(scan.hz, carrier);
+    }
+    Ok(())
+}
+
+#[test]
 fn bookmark_scan_wraps_in_order_and_changes_mode() -> Result<()> {
     use crate::dsp::Mode;
     let mut t = Tuning::default();
@@ -532,4 +671,86 @@ fn bookmark_scan_wraps_in_order_and_changes_mode() -> Result<()> {
     }
     assert!(Scanner::bookmarks(vec![], -45., false, 1024000, &t, false).is_err());
     Ok(())
+}
+
+#[test]
+fn weather_selects_the_best_settled_channel() {
+    let mut t = Tuning::default();
+    let mut s = Scanner::weather(0, 1024000, &t, true).unwrap();
+    for i in 0..7 {
+        assert_eq!(s.hz, 162400000 + i * 25000);
+        assert!(s.tune(&mut t, 1024000));
+        s.observe(1024, 0., true);
+        s.observe(409600, if i == 3 { -28. } else { -60. }, true);
+    }
+    assert!(s.done());
+    assert_eq!(s.hz, 162475000);
+    assert!(s.tune(&mut t, 1024000));
+    assert_eq!(t.vfos[0].mode, crate::dsp::Mode::NFM);
+}
+#[test]
+fn hold_and_exclude() {
+    let r = ScanRange {
+        start: 100000000,
+        stop: 100002000,
+        step: 1000,
+        ..Default::default()
+    };
+    let mut s = Scanner::new(r, 0, 1024000, &Tuning::default(), true).unwrap();
+    s.hold(true);
+    s.observe(1024000, -120., true);
+    assert_eq!(s.hz, r.start);
+    assert!(s.exclude(vec![r.start, r.start + 1000]));
+    assert_eq!(s.hz, r.stop);
+    s.hold(false);
+    s.observe(1024000, -120., true);
+    assert_eq!(s.hz, r.stop);
+    assert!(!s.exclude(vec![r.start, r.start + 1000, r.stop]));
+}
+
+/// Pick a local maximum within 5 kHz only if it stands above the local floor.
+pub fn peak_snap(bins: &[f32], rate: u32, offset: i32) -> i32 {
+    if bins.len() < 5 || rate == 0 {
+        return offset;
+    }
+    let width = rate as f64 / bins.len() as f64;
+    let mid = bins.len() as f64 * 0.5;
+    let at = mid + offset as f64 / width;
+    if !(0.0..bins.len() as f64).contains(&at) {
+        return offset;
+    }
+    let radius = (5000. / width).ceil() as usize;
+    let a = (at as usize).saturating_sub(radius).max(1);
+    let z = (at as usize + radius + 2).min(bins.len() - 1);
+    if z <= a {
+        return offset;
+    }
+    let mut best = None;
+    let mut sum = 0.;
+    for i in a..z {
+        let b = bins[i];
+        sum += b;
+        if (at - i as f64).abs() * width <= 5000.
+            && b > bins[i - 1]
+            && b >= bins[i + 1]
+            && best.is_none_or(|j| b > bins[j])
+        {
+            best = Some(i)
+        }
+    }
+    if let Some(i) = best
+        && bins[i] >= sum / (z - a) as f32 + 6.
+    {
+        return ((i as f64 - mid) * width).round() as i32;
+    }
+    offset
+}
+#[test]
+fn snap_requires_a_nearby_signal() {
+    let mut bins = [-90.; 128];
+    assert_eq!(peak_snap(&bins, 128000, 1200), 1200);
+    bins[66] = -42.;
+    bins[71] = -10.;
+    assert_eq!(peak_snap(&bins, 128000, 1200), 2000);
+    assert_eq!(peak_snap(&bins, 128000, -4000), -4000);
 }

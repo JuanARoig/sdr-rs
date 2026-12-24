@@ -21,6 +21,11 @@ mod packets;
 mod program;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum Kind {
+    Adsb,
+    Ais,
+    Aprs,
+    Sstv,
+    Same,
     Vor,
     Falcon9,
     KgStv,
@@ -79,6 +84,7 @@ pub enum Monitor {
     },
 }
 enum Receiver {
+    Signals(Box<crate::signals::Signals>),
     Digital(Box<digital::Digital>),
     Tv(Video),
     Satellite(Meteor),
@@ -306,6 +312,23 @@ impl Decoder {
                 let (rate, d) = digital::Digital::new(opt.decoder);
                 (rate, Receiver::Digital(Box::new(d)))
             }
+            kind @ (Kind::Adsb | Kind::Ais | Kind::Aprs | Kind::Same | Kind::Sstv) => {
+                if kind == Kind::Adsb {
+                    ensure!(
+                        input >= 2000000 && off.unsigned_abs() <= (input - 2000000) / 2,
+                        "ADS-B requires at least 2 MS/s centered on 1090 MHz"
+                    );
+                }
+                let rate = if kind == Kind::Adsb {
+                    2_000_000
+                } else {
+                    48_000
+                };
+                (
+                    rate,
+                    Receiver::Signals(Box::new(crate::signals::Signals::new(kind, rate))),
+                )
+            }
             Kind::Off => unreachable!(),
             Kind::M17 => (48000, Receiver::Speech(Box::new(Speech::new()))),
             Kind::Pocsag => {
@@ -364,7 +387,14 @@ impl Decoder {
                 (rate, Receiver::Tv(tv))
             }
         };
-        Ok((Tap::new(input, rate, off)?, rx))
+        // Reject adjacent carriers before the nonlinear FM discriminator.
+        // Reuse the resampler, including for already channelized 48 kHz input.
+        let cutoff = match opt.decoder {
+            Kind::Ais => Some(10000),
+            Kind::Aprs => Some(7500),
+            _ => None,
+        };
+        Ok((Tap::channel(input, rate, off, cutoff)?, rx))
     }
     pub fn status(&self, id: usize) -> Option<Live> {
         let state = match &self.receiver {
@@ -446,6 +476,12 @@ impl Decoder {
         self.tap.process(iq, &mut self.buffer);
         let mut update = None;
         match &mut self.receiver {
+            Receiver::Signals(d) => {
+                update = d.push(&self.buffer, &mut self.file)?;
+                if matches!(self.opt.decoder, Kind::Adsb | Kind::Ais | Kind::Aprs) {
+                    frames.fill([0.; 2])
+                }
+            }
             Receiver::Digital(d) => {
                 update = d.push(&self.buffer, &mut self.file)?;
                 if let Some(program) = &mut self.program {

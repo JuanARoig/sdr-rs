@@ -69,6 +69,17 @@ impl Ring {
             self.skip -= self.chunks.pop_front().unwrap().len();
         }
     }
+    fn slice(&self, rate: u32, width: usize, window: Window) -> Result<Self> {
+        let mut part = self.clone();
+        let (offset, len) = clip(self.bytes / width, rate, window)
+            .context("No samples in the selected time range")?;
+        part.skip += offset * width;
+        part.bytes = len * width;
+        while part.chunks.front().is_some_and(|c| c.len() <= part.skip) {
+            part.skip -= part.chunks.pop_front().unwrap().len()
+        }
+        Ok(part)
+    }
     fn write(&self, file: File, rate: u32, iq: bool) -> Result<()> {
         let bits = if iq { 8 } else { 16 };
         let mut w = hound::WavWriter::new(
@@ -80,8 +91,14 @@ impl Ring {
                 sample_format: hound::SampleFormat::Int,
             },
         )?;
+        let mut left = self.bytes;
         for (index, c) in self.chunks.iter().enumerate() {
+            if left == 0 {
+                break;
+            }
             let start = if index == 0 { self.skip } else { 0 };
+            let c = &c[..c.len().min(start + left)];
+            left -= c.len() - start;
             if iq {
                 for &byte in &c[start..] {
                     w.write_sample(byte as i8)?;
@@ -144,14 +161,22 @@ impl Replay {
     pub fn available_ms(&self, rate: u32) -> u32 {
         (self.iq.bytes as u64 * 500 / u64::from(rate.max(1))) as u32
     }
+    #[cfg(test)]
     pub fn save(&mut self, iq: bool, rate: u32, path: PathBuf) -> Result<()> {
+        self.export(iq, rate, path, Window::default())
+    }
+    pub fn export(&mut self, iq: bool, rate: u32, path: PathBuf, window: Window) -> Result<()> {
         ensure!(
             self.writer.is_none(),
             "Wait for the previous replay to finish"
         );
         let ring = if iq { &self.iq } else { &self.audio };
         ensure!(ring.bytes > 0, "No replay samples yet");
-        let snapshot = ring.clone();
+        let snapshot = ring.slice(
+            if iq { rate } else { AUDIO_RATE },
+            if iq { 2 } else { 4 },
+            window,
+        )?;
         #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
         let destination = crate::android_usb::current_folder();
         self.writer = Some(
@@ -417,4 +442,72 @@ mod tests {
         }
         Ok(())
     }
+}
+
+/// Seconds before the live edge. Zero length selects all earlier samples.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Window {
+    pub end: u32,
+    pub length: u32,
+}
+pub(crate) fn clip(frames: usize, rate: u32, w: Window) -> Option<(usize, usize)> {
+    let samples = |s: u32| (s as usize).saturating_mul(rate as usize);
+    let end = frames.checked_sub(samples(w.end))?;
+    let n = if w.length == 0 {
+        end
+    } else {
+        end.min(samples(w.length))
+    };
+    (n > 0).then_some((end - n, n))
+}
+#[test]
+fn clip_across_evicted_chunks() -> Result<()> {
+    let mut r = Ring {
+        cap: 16,
+        ..Default::default()
+    };
+    for i in 0..4 {
+        r.push(vec![i; 6])
+    }
+    let part = r.slice(1, 2, Window { end: 2, length: 3 })?;
+    assert_eq!(
+        (part.bytes, part.skip, part.chunks[0][part.skip]),
+        (6, 2, 2)
+    );
+    assert_eq!(r.bytes, 16);
+    assert!(r.slice(1, 2, Window { end: 8, length: 0 }).is_err());
+    assert_eq!(clip(123, 48, Window::default()), Some((0, 123)));
+    Ok(())
+}
+
+#[test]
+fn exported_excerpt_preserves_live_history() -> Result<()> {
+    let mut replay = Replay::default();
+    replay.configure(
+        Config {
+            seconds: 15,
+            iq: true,
+        },
+        48000,
+    )?;
+    for i in 0..5 {
+        let block = vec![Complex32::new(0., 0.); 48000];
+        replay.push(&vec![[i as f32 / 8., 0.]; 48000], &block);
+    }
+    for iq in [false, true] {
+        let path = std::env::temp_dir().join(format!("clip-{}-{iq}.wav", std::process::id()));
+        replay.export(iq, 48000, path.clone(), Window { end: 1, length: 2 })?;
+        replay.result(true).unwrap()?;
+        let mut wav = hound::WavReader::open(&path)?;
+        assert_eq!(wav.duration(), 96000);
+        if !iq {
+            let mut it = wav.samples::<i16>();
+            assert_eq!(it.next().unwrap()?, 8192);
+            assert!(it.nth(95999).unwrap()? >= 12286);
+        }
+        drop(wav);
+        std::fs::remove_file(path)?;
+        assert_eq!(replay.available_ms(48000), 5000);
+    }
+    Ok(())
 }

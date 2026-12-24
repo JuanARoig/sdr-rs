@@ -2,6 +2,7 @@
 # Build a local debug APK without Gradle. NativeActivity with a small USB permissions bridge.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. tools/release-paths.sh
 sdk="${ANDROID_HOME:?Set ANDROID_HOME to your Android SDK}"
 ndk="${ANDROID_NDK_HOME:-$sdk/ndk/28.2.13676358}"
 tools="$sdk/build-tools/35.0.0"

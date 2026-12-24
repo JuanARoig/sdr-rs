@@ -4,6 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$PWD/target/ipad-check"
 mkdir -p "$work"
+# A standalone iPad menu picker can show just its value, including "Off".
+for title in "Decoder" "Split WAV"; do
+    grep -Fq "LabeledContent(\"$title\")" ipad/App/Radio.swift
+done
 xcrun --sdk macosx swiftc ipad/App/Library.swift ipad/Tests/LibraryTests.swift -o "$work/library-test"
 "$work/library-test"
 xcrun --sdk macosx clang -std=c11 -O2 -Wall -Werror -fsanitize=address,undefined \
@@ -18,6 +22,13 @@ for sdk in iphoneos iphonesimulator; do
         CODE_SIGNING_ALLOWED=NO -quiet build
     app="$work/build/Build/Products/Release-$sdk/sdr-rs.app"
     test -x "$app/sdr-rs"
+    # Unsigned builds retain the linker's debug map, including absolute
+    # paths to Swift and C object files. Strip it before packaging.
+    xcrun strip -S -x "$app/sdr-rs"
+    if LC_ALL=C grep -aFq -e "$PWD/" -e "$HOME/" "$app/sdr-rs"; then
+        echo "Found a build path in the $sdk executable" >&2
+        exit 1
+    fi
     test -s "$app/Dependencies.txt"
     plutil -lint "$app/PrivacyInfo.xcprivacy"
     for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do

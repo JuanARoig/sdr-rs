@@ -11,6 +11,7 @@ pub mod frontend;
 #[cfg(any(target_os = "ios", test))]
 mod ipad;
 mod listen;
+mod mobile;
 pub mod monitor;
 mod native;
 pub mod options;
@@ -23,6 +24,7 @@ pub mod replay;
 mod rig;
 pub mod scan;
 pub mod schedule;
+mod signals;
 pub mod sink;
 pub mod source;
 mod spyserver;

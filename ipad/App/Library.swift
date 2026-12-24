@@ -52,6 +52,23 @@ struct USBRecovery {
 }
 
 enum RadioLibrary {
+  static func nextPart(_ file: URL) -> URL? {
+    let stem = file.deletingPathExtension().lastPathComponent
+    var n: UInt32 = 2
+    var base = stem
+    if let suffix = stem.range(of: ".part", options: .backwards) {
+      let digits = stem[suffix.upperBound...]
+      if digits.count >= 4, let part = UInt32(digits) {
+        guard part < UInt32.max else { return nil }
+        n = part + 1
+        base = String(stem[..<suffix.lowerBound])
+      }
+    }
+    return file.deletingLastPathComponent().appendingPathComponent(base + String(format: ".part%04u.wav", n))
+  }
+  static func canTune(source: Int, locked: Bool, scanning: Bool, reconnecting: Bool) -> Bool {
+    (source == 0 || source >= 3) && !locked && !scanning && !reconnecting
+  }
   static func toHz(_ text: String) -> UInt32? {
     guard let mhz = Double(text.replacingOccurrences(of: ",", with: ".")),
           (24...1766).contains(mhz) else { return nil }
@@ -81,13 +98,17 @@ enum RadioLibrary {
       && resolved != active?.resolvingSymlinksInPath().standardizedFileURL
       && (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
   }
-  static func dial(_ url: URL, modes: [String]) -> (Int, Int)? {
-    let parts = url.deletingPathExtension().lastPathComponent.split(separator: "_")
-    guard parts.count >= 4, parts[0] == "IQ", let center = Int(parts[1]),
+  static func dial(_ url: URL, modes: [String]) -> (hz: Int, mode: Int, center: Int)? {
+    let stem = url.deletingPathExtension().lastPathComponent
+    let sections = stem.components(separatedBy: ".part")
+    guard sections.count == 1 || (sections.count == 2 && (UInt32(sections[1]) ?? 0) >= 2) else { return nil }
+    let parts = sections[0].split(separator: "_", omittingEmptySubsequences: false)
+    guard (4...5).contains(parts.count), !parts[3].isEmpty, parts[0] == "IQ", let center = Int(parts[1]),
       limits.contains(center), let mode = modes.firstIndex(of: String(parts[2])) else { return nil }
-    let hz = parts.count > 4 ? parts[4].split(separator: ".").first.flatMap { Int($0) } : center + 245_000
-    guard let hz, limits.contains(hz), max(limits.lowerBound, hz - 245_000) == center else { return nil }
-    return (hz,mode)
+    // Older clips omitted the dial. A scan can use either side of the center.
+    let hz = parts.count == 5 ? Int(parts[4]) : center + 245_000
+    guard let hz, limits.contains(hz) else { return nil }
+    return (hz, mode, center)
   }
 }
 
@@ -119,8 +140,21 @@ struct Bookmarks: View {
             name = ""
           }
         }
+        if !rx.activity.isEmpty {
+          Section("Scan history") {
+            ForEach(rx.activity) { hit in
+              HStack {
+                Text("\(hit.hz) Hz \(Receiver.modes[hit.mode])")
+                Spacer()
+                Button("Tune") { rx.mode = hit.mode; rx.tune(hit.hz); dismiss() }
+                Button("Bookmark") { save(items.filter { $0.hz != hit.hz || $0.mode != hit.mode } + [hit]) }
+              }.buttonStyle(.borderless)
+            }
+          }
+        }
         ForEach(items) { item in
           Button {
+            guard rx.tunable else { return }
             rx.mode = item.mode
             rx.tune(item.hz)
             dismiss()
@@ -148,7 +182,22 @@ struct Recordings: View {
   @Environment(\.dismiss) var dismiss
   @State private var files: [URL] = []
   @State private var deleting: URL?
-  @State private var player: AVAudioPlayer?
+  @State private var player: AVQueuePlayer?
+  @State private var playing: URL?
+  private func stopPlaying() {
+    player?.pause()
+    player?.removeAllItems()
+    player = nil
+    playing = nil
+  }
+  private func queueNext() {
+    guard let player else { return }
+    guard let current = player.items().last, let asset = current.asset as? AVURLAsset else { stopPlaying(); return }
+    guard player.items().count < 2, let next = RadioLibrary.nextPart(asset.url),
+      RadioLibrary.allowed(next, in: folder, active: rx.recording),
+      FileManager.default.fileExists(atPath: next.path) else { return }
+    player.insert(AVPlayerItem(url: next), after: current)
+  }
   @State private var message = ""
   private var folder: URL { URL.documentsDirectory }
   private func refresh() {
@@ -163,21 +212,21 @@ struct Recordings: View {
   }
   private func play(_ file: URL) {
     guard !rx.active, RadioLibrary.allowed(file, in: folder, active: rx.recording) else { return }
-    let stop = player?.url == file && player?.isPlaying == true
-    player?.stop()
-    player = nil
+    let stop = playing == file
+    stopPlaying()
     if stop { return }
-    if let (hz, mode) = RadioLibrary.dial(file, modes: Receiver.modes) {
+    if let saved = RadioLibrary.dial(file, modes: Receiver.modes) {
+      guard !rx.locked else { message = "Unlock tuning to replay I/Q."; return }
       rx.source = 2
-      rx.mode = mode
-      rx.tune(hz)
-      rx.start(replay: file)
+      rx.mode = saved.mode
+      rx.tune(saved.hz)
+      rx.start(replay: file, replayCenter: saved.center)
       dismiss()
     } else if file.lastPathComponent.hasPrefix("Audio_") {
-      do {
-        player = try AVAudioPlayer(contentsOf: file)
-        if player?.play() != true { message = "Could not play this file." }
-      } catch { message = error.localizedDescription }
+      playing = file
+      player = AVQueuePlayer(items: [AVPlayerItem(url: file)])
+      queueNext()
+      player?.play()
     }
   }
   @ViewBuilder private func row(_ file: URL) -> some View {
@@ -187,7 +236,7 @@ struct Recordings: View {
         if RadioLibrary.dial(file, modes: Receiver.modes) != nil {
           Button("Replay I/Q") { play(file) }
         } else if file.lastPathComponent.hasPrefix("Audio_") {
-          Button(player?.url == file && player?.isPlaying == true ? "Stop" : "Play") { play(file) }
+          Button(playing == file ? "Stop" : "Play") { play(file) }
         }
         ShareLink(item: file)
         Spacer()
@@ -204,11 +253,17 @@ struct Recordings: View {
       }.navigationTitle("Recordings")
         .toolbar { Button("Done") { dismiss() } }
         .onAppear { refresh() }
-        .onDisappear { player?.stop() }
+        .onDisappear { stopPlaying() }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { _ in
+          Task { @MainActor in await Task.yield(); queueNext() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { _ in
+          if playing != nil { message = "Could not play this file."; stopPlaying() }
+        }
         .alert("Delete recording?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { file in
           Button("Delete", role: .destructive) {
             if !rx.active && RadioLibrary.allowed(file, in: folder, active: rx.recording) {
-              if player?.url == file { player?.stop(); player = nil }
+              if player != nil { stopPlaying() }
               do { try FileManager.default.removeItem(at: file); refresh() }
               catch { message = error.localizedDescription }
             }

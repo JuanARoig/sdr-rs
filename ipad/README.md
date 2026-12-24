@@ -14,15 +14,17 @@ Tap the frequency to enter MHz. Tap the spectrum to tune, drag horizontally to c
 
 Tap **Audio** or **I/Q** to start a WAV recording. Under **Instant replay**, select 15 to 60 seconds. Turn on **Keep I/Q** to save raw samples too. Tap **Save recent audio** or **Save recent I/Q**. A confirmation appears above the controls. Stop reception and open **Recordings** to play, share or delete a file. The same recordings appear in Files under On My iPad > sdr-rs.
 
-## Replay and scanning in v0.20.0
+[Scanning, decoders and replay in v0.21.0](../docs/v0.21.0.md)
+
+## Replay and scanning
 
 With **Instant replay** enabled, use **Pause**, **-5 s** and **Live** below the waterfall. To listen to another frequency in the buffer, enable **Keep I/Q**, **Tap waterfall to rewind** and **Tune I/Q at tap**. Tap a signal on an earlier row. The receiver stays on the live frequency.
 
-Tap the lock to prevent accidental tuning. To scan, unlock tuning and use one channel. Start USB or network reception, tap **Scan** and choose a range or your saved bookmarks. **Next** skips a signal. **Stop scan** keeps the current station.
+Tap the lock to prevent accidental tuning. Unlock it before replaying an I/Q recording. In v0.20.1, **Replay I/Q** opens clips saved during a scan at the recorded station frequency. To scan, unlock tuning and use one channel. Start USB or network reception, tap **Scan** and choose a range or your saved bookmarks. **Next** skips a signal. **Stop scan** keeps the current station.
 
 Open **Receiver options** for automatic squelch, USB reconnection, WAV splitting, free space and sample counters. Under **Split WAV**, **Off** keeps one file per recording. Choose a size to start a new numbered file at each limit. Automatic squelch and USB reconnection are off by default. If the USB connection drops while listening, reconnection makes up to eight attempts. Tap **Cancel** to stop trying. The app stops when it enters the background.
 
-The driver handles USB transfers. sdr-rs reads I/Q directly from its shared memory at 1.024 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
+The driver handles USB transfers. sdr-rs reads I/Q from the driver’s shared memory at 1.024 MS/s by default. ADS-B requests 2 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
 
 ## Network receivers
 
@@ -54,6 +56,8 @@ Choose your team under **Signing & Capabilities**. Use a unique bundle ID and ke
 Run `bash ipad/check.sh` to check the C transport with a mock driver and build unsigned apps for the device and simulator. The simulator supports **Demo**. Direct USB needs a physical iPad.
 
 ## Tests
+
+On an 11-inch M4 iPad Pro, v0.21.0 played 99.9 FM and NOAA Weather Radio at 162.550 MHz clearly with a Nooelec NESDR SMArt v5. The receiver also decoded ADS-B at 1090 MHz.
 
 On an 11-inch M4 iPad Pro, v0.20.0 played 99.9 FM clearly through a Nooelec NESDR SMArt v5 and identified KISS99.9 through RDS. Locking the dial prevented accidental tuning. Pause, rewind and Live worked. The station stayed clear with automatic squelch enabled. With USB reconnection enabled, playback resumed after unplugging and reconnecting the receiver.
 

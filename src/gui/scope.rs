@@ -634,7 +634,7 @@ impl Radio {
                         b.name, b.hz, b.mode, b.bw
                     ));
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    if response.clicked() && !self.tools.field.locked {
+                    if response.clicked() && self.tools.field.unlocked() {
                         let can = tunable(p.settings.source.kind)
                             || p.settings.extra.rig_if != 0
                             || self.session.is_none();
@@ -757,7 +757,7 @@ impl Radio {
         let can = tunable(p.settings.source.kind)
             || p.settings.extra.rig_if != 0
             || self.session.is_none();
-        if self.tools.field.locked {
+        if !self.tools.field.unlocked() {
             self.scope.gesture = None;
             self.scope.drag_center = None;
             self.scope.pan_drag = false;
@@ -958,6 +958,17 @@ impl Radio {
                 false,
                 false,
             );
+            let hz = if p.peak_snap && response.clicked() && chart.contains(cursor) {
+                let found =
+                    crate::scan::peak_snap(&self.scope.bins, self.rate, offset.round() as i32);
+                if found == offset.round() as i32 {
+                    hz
+                } else {
+                    base.saturating_add_signed(found as i64)
+                }
+            } else {
+                hz
+            };
             if edge && response.dragged() {
                 let v = &mut tuning.vfos[self.active];
                 let dist = offset - v.offset as f32;

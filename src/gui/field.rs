@@ -1,4 +1,5 @@
 use super::*;
+use crate::source::correction;
 use std::path::Path;
 
 #[derive(Default)]
@@ -11,6 +12,11 @@ pub(super) struct Panel {
     measured: u64,
     last: Option<(Instant, PathBuf, Option<u64>)>,
     task: Option<std::thread::JoinHandle<(PathBuf, Option<u64>)>>,
+}
+impl Panel {
+    pub(super) fn unlocked(&self) -> bool {
+        !self.locked
+    }
 }
 #[cfg(unix)]
 fn free(path: &Path) -> Option<u64> {
@@ -54,14 +60,6 @@ fn free(path: &Path) -> Option<u64> {
 fn remaining(bytes: u64, per_second: u64) -> String {
     let s = bytes / per_second.max(1);
     format!("{}h {:02}m", s / 3600, s % 3600 / 60)
-}
-fn correction(reference: u64, measured: u64, old: i32) -> Option<i32> {
-    if measured == 0 || reference == 0 {
-        return None;
-    }
-    let ppm = ((reference as f64 - measured as f64) * (1e6 + old as f64) / measured as f64).round()
-        + old as f64;
-    (-488.0..=488.0).contains(&ppm).then_some(ppm as i32)
 }
 fn carrier(b: &[f32], center: u64, rate: u32, reference: u64) -> Option<u64> {
     if b.len() < 8 || rate == 0 || reference == 0 {
@@ -188,6 +186,9 @@ fn known_reference_and_storage() {
     assert_eq!(correction(100000000, 99999000, 0), Some(10));
     assert_eq!(correction(100000000, 100001000, 4), Some(-6));
     assert_eq!(correction(100000000, 0, 0), None);
+    assert_eq!(correction(100_000_050, 100_000_000, 0), Some(1));
+    assert_eq!(correction(99_999_950, 100_000_000, 0), Some(-1));
+    assert_eq!(correction(u64::MAX, u64::MAX, 488), Some(488));
     assert_eq!(correction(100000000, 130000000, 0), None);
     let mut spectrum = vec![-90.; 1024];
     spectrum[512] = 0.;

@@ -4,12 +4,13 @@
 #include <stdint.h>
 
 typedef struct {
-    uint32_t hz, mode;
+    uint32_t hz, mode, replay_center;
     float volume;
     int32_t gain, relative;
     uint32_t secondary_mode;
     float secondary_level;
-    bool automatic;
+    bool automatic, hysteresis, soft;
+    uint8_t decoder;
 } Dial;
 
 typedef struct {
@@ -27,7 +28,15 @@ typedef struct {
     uint32_t delay, available, preview, scan_hz, scan_mode, center;
     bool paused, scanning, retryable;
     uint64_t clipped, stalls, lost, missing, dropped;
+    uint8_t decoded[2048];
+    uint32_t image_width, image_height, image_size;
+    bool hit;
 } Readout;
+bool sdr_weather(void);
+bool sdr_hold(bool hold);
+bool sdr_exclude(const uint32_t *items, uint32_t count);
+int32_t sdr_peak(const Readout *readout, int32_t offset);
+bool sdr_image(uint8_t *dest, uint32_t n);
 
 // Main thread only. Source 0 is USB, 1 demo, 2 a stereo I/Q WAV, 3 rtl_tcp, 4 SDR++ server.
 // For network sources file is a NUL-terminated host:port. UINT32_MAX disables channel 2.
@@ -37,7 +46,7 @@ bool sdr_adjust(Dial dial, bool gain_changed);
 uint32_t sdr_capture_center(uint32_t hz);
 float sdr_channel_shift(uint32_t mode, uint32_t width);
 bool sdr_history(uint32_t seconds, bool iq);
-bool sdr_save_history(const char *file, bool iq);
+bool sdr_save_history(const char *file, bool iq, uint32_t end, uint32_t length);
 bool sdr_record(const char *file, bool baseband, uint32_t split_mib);
 bool sdr_shift(uint32_t delay, bool paused, uint32_t hz);
 // First = 0 stops scanning. First = 0 and step > 0 skips to next.

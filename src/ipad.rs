@@ -22,6 +22,10 @@ struct Window {
 }
 
 impl Window {
+    fn live_edge(written: u64) -> u64 {
+        written & !1
+    }
+
     fn plan(cursor: u64, written: u64, pairs: usize) -> Result<Self> {
         ensure!(
             written >= cursor && cursor.is_multiple_of(2),
@@ -90,6 +94,36 @@ fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<
     Ok(settings)
 }
 
+// A saved scanner dial need not be 245 kHz above the hardware center.
+fn restore_capture(s: &mut Settings, center: u32, hz: u32, rate: u32) -> Result<()> {
+    crate::source::validate_rate(rate)?;
+    ensure!(
+        (24_000_000..=1_766_000_000).contains(&center),
+        "Invalid recording center"
+    );
+    s.tuning.center = center.into();
+    ensure!(
+        crate::engine::select_frequency(&mut s.tuning, 0, hz.into(), rate, false),
+        "Station outside recorded bandwidth"
+    );
+    s.source.center = center.into();
+    s.source.rate = rate;
+    Ok(())
+}
+
+pub(crate) fn iq_history_path(
+    path: &std::path::Path,
+    tuning: &crate::engine::Tuning,
+    stamp: i64,
+) -> std::path::PathBuf {
+    let v = &tuning.vfos[0];
+    let hz = tuning.center.saturating_add_signed(i64::from(v.offset));
+    path.with_file_name(format!(
+        "IQ_{}_{:?}_{stamp}_{hz}.wav",
+        tuning.center, v.mode
+    ))
+}
+
 fn secondary(
     settings: &mut Settings,
     relative: i32,
@@ -152,6 +186,17 @@ mod tests {
         assert!(Window::plan(4, 2, 64).is_err());
         assert!(Window::plan(3, 4, 64).is_err());
         assert_eq!(Window::plan(0, u64::MAX, usize::MAX)?.end, u64::MAX - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn start_after_mixer_setup_skips_only_the_old_pairs() -> Result<()> {
+        for bytes in [0, 1, 1_250_000, CAPACITY + 3] {
+            let cursor = Window::live_edge(bytes);
+            assert_eq!(Window::plan(cursor, bytes, 8192)?.end, cursor);
+            let next = Window::plan(cursor, bytes + 512, 8192)?;
+            assert_eq!((next.start, next.end), (cursor, cursor + 512));
+        }
         Ok(())
     }
 
@@ -220,6 +265,9 @@ mod model_comparison {
         let (mut history, mut jobs, mut media) = (0, 0, 0);
         let mut listening = 0;
         let mut receiver_tools = 0;
+        let mut signals = 0;
+        let mut mobile = 0;
+        let mut transitions = [0; 6];
         let (mut rates, mut returns) = (0, 0);
         for row in std::fs::read_to_string(path).unwrap().lines() {
             let v = row.split_whitespace().collect::<Vec<_>>();
@@ -234,6 +282,225 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "textPrefix" => {
+                    let mask = ((1_u32 << n(4)) - 1) as u16;
+                    let prefix = crate::rds::text_prefix(
+                        v[1] == "true",
+                        v[2] == "true",
+                        v[3] == "true",
+                        mask,
+                    );
+                    assert_eq!(prefix.unwrap_or(99) as u64, n(5), "{row}");
+                    mobile += 1;
+                }
+                "autoGain" => {
+                    use crate::source::{Direct, SourceConfig};
+                    let c = SourceConfig {
+                        kind: if v[1] == "true" {
+                            Input::Rtl
+                        } else {
+                            Input::RtlTcp
+                        },
+                        gain: (v[2] == "true").then_some(0.),
+                        digital_agc: v[3] == "true",
+                        direct: if v[4] == "true" {
+                            Direct::I
+                        } else {
+                            Direct::Off
+                        },
+                        ..Default::default()
+                    };
+                    assert_eq!(crate::mobile::enabled(&c), v[5] == "true", "{row}");
+                    mobile += 1;
+                }
+                "limitGain" => {
+                    let current = (n(1) != 999).then_some(n(1) as u16);
+                    assert_eq!(
+                        crate::mobile::limit(current, v[2] == "true") as u64,
+                        n(3),
+                        "{row}"
+                    );
+                    mobile += 1;
+                }
+                "usbRetry" => {
+                    let mut usb = crate::mobile::Recovery::default();
+                    assert!(usb.request(n(1) as u32));
+                    usb.received(n(2) as usize);
+                    assert_eq!(usb.request(n(1) as u32), v[3] == "true", "{row}");
+                    mobile += 1;
+                }
+                "liveEdge" => {
+                    assert_eq!(Window::live_edge(n(1)), n(2), "{row}");
+                    mobile += 1;
+                }
+                "ramp" => {
+                    assert_eq!(
+                        crate::dsp::gate_gain(n(1) as u16, v[2] == "true", v[3] == "true") as u64,
+                        n(4),
+                        "{row}"
+                    );
+                    signals += 1;
+                }
+                "excerpt" => {
+                    let clip = crate::replay::clip(
+                        n(1) as usize,
+                        n(2) as u32,
+                        crate::replay::Window {
+                            end: n(3) as u32,
+                            length: n(4) as u32,
+                        },
+                    );
+                    assert_eq!(
+                        clip.unwrap_or_default(),
+                        (n(5) as usize, n(6) as usize),
+                        "{row}"
+                    );
+                    signals += 1;
+                }
+                "sameTime" => {
+                    assert_eq!(
+                        crate::signals::same::minutes(&format!("{:04}", n(1))).unwrap_or(99999)
+                            as u64,
+                        n(2),
+                        "{row}"
+                    );
+                    signals += 1;
+                }
+                "weatherBand" => {
+                    let mut t = Tuning::default();
+                    let mut scan = crate::scan::Scanner::weather(0, 1024000, &t, true).unwrap();
+                    for _ in 0..n(1) {
+                        assert!(scan.tune(&mut t, 1024000));
+                        scan.observe(409600, -50., true)
+                    }
+                    assert_eq!(scan.hz, n(2), "{row}");
+                    signals += 1;
+                }
+                "nearby" => {
+                    let mut bins = [-90.; 64];
+                    bins[32 + n(1) as usize] += n(2) as f32;
+                    assert_eq!(
+                        crate::scan::peak_snap(&bins, 64000, 0) as u64,
+                        n(3),
+                        "{row}"
+                    );
+                    signals += 1;
+                }
+                "exclude" => {
+                    let t = Tuning::default();
+                    let base = t.center;
+                    let mut scan = crate::scan::Scanner::new(
+                        crate::scan::ScanRange {
+                            start: base,
+                            stop: base + 2,
+                            step: 1,
+                            ..Default::default()
+                        },
+                        0,
+                        1024000,
+                        &t,
+                        true,
+                    )
+                    .unwrap();
+                    let ok = scan.exclude(
+                        (0..3)
+                            .filter(|i| n(2) & (1 << i) != 0)
+                            .map(|i| base + i)
+                            .collect(),
+                    );
+                    assert_eq!(if ok { scan.hz - base } else { 99 }, n(3), "{row}");
+                    if ok {
+                        scan.hold(v[1] == "true");
+                        scan.observe(1024000, -140., false);
+                        assert_eq!(scan.hz - base, n(4), "{row}");
+                    }
+                    signals += 1;
+                }
+                // The iPad suite checks these against Swift using the same vector file.
+                "lock" | "usb" => continue,
+                "sweep" => {
+                    let mut t = Tuning::default();
+                    t.vfos[0].bandwidth = 2000;
+                    let plan = crate::scan::ScanRange {
+                        start: t.center - 10000,
+                        stop: t.center + 10000,
+                        step: 10000,
+                        adaptive: true,
+                        fft_search: true,
+                        reverse: v[1] == "true",
+                        ..Default::default()
+                    };
+                    let mut scan = crate::scan::Scanner::new(plan, 0, 64000, &t, false).unwrap();
+                    assert!(scan.tune(&mut t, 64000));
+                    scan.observe(64000 * 15, -10., true);
+                    let mut bins = [-100.; 64];
+                    for i in 0..3 {
+                        if n(2) & (1 << i) != 0 {
+                            bins[22 + 10 * i] = -20.;
+                        }
+                    }
+                    scan.search(&bins, &t, 64000);
+                    assert_eq!(scan.hz, plan.start + n(3) * plan.step, "{row}");
+                    transitions[0] += 1;
+                }
+                "capture" => {
+                    let mut s = receiver(n(2) as u32, 1, 0.4, -1, Input::Wav).unwrap();
+                    let ok = restore_capture(&mut s, n(1) as u32, n(2) as u32, n(3) as u32).is_ok();
+                    assert_eq!(ok, v[4] == "true", "{row}");
+                    if ok {
+                        assert_eq!(
+                            (s.source.center, s.tuning.center, s.tuning.vfos[0].offset),
+                            (n(5), n(5), v[6].parse::<i32>().unwrap()),
+                            "{row}"
+                        );
+                    }
+                    transitions[1] += 1;
+                }
+                "seek" => {
+                    let mut s = crate::monitor::Shift::default();
+                    s.clear(15);
+                    let mut iq = (v[1] == "true").then_some(());
+                    s.seek_output(&mut iq, n(3) as u32, v[2] == "true");
+                    s.advance(n(4) as usize * 48);
+                    assert_eq!(
+                        (u64::from(s.delay_ms), s.pause, iq.is_some()),
+                        (n(5), v[6] == "true", v[7] == "true"),
+                        "{row}"
+                    );
+                    transitions[2] += 1;
+                }
+                "rotate" => {
+                    let batch = crate::sink::compare_rotation(
+                        n(1) as u32,
+                        n(2) as u32,
+                        n(3) as usize,
+                        v[4] == "true",
+                    )
+                    .unwrap();
+                    assert_eq!(batch, (n(5) as usize, n(6) as usize), "{row}");
+                    transitions[3] += 1;
+                }
+                "noise" => {
+                    let mut noise = crate::scan::Noise::default();
+                    for median in &v[1..=2] {
+                        let mut bins = vec![median.parse::<f32>().unwrap(); 1024];
+                        bins[0] = 0.;
+                        noise.observe(bins);
+                    }
+                    let actual = noise.threshold(n(3) as u32, 1024000);
+                    let expected = v[4].parse::<f32>().unwrap() / 1000.;
+                    assert!((actual - expected).abs() < 0.001, "{row}, got {actual}");
+                    transitions[4] += 1;
+                }
+                "ppm" => {
+                    let ppm = crate::source::correction(n(1), n(2), v[3].parse().unwrap());
+                    assert_eq!(
+                        ppm,
+                        (v[4] == "true").then(|| v[5].parse().unwrap()),
+                        "{row}"
+                    );
+                    transitions[5] += 1;
+                }
                 "window" => assert_eq!(
                     crate::replay::history_skip(n(1) as usize, n(2) as usize, n(3) as usize),
                     (v[4] == "true").then(|| n(5) as usize),
@@ -398,7 +665,16 @@ mod model_comparison {
                 _ => panic!("unknown reference {row}"),
             }
         }
+        assert_eq!(transitions, [16, 54, 96, 96, 80, 200]);
+        println!(
+            "matched Lean: {} scanner, capture, replay, WAV, noise and calibration cases",
+            transitions.iter().sum::<usize>()
+        );
         assert_eq!(receiver_tools, 356);
+        assert_eq!(signals, 271);
+        assert_eq!(mobile, 188);
+        println!("matched Lean: {mobile} RDS, gain and USB cases");
+        println!("matched Lean: {signals} signal, scan and replay cases");
         println!("matched Lean: {receiver_tools} receiver, scanning and file boundary cases");
         assert_eq!(listening, 656);
         println!("matched Lean: {listening} listening and recording cases");

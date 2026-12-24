@@ -1,4 +1,7 @@
+import Radio.Mobile
+import Radio.Signals
 import Radio.ReceiverTools
+import Radio.ReceiverState
 import Radio.Listening
 import Radio.History
 import Radio.Delivery
@@ -7,7 +10,97 @@ import Radio.Bindings
 open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 
 open Radio.ReceiverTools
+open Radio.ReceiverState
 def main : IO Unit := do
+  for i in [false,true] do
+    for r in [false,true] do
+      for s in [false,true] do
+        for k in [0:17] do
+          IO.println s!"textPrefix {i} {r} {s} {k} {(Radio.Mobile.prefixLength i r s k).getD 99}"
+        for d in [false,true] do
+          IO.println s!"autoGain {i} {r} {s} {d} {Radio.Mobile.canLimit i r s d}"
+    for x in [0,77,78,197,496,999] do
+      IO.println s!"limitGain {x} {i} {Radio.Mobile.limit (if x = 999 then none else some x) i}"
+  for rate in [1,1024000,2000000] do
+    for samples in [0,1,rate-1,rate,rate+1] do
+      IO.println s!"usbRetry {rate} {samples} {Radio.Mobile.canRestart rate samples}"
+  for w in [0,1,2,3,1250000,2097151,2097152,2097153,18446744073709551615] do
+    IO.println s!"liveEdge {w} {Radio.Mobile.liveEdge w}"
+  for old in [0,1,2,120,239,240] do
+    for opened in [true,false] do
+      for soft in [true,false] do
+        IO.println s!"ramp {old} {opened} {soft} {Radio.Signals.ramp old opened soft}"
+  for frames in [0,1,48000,96001,2000000] do
+    for rate in [48000,1024000,2000000] do
+      for lag in [0,1,2,60] do
+        for len in [0,1,5] do
+          let (a,b) := Radio.Signals.clipFrames frames (lag*rate) (len*rate)
+          IO.println s!"excerpt {frames} {rate} {lag} {len} {a} {b}"
+  for h in [0,1,6,23,24,99] do
+    for m in [0,15,30,59,60,99] do
+      let code := h*100+m
+      IO.println s!"sameTime {code} {(Radio.Signals.duration code).getD 99999}"
+  for i in [0:7] do
+    IO.println s!"weatherBand {i} {Radio.Signals.weatherHz i}"
+  for hold in [false,true] do
+    for mask in [0:8] do
+      let blocked := [0,1,2].filter fun i => mask.testBit i
+      let start := Radio.Signals.allowed [0,1,2] blocked []
+      let order := match start with
+        | some 1 => [2,0,1]
+        | some 2 => [0,1,2]
+        | _ => [1,2,0]
+      let next := Radio.Signals.nextDial (start.getD 99) hold order blocked []
+      IO.println s!"exclude {hold} {mask} {start.getD 99} {next.getD 99}"
+  for width in [1,3,5,6] do
+    for db in [1,30] do
+      let hz := (Int.ofNat width) * 1000
+      IO.println s!"nearby {width} {db} {Radio.Signals.snap 0 hz (decide (db > 6))}"
+  for src in [0,1,2,3,4] do
+    for locked in [false,true] do
+      for scanning in [false,true] do
+        for pending in [false,true] do
+          IO.println s!"lock {src} {locked} {scanning} {pending} {canTune src locked scanning pending}"
+  for enabled in [false,true] do
+    for rx in [false,true] do
+      for a in [0:9] do
+        for reset in [false,true] do
+          let (attempt,wait) := recover enabled rx a reset
+          IO.println s!"usb {enabled} {rx} {a} {reset} {attempt} {wait}"
+  for rev in [false,true] do
+    let order := if rev then [1,0,2] else [1,2,0]
+    for mask in [0:8] do
+      let chosen := sweep order [if rev then 2 else 0] (fun i => mask.testBit i)
+      IO.println s!"sweep {rev} {mask} {chosen.getD 99}"
+  for rate in ([250000,1024000,2048000] : List Int) do
+    for c in ([99655000,100100000] : List Int) do
+      let half := rate / 2 - 90000
+      for hz in [c-half-1,c-half,c-1,c,c+1,c+45000,c+245000,c+half,c+half+1] do
+        let (ok,out) := restore c hz rate 90000 90000
+        IO.println s!"capture {c} {hz} {rate} {ok} {out.center} {out.offset}"
+  for iq in [false,true] do
+    for pause in [false,true] do
+      for ms in [0,25,5000,14999,15000,30000] do
+        for dt in [0,1,5000,15001] do
+          let s := advance 15000 dt (seek 15000 ms pause iq)
+          IO.println s!"seek {iq} {pause} {ms} {dt} {s.delay} {s.paused} {s.preview}"
+  for l in [0,1,3,4] do
+    for used in [0,l-1,l] do
+      for pending in [0,1,3,6] do
+        for opened in [false,true] do
+          let (n,left) := batch l used pending opened pending
+          IO.println s!"rotate {l} {used} {pending} {opened} {n} {left}"
+  -- A Hann window with 1024 bins. Log terms are rounded to 0.001 dB.
+  for a in ([-160,-110,-90,-30,-1] : List Int) do
+    for b in ([-160,-100,-90,-10] : List Int) do
+      for (bw,term) in ([(1000,-30103),(10000,-20103),(100000,-10103),(1000000,-103)] : List (Nat × Int)) do
+        let estimated := smooth (a*1000+29934) (b*1000+29934)
+        IO.println s!"noise {a} {b} {bw} {threshold estimated term}"
+  for old in ([-488,-1,0,1,488] : List Int) do
+    for m in ([0,1,100000000,2^64-1] : List Int) do
+      for r in [0,1,99951100,99951200,99999950,100000000,100000050,100048800,100048900,2^64-1] do
+        let answer := correction r m old
+        IO.println s!"ppm {r} {m} {old} {answer.isSome} {answer.getD 0}"
   for b in [0,1,2,5,16,1024,268435456] do
     for d in [0,1,2,7,b/2,b/2+1] do
       for n in [0,1,2,3,d,d+1] do

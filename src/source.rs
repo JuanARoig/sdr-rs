@@ -367,6 +367,7 @@ impl SourceConfig {
             Input::Demo => Ok(Box::new(Demo::new(rate))),
             Input::Raw | Input::Wav => {
                 let mut src = FileInput {
+                    cursor: std::path::PathBuf::from(&self.address),
                     cfg: self.clone(),
                     reader: FileReader::open(self)?,
                 };
@@ -479,6 +480,19 @@ pub fn devices() -> Result<Vec<String>> {
     bail!("Desktop USB enumeration unavailable in this build")
 }
 pub const MAX_IQ_RATE: u32 = 64_000_000;
+
+/// Nearest whole ppm, with ties rounded away from zero. The intermediate
+/// products of a 64-bit frequency difference and a signed gain fit in i128.
+#[cfg(any(feature = "gui", test))]
+pub(crate) fn correction(reference: u64, measured: u64, old: i32) -> Option<i32> {
+    if measured == 0 || reference == 0 {
+        return None;
+    }
+    let m = i128::from(measured);
+    let delta = (i128::from(reference) - m) * (1_000_000 + i128::from(old));
+    let ppm = i128::from(old) + delta.signum() * ((delta.abs() + m / 2) / m);
+    (-488..=488).contains(&ppm).then_some(ppm as i32)
+}
 
 pub fn validate_rate(rate: u32) -> Result<()> {
     ensure!(
@@ -639,6 +653,7 @@ impl FileReader {
     }
 }
 struct FileInput {
+    cursor: std::path::PathBuf,
     cfg: SourceConfig,
     reader: FileReader,
 }
@@ -648,7 +663,20 @@ impl Source for FileInput {
     }
     fn read(&mut self, dst: &mut [C]) -> Result<usize> {
         let n = self.reader.read(dst, self.cfg.format)?;
+        if n == 0
+            && !dst.is_empty()
+            && let FileReader::Wav(w) = &self.reader
+            && let Some(path) = crate::archive::next_part(&self.cursor)
+            && path.is_file()
+        {
+            let next = hound::WavReader::open(&path)?;
+            ensure!(next.spec() == w.spec(), "Split WAV format changed");
+            self.reader = FileReader::Wav(next);
+            self.cursor = path;
+            return self.reader.read(dst, self.cfg.format);
+        }
         if n == 0 && self.cfg.repeat {
+            self.cursor = std::path::PathBuf::from(&self.cfg.address);
             self.reader = FileReader::open(&self.cfg)?;
             return self.reader.read(dst, self.cfg.format);
         }
@@ -771,7 +799,9 @@ pub(crate) mod rtl {
             .gain(cfg.gain.map_or(GainConfig::Auto, GainConfig::Manual))
     }
     struct Rtl {
-        rx: RxStream,
+        rx: Option<RxStream>,
+        lost: u64,
+        recovery: crate::mobile::Recovery,
         device: Device,
         rate: u32,
     }
@@ -807,23 +837,62 @@ pub(crate) mod rtl {
         let mut rx = device.rx_stream()?;
         rx.start().wait()?;
         Ok(Box::new(Rtl {
-            rx,
+            rx: Some(rx),
+            lost: 0,
+            recovery: Default::default(),
             device,
             rate: cfg.rate,
         }))
+    }
+    impl Rtl {
+        fn restart(&mut self) -> Result<()> {
+            // Retire outstanding transfers and the endpoint, including any
+            // old-rate completions. Reapply the divider and reset the demodulator
+            // before creating a fresh queue (which clears the endpoint halt).
+            self.rx
+                .take()
+                .context("RTL-SDR stream closed")?
+                .close()
+                .wait()?;
+            let config = self.device.config().clone();
+            self.device.configure(&config).wait()?;
+            let mut rx = self.device.rx_stream()?;
+            rx.start().wait()?;
+            self.rx = Some(rx);
+            Ok(())
+        }
     }
     impl Source for Rtl {
         fn rate(&self) -> u32 {
             self.rate
         }
+        fn lost_samples(&self) -> u64 {
+            self.lost
+        }
         fn read(&mut self, dst: &mut [C]) -> Result<usize> {
-            let n = self.rx.read(dst, Some(Duration::from_secs(1))).wait()?;
-            ensure!(n > 0, "RTL-SDR timeout");
-            ensure!(
-                !repeating_buffer(&dst[..n]),
-                "RTL-SDR returned repeating samples. Unplug and reconnect the receiver."
-            );
-            Ok(n)
+            loop {
+                let rx = self.rx.as_mut().context("RTL-SDR stream closed")?;
+                let failure = match rx.read(dst, Some(Duration::from_secs(1))).wait() {
+                    Ok(0) => anyhow::anyhow!("RTL-SDR timeout"),
+                    Ok(n) => {
+                        if !repeating_buffer(&dst[..n]) {
+                            self.recovery.received(n);
+                            return Ok(n);
+                        }
+                        self.lost = self.lost.saturating_add(n as u64);
+                        anyhow::anyhow!("RTL-SDR returned repeating samples")
+                    }
+                    Err(e) if e.kind() == rtlsdr_nusb::ErrorKind::Usb => e.into(),
+                    Err(e) => return Err(e.into()),
+                };
+                if !self.recovery.request(self.rate) {
+                    return Err(
+                        failure.context("USB recovery failed. Unplug and reconnect the receiver.")
+                    );
+                }
+                self.restart()
+                    .with_context(|| format!("Restarting RTL-SDR after {failure}"))?;
+            }
         }
         fn configure_rtl(&mut self, cfg: &SourceConfig) -> Result<()> {
             ensure!(cfg.rate == self.rate, "Restart to change sample rate");
@@ -832,9 +901,10 @@ pub(crate) mod rtl {
             Ok(())
         }
         fn tune(&mut self, hz: u64) -> Result<()> {
-            self.rx.stop().wait()?;
+            let rx = self.rx.as_mut().context("RTL-SDR stream closed")?;
+            rx.stop().wait()?;
             self.device.set_frequency_hz(hz).wait()?;
-            self.rx.start().wait()?;
+            rx.start().wait()?;
             Ok(())
         }
     }

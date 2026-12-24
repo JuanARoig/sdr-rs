@@ -359,6 +359,7 @@ pub struct Decoder {
     text_mask: u16,
     complete_ps: [u8; 8],
     complete_text: [u8; 64],
+    text_ready: bool,
     service: [u8; 8],
     text: [u8; 64],
     text_flag: bool,
@@ -368,6 +369,11 @@ pub struct Decoder {
     pty_name: [u8; 8],
     age: u32,
 }
+// Only expose consecutive segments from the start of the message.
+pub(crate) fn text_prefix(incremental: bool, ready: bool, short: bool, mask: u16) -> Option<usize> {
+    (incremental && !ready).then(|| mask.trailing_ones() as usize * if short { 2 } else { 4 })
+}
+
 impl Default for Decoder {
     fn default() -> Self {
         Self {
@@ -389,6 +395,7 @@ impl Default for Decoder {
             text_mask: 0,
             complete_ps: [b' '; 8],
             complete_text: [b' '; 64],
+            text_ready: false,
             service: [b' '; 8],
             text: [b' '; 64],
             text_flag: false,
@@ -451,12 +458,15 @@ impl Decoder {
             self.ps_mask = 0;
             self.complete_ps.fill(b' ');
             self.service.fill(b' ');
+            self.details.service.clear();
             self.details.music = None;
             self.details.traffic = None;
         }
         if self.ages[1] == RDS_TIMEOUT {
+            self.details.tags.clear();
             self.text_mask = 0;
             self.complete_text.fill(b' ');
+            self.text_ready = false;
             self.text.fill(b' ');
         }
         if self.ages[2] == RDS_TIMEOUT {
@@ -476,6 +486,7 @@ impl Decoder {
             self.text_mask = 0;
             self.complete_ps.fill(b' ');
             self.complete_text.fill(b' ');
+            self.text_ready = false;
             self.details = Details {
                 pi: a,
                 ..Default::default()
@@ -573,6 +584,7 @@ impl Decoder {
                     self.text.fill(b' ');
                     self.text_mask = 0;
                     self.complete_text.fill(b' ');
+                    self.text_ready = false;
                     self.details.tags.clear();
                     self.text_flag = flag;
                 }
@@ -593,7 +605,11 @@ impl Decoder {
                     .min(15);
                 let mask = u16::MAX >> (15 - last);
                 if self.text_mask & mask == mask {
+                    if self.complete_text != self.text {
+                        self.details.tags.clear();
+                    }
                     self.complete_text = self.text;
+                    self.text_ready = true;
                     self.text_mask = 0;
                     self.text.fill(b' ');
                 }
@@ -651,17 +667,22 @@ impl Decoder {
             };
             format!(
                 "{pi:04X}  {}  {}",
-                string(if incremental {
+                string(if incremental && self.details.service.is_empty() {
                     &self.service
                 } else {
                     &self.complete_ps
                 })
                 .trim(),
-                string(if incremental && self.text_mask != 0 {
-                    &self.text
-                } else {
-                    &self.complete_text
-                })
+                // A repeat starts a fresh assembly, not a new announcement.
+                string(
+                    if let Some(n) =
+                        text_prefix(incremental, self.text_ready, self.text_b, self.text_mask)
+                    {
+                        &self.text[..n]
+                    } else {
+                        &self.complete_text
+                    }
+                )
                 .trim()
             )
             .trim_end()
@@ -708,6 +729,52 @@ mod tests {
         d.decode([2, 0, 0, 0]);
         assert!(!d.station_with_updates(false).unwrap().contains("TEST!"));
     }
+    #[test]
+    fn repeats_hold_complete_labels_and_a_new_generation_restarts_the_prefix() {
+        let mut d = Decoder::default();
+        let first = [1, 0x2000, 0x534f, 0x4e47];
+        let last = [1, 0x2001, 0x2031, 0x0d20];
+        d.decode(last);
+        assert_eq!(d.station().unwrap(), "0001");
+        d.decode(first);
+        for group in [first, first, last, last] {
+            d.decode(group);
+            assert_eq!(d.station().unwrap(), "0001    SONG 1");
+        }
+        d.decode([1, 0x2010, 0x4e45, 0x5854]);
+        assert_eq!(d.station().unwrap(), "0001    NEXT");
+        assert_eq!(d.station_with_updates(false).unwrap(), "0001");
+        d.decode([1, 0x2810, 1, 0x410d]);
+        assert_eq!(d.station().unwrap(), "0001    A");
+        d.details.tags.push("Title A".into());
+        d.ages[1] = RDS_TIMEOUT - 1;
+        d.clock = d.rate_khz - 19;
+        d.push(0.);
+        assert!(d.details.tags.is_empty());
+        assert_eq!(d.station().unwrap(), "0001");
+        d.decode(first);
+        assert_eq!(d.station().unwrap(), "0001    SONG");
+    }
+
+    #[test]
+    fn service_updates_atomically_and_expires_in_details_too() {
+        let mut d = Decoder::default();
+        for i in 0..4 {
+            d.decode([1, i, 0, 0x4141]);
+        }
+        d.decode([1, 0, 0, 0x4242]);
+        assert!(d.station().unwrap().ends_with("AAAAAAAA"));
+        for i in 1..4 {
+            d.decode([1, i, 0, 0x4242]);
+        }
+        assert!(d.station().unwrap().ends_with("BBBBBBBB"));
+        d.ages[0] = RDS_TIMEOUT - 1;
+        d.clock = d.rate_khz - 19;
+        d.push(0.);
+        assert_eq!(d.details().unwrap().service, "");
+        assert_eq!(d.station().unwrap(), "0001");
+    }
+
     #[test]
     fn fm_station_and_radiotext() {
         let mut signs = vec![1.; 23];

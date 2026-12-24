@@ -17,6 +17,7 @@ unset SDKROOT CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CC CXX LD AR
 export PATH="$(dirname "$(xcrun --find clang)"):$PATH"
 export LIBCLANG_PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib"
 export CARGO_TARGET_DIR="$PWD/target"
+. tools/release-paths.sh
 cargo rustc --locked --release --lib --crate-type staticlib --target "$triple" --no-default-features --features audio
 mkdir -p "$BUILT_PRODUCTS_DIR"
 cp "$CARGO_TARGET_DIR/$triple/release/libsdr_rs.a" "$BUILT_PRODUCTS_DIR/libsdr_rs.a"

@@ -24,6 +24,46 @@ final class Receiver: ObservableObject {
   @Published var sampleRate = 1_024_000
   @Published var locked = false
   @Published var automatic = false
+  @Published var hysteresis = false
+  @Published var soft = false
+  @Published var decoder: UInt8 = 0
+  @Published var decoded = ""
+  @Published var plot: CGImage?
+  @Published var peakSnap = false
+  @Published var previous: Int?
+  @Published var clipEnd = 0
+  @Published var clipLength = 0
+  @Published var held = false
+  @Published var weather = false
+  @Published var activity: [Preset] = []
+  @Published var temporary = Set<Int>()
+  @Published var excluded = Set(UserDefaults.standard.array(forKey: "scanExcluded") as? [Int] ?? [])
+  func sendLockouts() {
+    let items = excluded.union(temporary).prefix(4096).map { UInt32(clamping: $0) }
+    if scanning { _ = sdr_exclude(items, UInt32(items.count)) }
+    UserDefaults.standard.set(Array(excluded), forKey: "scanExcluded")
+  }
+  func snap(_ hz: Int) -> Int {
+    guard active, peakSnap, samples > 0 else { return hz }
+    return center + Int(sdr_peak(&data, Int32(clamping: hz - center)))
+  }
+  func readSignals() {
+    if data.decoded.0 != 0 {
+      decoded = withUnsafeBytes(of: &data.decoded) {
+        String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+      }
+      if data.image_size == 0 { plot = nil }
+    }
+    guard data.image_size > 0 && data.image_size <= 320 * 240 * 3 else { return }
+    let w = Int(data.image_width), h = Int(data.image_height)
+    let n = Int(data.image_size), color = n == w*h*3
+    var bytes = [UInt8](repeating: 0, count: n)
+    guard sdr_image(&bytes, data.image_size),
+      let provider = CGDataProvider(data: Data(bytes) as CFData) else { return }
+    plot = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: color ? 24 : 8,
+      bytesPerRow: n / h, space: color ? CGColorSpaceCreateDeviceRGB() : CGColorSpaceCreateDeviceGray(),
+      bitmapInfo: [], provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+  }
   @Published var retryUSB = false
   @Published var retry = USBRecovery()
   @Published var scanning = false
@@ -34,8 +74,9 @@ final class Receiver: ObservableObject {
   @Published var center = 99_655_000
   @Published var diagnostic = ""
   var reconnecting: Bool { retry.time != nil }
-  var canScan: Bool { source == 0 || source >= 3 }
-  var tunable: Bool { canScan && !locked && !scanning && !reconnecting }
+  var tunable: Bool {
+    RadioLibrary.canTune(source: source, locked: locked, scanning: scanning, reconnecting: reconnecting)
+  }
   @Published var hz = 99_900_000
   @Published var volume = 0.45
   @Published var muted = false
@@ -58,9 +99,9 @@ final class Receiver: ObservableObject {
   var active: Bool { state != 0 }
   var mhz: String { String(format: "%.6f", Double(hz) / 1e6) }
   var dial: Dial {
-    Dial(hz: UInt32(hz), mode: UInt32(mode), volume: muted ? 0 : Float(volume), gain: Int32(gain),
+    Dial(hz: UInt32(hz), mode: UInt32(mode), replay_center: UInt32(center), volume: muted ? 0 : Float(volume), gain: Int32(gain),
          relative: Int32(secondaryOffset), secondary_mode: second ? UInt32(secondaryMode) : UInt32.max,
-         secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic)
+         secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder)
   }
   var status: String {
     if state == 1 { return "Opening" }
@@ -71,11 +112,12 @@ final class Receiver: ObservableObject {
     return source == 0 ? "USB live" : (source == 1 ? "Demo" : "Replay")
   }
 
-  func start(replay: URL? = nil, audio: Bool = true, retrying: Bool = false) {
+  func start(replay: URL? = nil, replayCenter: Int? = nil, audio: Bool = true, retrying: Bool = false) {
     if !retrying { retry.cancel() }
     guard !active else { return }
     data = Readout()
-    center = Int(sdr_capture_center(UInt32(hz)))
+    decoded = ""; plot = nil; held = false; weather = false
+    center = replayCenter ?? Int(sdr_capture_center(UInt32(hz)))
     delay = 0
     paused = false
     preview = 0
@@ -106,7 +148,10 @@ final class Receiver: ObservableObject {
     }
     if ok { state = 1 }
     poll()
-    if !ok { deactivate() }
+    if !ok {
+      deactivate()
+      if replay != nil { source = 0 }
+    }
   }
 
   func tick(foreground: Bool) {
@@ -131,12 +176,14 @@ final class Receiver: ObservableObject {
     recording = nil
   }
 
-  func tune(_ newHz: Int) {
+  func tune(_ newHz: Int, origin: Int? = nil) {
+    guard !locked else { return }
     guard (24_000_000...1_766_000_000).contains(newHz) else {
       message = "Tune between 24 and 1766 MHz."
       return
     }
     guard hz != newHz else { return }
+    previous = origin ?? hz
     hz = newHz
     message = ""
     trace = Trace()
@@ -161,7 +208,7 @@ final class Receiver: ObservableObject {
     if history {
       guard !replaySave.busy else { return }
       replaySave = .writing(iq: baseband)
-      if !url.path.withCString({ sdr_save_history($0, baseband) }) {
+      if !url.path.withCString({ sdr_save_history($0, baseband, UInt32(clipEnd), UInt32(clipLength)) }) {
         replaySave = .failed("Check that the receiver is running.")
       }
       return
@@ -187,6 +234,19 @@ final class Receiver: ObservableObject {
   func poll() {
     let wasActive = active
     let changed = sdr_poll(&data)
+    if decoder != 0 { readSignals() }
+    if scanning && data.scan_hz > 0 {
+      if hz != Int(data.scan_hz) { hz = Int(data.scan_hz) }
+      if mode != Int(data.scan_mode) { mode = Int(data.scan_mode) }
+      if data.hit && activity.first?.hz != hz {
+        let service = withUnsafeBytes(of: &data.station) {
+          String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        activity.insert(Preset(name: service, hz: hz, mode: mode), at: 0)
+        if activity.count > 200 { activity.removeLast() }
+      }
+    }
+    if scanning && !data.scanning { scanning = false; held = false; weather = false }
     if state != data.state { state = data.state }
     if replaySave.busy && (data.replay_result != 0 || state == 0) {
       let error = withUnsafeBytes(of: &data.replay_error) {
@@ -201,11 +261,6 @@ final class Receiver: ObservableObject {
         center = Int(data.center)
         trace = Trace()
       }
-      if scanning && data.scanning && data.scan_hz > 0 {
-        if hz != Int(data.scan_hz) { hz = Int(data.scan_hz) }
-        if mode != Int(data.scan_mode) { mode = Int(data.scan_mode) }
-      }
-      if scanning && !data.scanning { scanning = false }
       if delay != data.delay { delay = data.delay }
       if paused != data.paused { paused = data.paused }
       if preview != data.preview { preview = data.preview }
@@ -296,6 +351,10 @@ struct ReceiverView: View {
       VStack { tuning; stepChoice }
     }
     modes.disabled(rx.scanning)
+    if let previous = rx.previous {
+      Button("Previous " + String(format: "%.6f MHz", Double(previous)/1e6)) { rx.tune(previous) }
+        .disabled(!rx.tunable)
+    }
   }
 
   private var spectrum: some View {
@@ -303,8 +362,8 @@ struct ReceiverView: View {
       step: step, rate: rx.sampleRate, second: rx.second ? rx.secondaryOffset : nil,
       capture: rx.active ? rx.center : Int(sdr_capture_center(UInt32(rx.hz))),
       replay: rewindWaterfall && history > 0 && rx.state == 2 ? listenAgain : nil
-    ) { hz in
-      if rx.tunable { rx.tune(hz) }
+    ) { hz, origin, onSpectrum in
+      if rx.tunable { rx.tune(onSpectrum ? rx.snap(hz) : hz, origin: origin) }
     }
   }
 
@@ -331,11 +390,18 @@ struct ReceiverView: View {
       Button("Instant replay", systemImage: "gobackward") { showReplay = true }
         .popover(isPresented: $showReplay) { replayControls }
       if rx.scanning {
-        Button("Next", systemImage: "forward.end") { _ = sdr_scan(0,0,1,0,false) }
+        if !rx.weather {
+          Menu(rx.held ? "Held" : "Scan options") {
+            Button(rx.held ? "Resume" : "Hold") { rx.held.toggle(); _ = sdr_hold(rx.held) }
+            Button("Next") { _ = sdr_scan(0,0,1,0,false) }
+            Button("Exclude this session") { rx.temporary.insert(rx.hz); rx.sendLockouts() }
+            Button("Always exclude") { rx.excluded.insert(rx.hz); rx.sendLockouts() }
+          }
+        }
         Button("Stop scan", systemImage: "stop.circle") { rx.endScan() }
       } else {
         Button("Scan", systemImage: "dot.radiowaves.right") { showScan = true }
-          .disabled(!rx.tunable || rx.state != 2 || rx.second || rx.recording != nil)
+          .disabled(!rx.tunable || rx.state != 2 || rx.second || rx.recording != nil || rx.decoder == 1)
           .popover(isPresented: $showScan) { ScanPanel(rx: rx) }
       }
     }.buttonStyle(.bordered)
@@ -356,6 +422,23 @@ struct ReceiverView: View {
   private var receiverOptions: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Receiver").font(.headline)
+      LabeledContent("Decoder") {
+        Picker("Decoder", selection: $rx.decoder) {
+          ForEach(Array(["Off", "ADS-B (1090 MHz)", "Weather alerts (SAME)", "AIS", "APRS", "SSTV (Robot 36 FM)"].enumerated()), id: \.offset) { i, name in
+            Text(name).tag(UInt8(i))
+          }
+        }.labelsHidden().pickerStyle(.menu)
+      }.disabled(rx.active || rx.locked || rx.reconnecting)
+      .onChange(of: rx.decoder) { _, id in
+        rx.decoded = ""; rx.plot = nil
+        if id != 0 { rx.mode = 0 }
+        if id == 1 { rx.tune(1_090_000_000) }
+        if id == 3 { rx.tune(161_975_000) }
+      }
+      if rx.decoder == 2 { Text("Experimental. Do not rely on this for warnings.").font(.caption) }
+      Toggle("Snap to peak", isOn: $rx.peakSnap)
+      Toggle("Squelch hysteresis (3 dB)", isOn: $rx.hysteresis).disabled(rx.scanning)
+      Toggle("Fade squelch (5 ms)", isOn: $rx.soft).disabled(rx.scanning)
       Toggle("Automatic squelch", isOn: $rx.automatic).disabled(rx.scanning)
       if rx.source == 0 { Toggle("Reconnect USB", isOn: $rx.retryUSB) }
       LabeledContent("Split WAV") {
@@ -389,6 +472,10 @@ struct ReceiverView: View {
               Text(rx.message).font(.callout).foregroundStyle(.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let plot = rx.plot {
+              Image(decorative: plot, scale: 1).resizable().scaledToFit().frame(height: 240)
+            }
+            if !rx.decoded.isEmpty { Text(rx.decoded).font(.callout.monospacedDigit()).textSelection(.enabled) }
             secondaryControls.disabled(rx.scanning)
             stats
             spectrum.frame(height: max(230, area.size.height - (area.size.width > 620 ? 356 : 460)))
@@ -428,6 +515,8 @@ struct ReceiverView: View {
   private var adjustablePanel: some View {
     livePanel
       .onChange(of: rx.automatic) { rx.adjust() }
+      .onChange(of: rx.hysteresis) { rx.adjust() }
+      .onChange(of: rx.soft) { rx.adjust() }
       .onChange(of: rx.mode) { _, m in
         step = m == 1 ? 100000 : 1000
         if !rx.scanning { rx.adjust() }
@@ -471,7 +560,7 @@ struct ReceiverView: View {
       .sheet(isPresented: $showHelp) { help }
       .sheet(isPresented: $showBookmarks) { Bookmarks(rx: rx) }
       .sheet(isPresented: $showRecordings) { Recordings(rx: rx) }
-      .onChange(of: history) { configureHistory() }
+      .onChange(of: history) { rx.clipEnd = 0; rx.clipLength = 0; configureHistory() }
       .onChange(of: historyIQ) { configureHistory() }
       .onChange(of: rx.state) { _, state in
         if state == 2 { configureHistory() }
@@ -520,6 +609,9 @@ struct ReceiverView: View {
       }
       if history > 0 && rx.state == 2 {
         Divider()
+        Stepper("End \(rx.clipEnd) s ago", value: $rx.clipEnd, in: 0...(history-1))
+          .onChange(of: rx.clipEnd) { rx.clipLength = min(rx.clipLength, history-rx.clipEnd) }
+        Stepper(rx.clipLength == 0 ? "Length: all" : "Length: \(rx.clipLength) s", value: $rx.clipLength, in: 0...max(0, history-rx.clipEnd))
         replayButton(iq: false)
         if historyIQ { replayButton(iq: true) }
       }
@@ -601,7 +693,7 @@ struct ReceiverView: View {
         Text("SDR++ server").tag(4)
         if rx.source == 2 { Text("Replay").tag(2) }
       }
-      .disabled(rx.active || rx.reconnecting)
+      .disabled(rx.active || rx.reconnecting || rx.locked)
       Button {
         if rx.active || rx.reconnecting { rx.stop() } else { rx.start() }
       } label: {
@@ -792,7 +884,7 @@ private struct ScanPanel: View {
       }
       rx.scanning = sdr_scan(a, b, UInt32(spacing * 1000), Float(threshold), adaptive)
     }
-    if rx.scanning { dismiss() }
+    if rx.scanning { rx.weather = false; rx.held = false; rx.sendLockouts(); dismiss() }
   }
 
   var body: some View {
@@ -814,6 +906,16 @@ private struct ScanPanel: View {
         Slider(value: $threshold, in: -110...0, step: 1)
       }
       if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+      Button("Find strongest NOAA channel") {
+        if sdr_weather() { rx.scanning = true; rx.weather = true; dismiss() }
+      }
+      if !rx.excluded.isEmpty || !rx.temporary.isEmpty {
+        Menu("Restore excluded frequency") {
+          ForEach(rx.excluded.union(rx.temporary).sorted(), id: \.self) { hz in
+            Button("\(hz) Hz") { rx.temporary.remove(hz); rx.excluded.remove(hz); rx.sendLockouts() }
+          }
+        }
+      }
       Button("Scan range") { begin(bookmarks: false) }
       Button("Scan bookmarks") { begin(bookmarks: true) }
     }.padding().frame(idealWidth: 320).buttonStyle(.bordered)

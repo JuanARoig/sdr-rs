@@ -133,6 +133,16 @@ fn capacity(w: &Wav, count: usize) -> Result<()> {
 pub(crate) fn part_frames(mib: u32, bytes: u32) -> u32 {
     ((u64::from(mib) << 20).min(4_294_967_199) / u64::from(bytes.max(1))) as u32
 }
+// A zero limit disables splitting. A full part needs a successful rotation
+// before any more frames can be accepted.
+pub(crate) fn part_room(limit: u32, used: u32, pending: usize) -> usize {
+    if limit == 0 {
+        pending
+    } else {
+        pending.min(limit.saturating_sub(used) as usize)
+    }
+}
+
 #[derive(Default)]
 struct Series {
     part: u32,
@@ -179,7 +189,7 @@ impl Series {
             self.part = n;
             std::mem::replace(w, next).finalize()?;
         }
-        Ok((self.limit - w.duration()) as usize)
+        Ok(part_room(self.limit, w.duration(), usize::MAX))
     }
     fn seconds(&self, w: &Wav) -> f64 {
         (self.prior + u64::from(w.duration())) as f64 / f64::from(w.spec().sample_rate)
@@ -377,13 +387,7 @@ impl Recorders {
             };
             // Validate the exact batch that can fit in this part. Rotate only
             // after the silence gate accepts the first frame of the next part.
-            let mut room = if self.audio_parts.limit == 0 {
-                audio.len()
-            } else {
-                audio
-                    .len()
-                    .min(self.audio_parts.limit.saturating_sub(w.duration()) as usize)
-            };
+            let mut room = part_room(self.audio_parts.limit, w.duration(), audio.len());
             capacity(w, room)?;
             let threshold = 10f32.powf(self.opts.threshold_db / 20.);
             let hang = ((self.opts.hang_ms as u64 * self.opts.audio_rate as u64) / 1000) as u32;
@@ -589,6 +593,56 @@ impl UdpSink {
         )
     }
 }
+// Exercise the actual rotation, including a refused open, with small limits
+// so the Lean comparison does not need gigabytes of test audio.
+#[cfg(test)]
+pub(crate) fn compare_rotation(
+    limit: u32,
+    used: u32,
+    pending: usize,
+    opened: bool,
+) -> Result<(usize, usize)> {
+    let dir = std::env::temp_dir().join(format!(
+        "sdr-rotate-{}-{limit}-{used}-{pending}-{opened}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir)?;
+    let file = dir.join("audio.wav");
+    let next = dir.join("audio.part0002.wav");
+    let enc = Encoding::Pcm16;
+    let mut writer = wav(&file, 48000, enc, 1)?;
+    let mut series = Series {
+        limit,
+        ..Default::default()
+    };
+    for _ in 0..used {
+        enc.write(&mut writer, 0.)?;
+    }
+    if !opened {
+        std::fs::write(&next, b"existing")?;
+    }
+    let mut n = part_room(limit, writer.duration(), pending);
+    if n == 0 && pending > 0 {
+        match series.room(&mut writer, &file, enc) {
+            Ok(room) => n = pending.min(room),
+            Err(e) if opened => return Err(e),
+            Err(_) => assert_eq!(writer.duration(), used),
+        }
+    }
+    for _ in 0..n {
+        enc.write(&mut writer, 0.1)?;
+    }
+    writer.finalize()?;
+    let mut total = hound::WavReader::open(&file)?.duration();
+    if !opened {
+        assert_eq!(std::fs::read(&next)?, b"existing");
+    } else if next.exists() {
+        total += hound::WavReader::open(&next)?.duration();
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(((total - used) as usize, pending - n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,6 +699,19 @@ mod tests {
                 );
             }
         }
+        let mut input = crate::source::SourceConfig {
+            kind: crate::source::Input::Wav,
+            address: dir.join("b.wav").to_string_lossy().into_owned(),
+            repeat: false,
+            ..Default::default()
+        }
+        .open()?;
+        let mut played = [C::ZERO; 10];
+        assert_eq!(input.read(&mut played)?, 4);
+        assert_eq!(input.read(&mut played[4..])?, 4);
+        assert_eq!(input.read(&mut played[8..])?, 0);
+        assert_eq!(&played[..8], &iq[..]);
+        drop(input);
         let collision = dir.join("c.part0003.wav");
         std::fs::write(&collision, b"keep")?;
         rec.configure(
@@ -661,7 +728,11 @@ mod tests {
         rec.iq_parts.limit = 2;
         assert!(rec.write(&iq, &[]).is_err());
         assert_eq!(std::fs::read(dir.join("c.part0003.wav"))?, b"keep");
+        assert_eq!((rec.iq_parts.part, rec.iq_parts.prior), (1, 2));
         rec.set(Paths::default(), 48000)?;
+        for name in ["c.wav", "c.part0002.wav"] {
+            assert_eq!(hound::WavReader::open(dir.join(name))?.duration(), 2);
+        }
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

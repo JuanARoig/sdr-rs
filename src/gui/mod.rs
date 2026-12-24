@@ -167,6 +167,8 @@ struct Preferences {
     bookmarks: Vec<Bookmark>,
     scan_db: f32,
     scan_range: ScanRange,
+    lockouts: std::collections::BTreeSet<u64>,
+    peak_snap: bool,
     #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
     background: bool,
     replay: crate::replay::Config,
@@ -222,6 +224,8 @@ impl Default for Preferences {
             bookmarks: vec![],
             scan_db: -45.,
             scan_range: ScanRange::default(),
+            lockouts: Default::default(),
+            peak_snap: false,
             #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
             background: false,
             replay: Default::default(),
@@ -234,6 +238,12 @@ impl Default for Preferences {
     }
 }
 struct Radio {
+    clip: crate::replay::Window,
+    temporary: std::collections::BTreeSet<u64>,
+    hold: bool,
+    weather: bool,
+    last_manual: std::collections::BTreeMap<usize, u64>,
+    drag_saved: bool,
     tools: tools::Tools,
     assistance: Vec<(f32, String)>,
     draft_job: crate::schedule::Job,
@@ -541,6 +551,12 @@ impl Radio {
             tools: Default::default(),
             assistance: vec![],
             tones: vec![],
+            clip: Default::default(),
+            temporary: Default::default(),
+            hold: false,
+            weather: false,
+            last_manual: Default::default(),
+            drag_saved: false,
             scanning_range: false,
             device_menu: None,
             rsp_model: None,
@@ -817,6 +833,8 @@ impl Radio {
                             .entry(id)
                             .or_default()
                             .update(ctx, id, size, data);
+                    } else if self.decoded[&id].starts_with("0 tracked") {
+                        self.preview.remove(&id);
                     }
                 }
                 Event::Menu(menu) => {
@@ -1003,6 +1021,9 @@ impl Radio {
         ));
     }
     fn recall(&mut self, i: usize) {
+        if !self.tools.field.unlocked() {
+            return;
+        }
         let p = &mut self.prefs;
         let b = &p.library.current().items[i];
         let can = tunable(p.settings.source.kind)
@@ -1019,7 +1040,45 @@ impl Radio {
             self.note = b.tune_error();
         }
     }
+    fn lockouts(&self) -> Vec<u64> {
+        self.prefs
+            .lockouts
+            .union(&self.temporary)
+            .copied()
+            .collect()
+    }
+    fn previous(&mut self) {
+        if !self.tools.field.unlocked()
+            || self.scanning_range
+            || self.scan.is_some()
+            || self.tools.watching()
+        {
+            return;
+        }
+        if let Some(&hz) = self.last_manual.get(&self.active) {
+            let s = &mut self.prefs.settings;
+            let can = self.session.is_none() || s.extra.rig_if != 0 || tunable(s.source.kind);
+            if !select_frequency(&mut s.tuning, self.active, hz, self.rate, can) {
+                self.note = "Previous frequency outside capture".into()
+            }
+        }
+    }
+    fn step_bookmark(&mut self, i: usize) {
+        let list = &self.prefs.library.current().items;
+        let Some(next) = (1..=list.len()).map(|j| (i + j) % list.len()).find(|&j| {
+            !self.temporary.contains(&list[j].hz) && !self.prefs.lockouts.contains(&list[j].hz)
+        }) else {
+            self.scan = None;
+            self.note = "All bookmarks excluded".into();
+            return;
+        };
+        self.recall(next);
+        self.scan = Some((next, Instant::now() + Duration::from_millis(450)));
+    }
     fn scanner(&mut self) {
+        if self.hold {
+            return;
+        }
         if let Some((i, deadline)) = self.scan {
             if self.prefs.library.current().items.is_empty() {
                 self.scan = None;
@@ -1035,9 +1094,7 @@ impl Radio {
             {
                 self.scan = Some((i, Instant::now() + Duration::from_secs(1)));
             } else if Instant::now() > deadline {
-                let next = (i + 1) % self.prefs.library.current().items.len();
-                self.recall(next);
-                self.scan = Some((next, Instant::now() + Duration::from_millis(450)));
+                self.step_bookmark(i);
             }
         }
     }
@@ -1080,6 +1137,18 @@ impl eframe::App for Radio {
             );
         }
         let old = self.prefs.settings.tuning.clone();
+        let manual = self.scan.is_none() && !self.scanning_range && !self.tools.watching();
+        if manual {
+            self.hold = false;
+            self.weather = false
+        }
+        if manual
+            && !ctx.wants_keyboard_input()
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && ctx.input(|i| i.key_pressed(egui::Key::Backspace))
+        {
+            self.previous()
+        }
         self.tools_tick(ctx);
         self.orbit_tick();
         self.scanner();
@@ -1366,6 +1435,26 @@ impl eframe::App for Radio {
             self.scope.snr.clear();
             self.rds_symbols.clear();
             self.details.clear();
+        }
+        let down = ctx.input(|i| i.pointer.primary_down());
+        if manual
+            && self.scan.is_none()
+            && !self.scanning_range
+            && !self.tools.watching()
+            && !self.drag_saved
+            && old.vfos.len() == self.prefs.settings.tuning.vfos.len()
+        {
+            let dial = |t: &crate::engine::Tuning| {
+                t.center
+                    .saturating_add_signed(i64::from(t.vfos[self.active].offset))
+            };
+            if dial(&old) != dial(&self.prefs.settings.tuning) {
+                self.last_manual.insert(self.active, dial(&old));
+                self.drag_saved = down;
+            }
+        }
+        if !down {
+            self.drag_saved = false
         }
         if old != self.prefs.settings.tuning {
             self.send(Control::Tune(self.prefs.settings.tuning.clone()));
@@ -1777,6 +1866,29 @@ mod interaction_tests {
         assert_eq!(s.app.prefs.settings.tuning.center, 99900000);
     }
     #[test]
+    fn locked_bookmarks_cannot_change_dial_or_mode() {
+        let mut s = Screen::new("locked_bookmark");
+        s.app.prefs.library.current_mut().items.insert(
+            0,
+            Bookmark {
+                name: "test".into(),
+                hz: 100_100_000,
+                mode: Mode::AM,
+                bw: 10000,
+            },
+        );
+        let before = s.app.prefs.settings.tuning.clone();
+        s.app.tools.field.locked = true;
+        s.app.recall(0);
+        assert_eq!(s.frame(vec![]), 99_900_000);
+        assert_eq!(s.app.prefs.settings.tuning, before);
+        s.app.tools.field.locked = false;
+        s.app.recall(0);
+        assert_eq!(s.frame(vec![]), 100_100_000);
+        assert_eq!(s.app.prefs.settings.tuning.vfos[0].mode, Mode::AM);
+    }
+
+    #[test]
     fn lock_prevents_plot_drag_and_keyboard_retune() {
         let mut s = Screen::new("dial_lock");
         s.app.tools.field.locked = true;
@@ -1794,6 +1906,37 @@ mod interaction_tests {
         );
         s.app.tools.field.locked = false;
         assert_ne!(s.drag(770., 1224.), 99_900_000);
+    }
+    #[test]
+    fn previous_swaps_full_gestures_and_honors_lock() {
+        let mut s = Screen::new("previous");
+        let new = s.drag(770., 1150.);
+        assert_ne!(new, 99900000);
+        assert_eq!(s.app.last_manual.get(&0), Some(&99900000));
+        let key = |pressed| Event::Key {
+            key: Key::Backspace,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(s.frame(vec![key(true)]), 99900000);
+        s.frame(vec![key(false)]);
+        assert_eq!(s.frame(vec![key(true)]), new);
+        s.app.tools.field.locked = true;
+        s.app.previous();
+        assert_eq!(s.frame(vec![]), new);
+    }
+    #[test]
+    fn saved_exclusions_survive_preference_reload() {
+        let mut s = Screen::new("exclusions");
+        s.app.prefs.lockouts.insert(99900000);
+        s.app.temporary.insert(100100000);
+        assert_eq!(s.app.lockouts(), vec![99900000, 100100000]);
+        let p: Preferences =
+            serde_json::from_str(&serde_json::to_string(&s.app.prefs).unwrap()).unwrap();
+        assert!(p.lockouts.contains(&99900000));
+        assert!(!p.lockouts.contains(&100100000));
     }
     #[test]
     fn drag_has_a_fixed_origin_and_absolute_grid() {

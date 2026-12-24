@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "sdr-rs-dab"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "dabradio",
  "num-complex",

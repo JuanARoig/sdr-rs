@@ -120,6 +120,7 @@ def files():
         "assets/icon.swift",
         "assets/macos-icon.sh",
         "tools/deb.sh",
+        "tools/release-paths.sh",
         "tools/macos.py",
         "tools/adapters.py",
         "tools/receiver_check.py",

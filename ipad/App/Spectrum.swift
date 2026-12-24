@@ -61,7 +61,7 @@ struct Spectrum: View {
   let second: Int?
   let capture: Int
   let replay: ((Int, Int) -> Void)?
-  let tune: (Int) -> Void
+  let tune: (Int, Int?, Bool) -> Void
   @State private var zoom = 1.0
   @GestureState private var magnification = 1.0
   @State private var verticalDrag = false
@@ -139,7 +139,7 @@ struct Spectrum: View {
         if let replay, point.y > h + 29 {
           let row = Int((point.y - h - 29) * CGFloat(Trace.height) / max(1, frame.size.height - h - 29))
           replay(row, frequency)
-        } else { tune(frequency) }
+        } else { tune(frequency, nil, point.y <= h) }
       }
       .simultaneousGesture(
         MagnifyGesture().updating($magnification) { value, state, _ in state = value.magnification }
@@ -156,7 +156,7 @@ struct Spectrum: View {
             let start = origin ?? hz
             origin = start
             let next = RadioLibrary.drag(start, value.translation.width, frame.size.width, visibleSpan, step)
-            if next != hz { tune(next) }
+            if next != hz { tune(next, start, false) }
           }
           .onEnded { _ in origin = nil; verticalDrag = false })
       .onContinuousHover { phase in

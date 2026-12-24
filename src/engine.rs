@@ -266,6 +266,9 @@ pub enum Control {
     TuneHistory(usize, u64, u32),
     Trigger(Option<crate::monitor::Gate>),
     SaveReplay(bool, std::path::PathBuf),
+    SaveExcerpt(bool, std::path::PathBuf, crate::replay::Window),
+    #[cfg(any(test, target_os = "ios"))]
+    SaveCapturedIq(std::path::PathBuf, crate::replay::Window),
     Schedule(Vec<crate::schedule::Job>, std::path::PathBuf),
     Record(Paths, RecordOptions),
     Hardware(SourceConfig),
@@ -275,6 +278,9 @@ pub enum Control {
     Skip,
     Direction(bool),
     ScanThreshold(f32),
+    Weather(usize),
+    Hold(bool),
+    Lockouts(Vec<u64>),
     /// Adjust listening level without racing the scanner's next retune.
     ScanVolume(f32),
     #[cfg(feature = "audio")]
@@ -729,6 +735,7 @@ fn run(
     let mut search_fft = None::<Spectrum>;
     let mut floor = crate::scan::Noise::default();
     let mut health = Health::default();
+    let mut gain_guard = crate::mobile::Gain::default();
     let mut dc = C::ZERO;
     let mut deadline = Instant::now();
     let mut screen = Instant::now();
@@ -1129,10 +1136,7 @@ fn run(
                     }
                 }
                 Control::Shift(ms, paused) => {
-                    if ms == 0 && !paused {
-                        preview = None;
-                    }
-                    shift.seek(ms, paused);
+                    shift.seek_output(&mut preview, ms, paused);
                 }
                 Control::TuneHistory(index, hz, ms) => {
                     let delay = ms.min(replay.available_ms(rate));
@@ -1164,8 +1168,30 @@ fn run(
                         shift.clear(cfg.seconds);
                     }
                 }
+                #[cfg(any(test, target_os = "ios"))]
+                Control::SaveCapturedIq(path, window) => {
+                    // The UI may still show the previous scan step. Name the clip
+                    // from the tuning that actually supplied the buffered samples.
+                    let path = crate::ipad::iq_history_path(
+                        &path,
+                        &tuning,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                    if tuning.center != old_center {
+                        events.send(Event::ReplaySaved(Err(
+                            "Wait for samples at the new center.".into(),
+                        )))?;
+                    } else if let Err(e) = replay.export(true, rate, path, window) {
+                        events.send(Event::ReplaySaved(Err(e.to_string())))?;
+                    }
+                }
                 Control::SaveReplay(iq, path) => {
-                    if let Err(e) = replay.save(iq, rate, path) {
+                    if let Err(e) = replay.export(iq, rate, path, Default::default()) {
+                        events.send(Event::ReplaySaved(Err(e.to_string())))?;
+                    }
+                }
+                Control::SaveExcerpt(iq, path, window) => {
+                    if let Err(e) = replay.export(iq, rate, path, window) {
                         events.send(Event::ReplaySaved(Err(e.to_string())))?;
                     }
                 }
@@ -1196,6 +1222,30 @@ fn run(
                     events.send(Event::Recording(recorder.paths().clone()))?;
                 }
                 Control::Hardware(cfg) | Control::Rtl(cfg) => rtl = Some(cfg),
+                Control::Weather(index) => {
+                    scanner = match Scanner::weather(index, rate, &tuning, can_tune) {
+                        Ok(s) => Some(s),
+                        Err(e) => {
+                            events.send(Event::Warning(e.to_string()))?;
+                            events.send(Event::ScanStopped)?;
+                            None
+                        }
+                    }
+                }
+                Control::Hold(h) => {
+                    if let Some(s) = &mut scanner {
+                        s.hold(h)
+                    }
+                }
+                Control::Lockouts(list) => {
+                    if let Some(s) = &mut scanner
+                        && !s.exclude(list)
+                    {
+                        scanner = None;
+                        events.send(Event::ScanStopped)?;
+                        events.send(Event::Warning("All scan channels excluded".into()))?;
+                    }
+                }
                 Control::ScanList(items, threshold, adaptive) => {
                     scanner = match Scanner::bookmarks(
                         items, threshold, adaptive, rate, &tuning, can_tune,
@@ -1315,6 +1365,10 @@ fn run(
         {
             if scan.tune(&mut tuning, rate) {
                 events.send(Event::Remote(tuning.clone()))?;
+                if scan.done() {
+                    scanner = None;
+                    events.send(Event::ScanStopped)?;
+                }
                 changed = true;
             } else {
                 scanner = None;
@@ -1399,8 +1453,8 @@ fn run(
         }
         let src = receiver.as_mut().context("Receiver unavailable")?;
         if old_center != tuning.center || reopened {
-            if preview.take().is_some() {
-                shift.seek(0, false);
+            if preview.is_some() {
+                shift.seek_output(&mut preview, 0, false);
             }
             replay.retuned();
             if !reopened && x.rig_if == 0 {
@@ -1414,6 +1468,20 @@ fn run(
                 spec.reset();
             }
             floor = Default::default();
+        }
+        let mobile_usb = cfg!(any(target_os = "android", target_os = "ios"))
+            && x.decimate == 1
+            && x.rig_if == 0
+            && x.plugin_source.is_none();
+        if reopened || rtl.is_some() || old_center != tuning.center || scanner.is_some() {
+            // Retuning or starting a scan must not inherit a strong station's
+            // temporary gain limit. An explicit user change always wins.
+            if gain_guard.limited() && !reopened && rtl.is_none() {
+                let mut auto = source_config.clone();
+                auto.center = tuning.center;
+                src.configure_hardware(&auto)?;
+            }
+            gain_guard = Default::default();
         }
         if let Some(mut cfg) = rtl {
             cfg.center = if x.rig_if > 0 {
@@ -1580,17 +1648,49 @@ fn run(
             break;
         }
         let iq = &mut buf[..n];
+        let protect = mobile_usb && scanner.is_none() && crate::mobile::enabled(&source_config);
+        let previous_clips = health.clipped;
+        let mut energy = 0.;
         for x in &mut *iq {
             if !x.re.is_finite() || !x.im.is_finite() || x.norm_sqr() > 1e12 {
                 *x = C::ZERO;
             }
             health.clipped += u64::from(x.re.abs() >= 0.99 || x.im.abs() >= 0.99);
+            if protect {
+                energy += f64::from(x.norm_sqr());
+            }
             if tuning.swap {
                 std::mem::swap(&mut x.re, &mut x.im);
             }
             if tuning.dc_block {
                 dc += (*x - dc) * (125. / rate as f32);
                 *x -= dc;
+            }
+        }
+        if protect
+            && let Some(gain) =
+                gain_guard.observe(rate, n, health.clipped - previous_clips, energy, || {
+                    tuning
+                        .vfos
+                        .first()
+                        .is_some_and(|v| !v.disabled && v.mode == crate::dsp::Mode::WFM)
+                        && channels
+                            .first()
+                            .and_then(Option::as_ref)
+                            .is_some_and(|ch| ch.station().is_none())
+                })
+        {
+            let mut adjusted = source_config.clone();
+            adjusted.center = tuning.center;
+            adjusted.gain = gain;
+            if let Err(error) = src.configure_hardware(&adjusted) {
+                adjusted.gain = None;
+                src.configure_hardware(&adjusted)
+                    .context("Restoring automatic gain")?;
+                gain_guard = Default::default();
+                events.send(Event::Warning(format!(
+                    "USB gain adjustment failed ({error:#})"
+                )))?;
             }
         }
         filters.process(iq, tuning.center)?;
@@ -1900,8 +2000,7 @@ fn run(
                 .get(player.index)
                 .is_some_and(|v| player.process(&replay, v, rate, shift.delay_ms, n, &floor))
         {
-            preview = None;
-            shift.seek(0, false);
+            shift.seek_output(&mut preview, 0, false);
             events.send(Event::Warning(
                 "I/Q history expired. Returned to live audio.".into(),
             ))?;

@@ -103,6 +103,10 @@ pub struct Vfo {
     pub mode: Mode,
     pub bandwidth: u32,
     pub auto_squelch: bool,
+    #[serde(default)]
+    pub hysteresis: bool,
+    #[serde(default)]
+    pub soft_gate: bool,
     pub squelch: f32,
     pub volume: f32,
     pub muted: bool,
@@ -214,6 +218,8 @@ impl Default for Vfo {
             mode: Mode::NFM,
             bandwidth: 12500,
             auto_squelch: false,
+            hysteresis: false,
+            soft_gate: false,
             squelch: -120.,
             volume: 0.45,
             muted: false,
@@ -446,8 +452,18 @@ impl Resampler {
     }
 }
 
+pub(crate) fn gate_gain(old: u16, open: bool, soft: bool) -> u16 {
+    match (open, soft) {
+        (true, true) => old.saturating_add(1).min(240),
+        (false, true) => old.saturating_sub(1),
+        (true, false) => 240,
+        (false, false) => 0,
+    }
+}
 #[derive(Default)]
 struct Detector {
+    open: bool,
+    ramp: u16,
     hp: C,
     lp: C,
     previous: C,
@@ -552,13 +568,20 @@ impl Detector {
         }
         let tone_closed = config.mode == Mode::NFM
             && !crate::filters::tone_passes(config.ctcss, self.ctcss.as_ref().and_then(|c| c.tone));
-        let g = if config.muted
-            || tone_closed
-            || (config.squelch > -120. && self.level < 10_f32.powf(config.squelch / 10.))
-        {
-            0.
-        } else {
+        let threshold = config.squelch
+            - if self.open && config.hysteresis {
+                3.
+            } else {
+                0.
+            };
+        self.open = !config.muted
+            && !tone_closed
+            && (config.squelch <= -120. || self.level >= 10_f32.powf(threshold / 10.));
+        self.ramp = gate_gain(self.ramp, self.open, config.soft_gate && !config.muted);
+        let g = if self.ramp == 240 {
             config.volume
+        } else {
+            config.volume * (self.ramp as f32 / 240.)
         };
         [(x.re * g).clamp(-1., 1.), (x.im * g).clamp(-1., 1.)]
     }
@@ -725,6 +748,8 @@ impl Channel {
     pub(crate) fn monitor_controls(&mut self, v: &Vfo, automatic: f32) {
         self.config.muted = v.muted || v.disabled || v.route == Route::Silent;
         self.config.volume = v.volume;
+        self.config.hysteresis = v.hysteresis;
+        self.config.soft_gate = v.soft_gate;
         self.config.squelch = effective_squelch(v.auto_squelch, v.squelch, automatic);
     }
     #[cfg(feature = "audio")]
@@ -969,6 +994,14 @@ impl Tap {
         Ok(t)
     }
     pub(crate) fn new(input: u32, output: u32, offset: i32) -> anyhow::Result<Self> {
+        Self::channel(input, output, offset, None)
+    }
+    pub(crate) fn channel(
+        input: u32,
+        output: u32,
+        offset: i32,
+        cutoff: Option<u32>,
+    ) -> anyhow::Result<Self> {
         crate::source::validate_rate(output)?;
         anyhow::ensure!(
             output <= input && offset.unsigned_abs() <= (input - output) / 2,
@@ -983,8 +1016,15 @@ impl Tap {
             });
             div *= 2;
         }
-        let filter = (input != output)
-            .then(|| Resampler::new(input, div, output, output as f32 * 0.43, 129));
+        let filter = (input != output || cutoff.is_some()).then(|| {
+            Resampler::new(
+                input,
+                div,
+                output,
+                cutoff.map_or(output as f32 * 0.43, |hz| hz as f32),
+                129,
+            )
+        });
         Ok(Self {
             mixer: Osc::new(-(offset as f32), input as f32),
             stages,
@@ -1263,4 +1303,30 @@ fn optional_squelch_preserves_manual_threshold() {
     v.auto_squelch = false;
     channel.update(&v, 1024000);
     assert_eq!(channel.config.squelch, -63.);
+}
+
+#[test]
+fn squelch_latch_and_fade() {
+    let mut d = Detector::default();
+    let mut v = Vfo {
+        squelch: -40.,
+        hysteresis: true,
+        soft_gate: true,
+        ..Default::default()
+    };
+    let mut check = |db: f32, v: &Vfo| {
+        d.level = 10f32.powf(db / 10.);
+        d.finish(C::ONE, v);
+        d.ramp
+    };
+    assert_eq!(check(-41., &v), 0);
+    assert_eq!(check(-39., &v), 1);
+    assert_eq!(check(-42., &v), 2);
+    assert_eq!(check(-44., &v), 1);
+    for _ in 0..240 {
+        check(-30., &v);
+    }
+    assert_eq!(check(-90., &v), 239);
+    v.muted = true;
+    assert_eq!(check(-30., &v), 0);
 }
