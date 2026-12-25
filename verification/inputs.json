@@ -1,7 +1,7 @@
 {
   ".github/workflows/build.yml": "50cf17b24c4af3490080e09724500eb0204a985e981c4a331bb8025f353c7817",
   "Cargo.lock": "dd80807e984869ddb5a41f1248069305b2147043ec4028383b61ada8897f2e3d",
-  "Cargo.toml": "af05f8478429254cd2a1b9b315e2861363062f9210aa5f53369ea55a5f84358b",
+  "Cargo.toml": "ce801de683e87ee75a189c8552f0e9edfccc00843a417132a74fdbb69abbc85b",
   "android/USB-NOTICES.txt": "afea62c9f4d5063ed3b251fc9f482bb2333e92d5976e341d6451c365766a5740",
   "android/app/src/main/AndroidManifest.xml": "ab67d1ad252861e8655378c25f6e52cba81af485ee25e44c516af8ace70d977b",
   "android/app/src/main/java/io/github/juanaroig/sdrrs/UsbActivity.java": "5d3d10e79790dac98257de58be7ff81e064b30fba37b216941c394634ecb08a3",
