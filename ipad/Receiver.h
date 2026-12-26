@@ -32,6 +32,8 @@ typedef struct {
     uint8_t decoded[2048];
     uint32_t image_width, image_height, image_size;
     bool hit;
+    uint8_t issue[32];
+    uint64_t audio_ms;
 } Readout;
 bool sdr_weather(void);
 bool sdr_hold(bool hold);
@@ -44,6 +46,9 @@ bool sdr_image(uint8_t *dest, uint32_t n);
 // For network sources file is a NUL-terminated host:port. UINT32_MAX disables channel 2.
 // States are idle (0), opening (1), running (2) and stopping (3).
 bool sdr_begin(uint32_t source, Dial dial, bool audio, const char *file);
+bool sdr_begin_at(uint32_t source, Dial dial, bool audio, const char *file, uint32_t ms);
+bool sdr_mark(void);
+bool sdr_report(uint64_t stamp);
 bool sdr_adjust(Dial dial, bool gain_changed);
 uint32_t sdr_capture_center(uint32_t hz);
 float sdr_channel_shift(uint32_t mode, uint32_t width);

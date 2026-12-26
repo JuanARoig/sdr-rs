@@ -133,6 +133,44 @@ fn coord(s: &str, deg: usize, pos: char, neg: char) -> Option<f64> {
     };
     Some(sign * (d as f64 + min / 60.))
 }
+pub(crate) fn base91(bytes: &[u8]) -> Option<u32> {
+    if bytes.len() != 4 {
+        return None;
+    }
+    bytes.iter().try_fold(0u32, |a, &x| {
+        (33..=123).contains(&x).then(|| a * 91 + u32::from(x - 33))
+    })
+}
+fn compressed(s: &str, t: &mut Track) -> Option<()> {
+    let b = s.as_bytes().get(..13)?;
+    if !matches!(b[0], b'/'|b'\\'|b'A'..=b'Z'|b'a'..=b'j') || !(33..=126).contains(&b[9]) {
+        return None;
+    }
+    let y = 90. - f64::from(base91(&b[1..5])?) / 380926.;
+    let x = f64::from(base91(&b[5..9])?) / 190463. - 180.;
+    if y.abs() > 90. || x.abs() > 180. {
+        return None;
+    }
+    t.pos = Some((y, x));
+    if b[9] == b'_' {
+        t.name = "Weather ".into();
+    }
+    if (33..=123).contains(&b[10]) && (33..=123).contains(&b[11]) && (33..=96).contains(&b[12]) {
+        let (c, v) = (b[10] - 33, b[11] - 33);
+        if (b[12] - 33) & 24 == 16 {
+            let ft = 1.002_f64.powi(i32::from(c) * 91 + i32::from(v)).round() as i32;
+            t.alt = format!("{ft} ft");
+            t.feet = Some(ft);
+        } else if c < 90 && b[9] != b'_' {
+            let deg = u16::from(c) * 4;
+            let speed = 1.08_f64.powi(i32::from(v)) - 1.;
+            t.speed = Some(speed);
+            t.course = Some(f64::from(deg));
+            t.motion = format!("{speed:.0} kt {deg:03}° track");
+        }
+    }
+    Some(())
+}
 fn aprs(b: &[u8]) -> Option<Track> {
     let src = b.get(7..14)?;
     let mut id = src[..6]
@@ -179,7 +217,10 @@ fn aprs(b: &[u8]) -> Option<Track> {
     };
     if offset > 0 {
         let s = text.get(offset..)?;
-        if let (Some(y), Some(x)) = (
+        if !s.as_bytes().first()?.is_ascii_digit() {
+            compressed(s, &mut t)?;
+            body = s.get(13..)?;
+        } else if let (Some(y), Some(x)) = (
             coord(s.get(..8)?, 2, 'N', 'S'),
             coord(s.get(9..18)?, 3, 'E', 'W'),
         ) {
@@ -221,7 +262,8 @@ fn aprs(b: &[u8]) -> Option<Track> {
     if t.pos.is_some() && !t.name.starts_with("Weather") {
         // Uncompressed APRS course/speed extension. Weather uses the same
         // field for wind direction and mph, never for target motion.
-        if let Some((a, s)) = body.get(..7).and_then(|s| s.split_once('/'))
+        if text.as_bytes()[offset].is_ascii_digit()
+            && let Some((a, s)) = body.get(..7).and_then(|s| s.split_once('/'))
             && a.len() == 3
             && a.bytes().chain(s.bytes()).all(|c| c.is_ascii_digit())
             && let (Ok(track @ 1..=360), Ok(knots)) = (a.parse::<u16>(), s.parse::<u16>())
@@ -517,6 +559,13 @@ mod tests {
         assert_eq!(t.id, "N0CALL-1");
         assert!(t.name.contains("68°F"));
         assert_eq!(t.course, None);
+        let compressed = aprs(&[&b[..], b"!/5L!!<*e7>7P[Mobile"].concat()).unwrap();
+        let (y, x) = compressed.pos.unwrap();
+        assert!((y - 49.5).abs() < 0.0001 && (x + 72.75).abs() < 0.0001);
+        assert_eq!(compressed.name, "Mobile");
+        assert_eq!(compressed.course, Some(88.));
+        assert!(aprs(&[&b[..], b"!/5L!!<*"].concat()).is_none());
+        assert!(aprs(&[&b[..], b"!/5L!!<*e~>7P[Bad"].concat()).is_none());
         let fix = aprs(&[&b[..], b"!4903.50N/07201.75W>360/012/A=001234"].concat()).unwrap();
         assert_eq!(
             (fix.speed, fix.course, fix.feet),

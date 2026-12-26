@@ -46,7 +46,7 @@
   [
     "desktopRewindLimit",
     "desktop",
-    "fn monitor::<impl at src/monitor.rs:30:1: 30:11>::feed(_1: &mut Shift, _2: &str, _3: u32, _4: &[[f32; 2]]) -> std::option::Option<std::vec::Vec<[f32; 2]>> {",
+    "fn monitor::<impl at src/monitor.rs:38:1: 38:11>::feed(_1: &mut Shift, _2: &str, _3: u32, _4: &[[f32; 2]]) -> std::option::Option<std::vec::Vec<[f32; 2]>> {",
     [
       30
     ],
@@ -57,7 +57,7 @@
   [
     "desktopScanAttribution",
     "desktop",
-    "fn tools::<impl at src/gui/tools.rs:679:1: 679:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:755:1: 755:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -68,7 +68,7 @@
   [
     "desktopBookmarkAttribution",
     "desktop",
-    "fn tools::<impl at src/gui/tools.rs:679:1: 679:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:755:1: 755:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -134,7 +134,7 @@
   [
     "androidRewindLimit",
     "android",
-    "fn monitor::<impl at src/monitor.rs:30:1: 30:11>::feed(_1: &mut Shift, _2: &str, _3: u32, _4: &[[f32; 2]]) -> std::option::Option<std::vec::Vec<[f32; 2]>> {",
+    "fn monitor::<impl at src/monitor.rs:38:1: 38:11>::feed(_1: &mut Shift, _2: &str, _3: u32, _4: &[[f32; 2]]) -> std::option::Option<std::vec::Vec<[f32; 2]>> {",
     [
       30
     ],
@@ -145,7 +145,7 @@
   [
     "androidScanAttribution",
     "android",
-    "fn tools::<impl at src/gui/tools.rs:679:1: 679:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:755:1: 755:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -156,7 +156,7 @@
   [
     "androidBookmarkAttribution",
     "android",
-    "fn tools::<impl at src/gui/tools.rs:679:1: 679:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:755:1: 755:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -353,7 +353,7 @@
   [
     "udpLimit",
     "desktop",
-    "fn sink::<impl at src/sink.rs:518:1: 518:13>::send(_1: &UdpSink, _2: impl Iterator<Item = Frame>, _3: stream::Sample, _4: bool, _5: usize) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:560:1: 560:13>::send(_1: &UdpSink, _2: impl Iterator<Item = Frame>, _3: stream::Sample, _4: bool, _5: usize) -> std::result::Result<(), anyhow::Error> {",
     [
       9
     ],
@@ -500,12 +500,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1539
+      1559
     ],
     [
-      1585,
-      1598,
-      1699
+      1605,
+      1618,
+      1719
     ]
   ],
   [
@@ -583,11 +583,11 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1334,
-      1994
+      1354,
+      2019
     ],
     [
-      1342
+      1362
     ]
   ],
   [
@@ -613,7 +613,7 @@
       79,
       180,
       187,
-      1207
+      1227
     ]
   ],
   [
@@ -621,14 +621,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1684,
-      1786,
-      1958,
-      2011
+      1704,
+      1811,
+      1983,
+      2036
     ],
     [
-      2125,
-      2144
+      2150,
+      2169
     ]
   ],
   [
@@ -636,11 +636,11 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1600,
-      1943
+      1620,
+      1968
     ],
     [
-      1947
+      1972
     ]
   ],
   [
@@ -723,7 +723,7 @@
   [
     "gainBeforeWav",
     "desktop",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
     [
       16,
       18
@@ -749,12 +749,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1736,
-      1933,
-      1938
+      1761,
+      1958,
+      1963
     ],
     [
-      1939
+      1964
     ]
   ],
   [
@@ -771,7 +771,7 @@
   [
     "capacityBeforeEncoding",
     "desktop",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::write(_1: &mut Recorders, _2: &[rustfft::num_complex::Complex<f32>], _3: &[[f32; 2]]) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::write(_1: &mut Recorders, _2: &[rustfft::num_complex::Complex<f32>], _3: &[[f32; 2]]) -> std::result::Result<(), anyhow::Error> {",
     [
       12,
       45,
@@ -788,7 +788,7 @@
   [
     "androidLiveConfig",
     "android",
-    "fn rtl::<impl at src/source.rs:865:5: 865:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:877:5: 877:24>::configure_rtl(_1: &mut rtl::Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -799,7 +799,7 @@
   [
     "desktopLiveConfig",
     "desktop",
-    "fn rtl::<impl at src/source.rs:865:5: 865:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:877:5: 877:24>::configure_rtl(_1: &mut Rtl, _2: &source::SourceConfig) -> std::result::Result<(), anyhow::Error> {",
     [
       6
     ],
@@ -823,13 +823,13 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1699,
-      1801,
-      1973,
-      2026
+      1719,
+      1826,
+      1998,
+      2051
     ],
     [
-      2193
+      2218
     ]
   ],
   [
@@ -881,7 +881,7 @@
   [
     "usbReadBeforePeriodCheck",
     "android",
-    "fn rtl::<impl at src/source.rs:865:5: 865:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:877:5: 877:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       8
     ],
@@ -892,7 +892,7 @@
   [
     "usbPeriodCheckBeforeSuccess",
     "android",
-    "fn rtl::<impl at src/source.rs:865:5: 865:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:877:5: 877:24>::read(_1: &mut rtl::Rtl, _2: &mut [rustfft::num_complex::Complex<f32>]) -> std::result::Result<usize, anyhow::Error> {",
     [
       18
     ],
@@ -903,7 +903,7 @@
   [
     "usbRetireBeforeReset",
     "android",
-    "fn rtl::<impl at src/source.rs:847:5: 847:13>::restart(_1: &mut rtl::Rtl) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:859:5: 859:13>::restart(_1: &mut rtl::Rtl) -> std::result::Result<(), anyhow::Error> {",
     [
       5
     ],
@@ -914,7 +914,7 @@
   [
     "usbResetBeforeReclaim",
     "android",
-    "fn rtl::<impl at src/source.rs:847:5: 847:13>::restart(_1: &mut rtl::Rtl) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:859:5: 859:13>::restart(_1: &mut rtl::Rtl) -> std::result::Result<(), anyhow::Error> {",
     [
       13
     ],
@@ -925,7 +925,7 @@
   [
     "usbReclaimBeforeRestart",
     "android",
-    "fn rtl::<impl at src/source.rs:847:5: 847:13>::restart(_1: &mut rtl::Rtl) -> std::result::Result<(), anyhow::Error> {",
+    "fn rtl::<impl at src/source.rs:859:5: 859:13>::restart(_1: &mut rtl::Rtl) -> std::result::Result<(), anyhow::Error> {",
     [
       17
     ],
@@ -958,12 +958,12 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:527:1: 527:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:533:1: 533:11>::start(_1: &mut gui::Radio) -> () {",
     [
-      44
+      45
     ],
     [
-      89
+      100
     ]
   ],
   [
@@ -987,13 +987,13 @@
     [
       220,
       294,
-      457,
-      680,
-      1446,
-      1684,
-      1786,
-      1958,
-      2011
+      459,
+      682,
+      1466,
+      1704,
+      1811,
+      1983,
+      2036
     ]
   ],
   [
@@ -1021,7 +1021,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:421:1: 421:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:424:1: 424:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -1043,7 +1043,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:527:1: 527:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:699:23: 699:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:533:1: 533:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:705:23: 705:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -1098,14 +1098,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1459
+      1479
     ],
     [
-      1684,
-      1786,
-      1958,
-      2011,
-      2178
+      1704,
+      1811,
+      1983,
+      2036,
+      2203
     ]
   ],
   [
@@ -1114,10 +1114,10 @@
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
       294,
-      680
+      682
     ],
     [
-      1459
+      1479
     ]
   ],
   [
@@ -1137,10 +1137,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1793
+      1818
     ],
     [
-      1805
+      1830
     ]
   ],
   [
@@ -1226,10 +1226,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1808
+      1833
     ],
     [
-      1820
+      1845
     ]
   ],
   [
@@ -1415,7 +1415,7 @@
   [
     "desktopLowIfIndex",
     "desktop",
-    "fn source::<impl at src/source.rs:316:1: 316:14>::low_if(_1: &Hardware) -> std::option::Option<(i32, i32, u32, u32)> {",
+    "fn source::<impl at src/source.rs:320:1: 320:14>::low_if(_1: &Hardware) -> std::option::Option<(i32, i32, u32, u32)> {",
     [
       0
     ],
@@ -1515,7 +1515,7 @@
   [
     "desktopRecorderBusy",
     "desktop",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::switch(_1: &mut Recorders, _2: std::option::Option<RecorderProfile>, _3: u32, _4: usize) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::switch(_1: &mut Recorders, _2: std::option::Option<RecorderProfile>, _3: u32, _4: usize) -> std::result::Result<(), anyhow::Error> {",
     [
       3
     ],
@@ -1526,7 +1526,7 @@
   [
     "desktopRecorderChannel",
     "desktop",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::switch(_1: &mut Recorders, _2: std::option::Option<RecorderProfile>, _3: u32, _4: usize) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::switch(_1: &mut Recorders, _2: std::option::Option<RecorderProfile>, _3: u32, _4: usize) -> std::result::Result<(), anyhow::Error> {",
     [
       9
     ],
@@ -1583,7 +1583,7 @@
   [
     "androidLowIfIndex",
     "android",
-    "fn source::<impl at src/source.rs:316:1: 316:14>::low_if(_1: &Hardware) -> std::option::Option<(i32, i32, u32, u32)> {",
+    "fn source::<impl at src/source.rs:320:1: 320:14>::low_if(_1: &Hardware) -> std::option::Option<(i32, i32, u32, u32)> {",
     [
       0
     ],
@@ -1683,7 +1683,7 @@
   [
     "androidRecorderBusy",
     "android",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::switch(_1: &mut Recorders, _2: std::option::Option<RecorderProfile>, _3: u32, _4: usize) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::switch(_1: &mut Recorders, _2: std::option::Option<RecorderProfile>, _3: u32, _4: usize) -> std::result::Result<(), anyhow::Error> {",
     [
       3
     ],
@@ -1694,7 +1694,7 @@
   [
     "androidRecorderChannel",
     "android",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::switch(_1: &mut Recorders, _2: std::option::Option<RecorderProfile>, _3: u32, _4: usize) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::switch(_1: &mut Recorders, _2: std::option::Option<RecorderProfile>, _3: u32, _4: usize) -> std::result::Result<(), anyhow::Error> {",
     [
       9
     ],
@@ -1973,6 +1973,95 @@
     ]
   ],
   [
+    "desktopSurfaceLatitude",
+    "desktop",
+    "fn ground_fix(_1: (u32, u32, bool), _2: (f64, f64)) -> std::option::Option<(f64, f64)> {",
+    [
+      4
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "desktopAprsPair",
+    "desktop",
+    "fn compressed(_1: &str, _2: &mut Track) -> std::option::Option<()> {",
+    [
+      20,
+      26
+    ],
+    [
+      34
+    ]
+  ],
+  [
+    "desktopReplayAge",
+    "desktop",
+    "fn report_delay(_1: u64, _2: u64, _3: u64) -> std::option::Option<u32> {",
+    [
+      0
+    ],
+    [
+      4
+    ]
+  ],
+  [
+    "desktopMarkerClock",
+    "desktop",
+    "fn marker_ms(_1: u32, _2: u32) -> std::option::Option<u64> {",
+    [
+      0
+    ],
+    [
+      8
+    ]
+  ],
+  [
+    "desktopMarkerCreate",
+    "desktop",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::mark(_1: &mut Recorders) -> std::result::Result<(), anyhow::Error> {",
+    [
+      18
+    ],
+    [
+      39
+    ]
+  ],
+  [
+    "desktopActivityDuration",
+    "desktop",
+    "fn traffic::<impl at src/traffic.rs:692:1: 692:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
+    [
+      0
+    ],
+    [
+      2
+    ]
+  ],
+  [
+    "desktopActivityIndex",
+    "desktop",
+    "fn traffic::<impl at src/traffic.rs:692:1: 692:10>::timeline(_1: &traffic::Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
+    [
+      11
+    ],
+    [
+      14
+    ]
+  ],
+  [
+    "desktopOptInSurvey",
+    "desktop",
+    "fn reception::<impl at src/reception.rs:32:1: 32:13>::update(_1: &mut reception::Monitor, _2: &engine::Display, _3: u32, _4: std::option::Option<&Board>) -> () {",
+    [
+      11
+    ],
+    [
+      28
+    ]
+  ],
+  [
     "desktopDualAisDial",
     "desktop",
     "fn decoder::<impl at src/decoder.rs:268:1: 268:13>::setup(_1: &options::Options, _2: u32, _3: i32, _4: u64) -> std::result::Result<(Tap, decoder::Receiver), anyhow::Error> {",
@@ -1986,41 +2075,46 @@
   [
     "desktopTrackExpiry",
     "desktop",
-    "fn signals::<impl at src/signals.rs:63:1: 63:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
+    "fn signals::<impl at src/signals.rs:70:1: 70:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
     [
       3,
-      9
+      9,
+      13,
+      16,
+      22
     ],
     [
-      11
+      11,
+      15,
+      24
     ]
   ],
   [
     "desktopReportBound",
     "desktop",
-    "fn signals::<impl at src/signals.rs:151:1: 151:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
+    "fn signals::<impl at src/signals.rs:180:1: 180:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
     [
-      15
+      16
     ]
   ],
   [
     "desktopTargetRange",
     "desktop",
-    "fn traffic::<impl at src/traffic.rs:254:1: 254:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    "fn traffic::<impl at src/traffic.rs:292:1: 292:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
     [
-      48
+      49
     ],
     [
-      50
+      51
     ]
   ],
   [
     "desktopReportFilter",
     "desktop",
-    "fn traffic::<impl at src/traffic.rs:254:1: 254:11>::export(_1: &Board, _2: &str, _3: bool) -> std::vec::Vec<u8> {",
+    "fn traffic::<impl at src/traffic.rs:292:1: 292:11>::export(_1: &Board, _2: &str, _3: bool) -> std::vec::Vec<u8> {",
     [
       0
     ],
@@ -2031,7 +2125,7 @@
   [
     "desktopAirChecksum",
     "desktop",
-    "fn ads::<impl at src/signals/ads.rs:50:1: 50:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    "fn ads::<impl at src/signals/ads.rs:75:1: 75:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
     [
       60
     ],
@@ -2053,13 +2147,13 @@
   [
     "desktopTrackLimit",
     "desktop",
-    "fn signals::<impl at src/signals.rs:151:1: 151:13>::record(_1: &mut Signals, _2: Track) -> () {",
+    "fn signals::<impl at src/signals.rs:180:1: 180:13>::record(_1: &mut Signals, _2: Track) -> () {",
     [
-      40,
-      46
+      60,
+      66
     ],
     [
-      50
+      70
     ]
   ],
   [
@@ -2096,6 +2190,95 @@
     ]
   ],
   [
+    "androidSurfaceLatitude",
+    "android",
+    "fn ground_fix(_1: (u32, u32, bool), _2: (f64, f64)) -> std::option::Option<(f64, f64)> {",
+    [
+      4
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "androidAprsPair",
+    "android",
+    "fn compressed(_1: &str, _2: &mut Track) -> std::option::Option<()> {",
+    [
+      20,
+      26
+    ],
+    [
+      34
+    ]
+  ],
+  [
+    "androidReplayAge",
+    "android",
+    "fn report_delay(_1: u64, _2: u64, _3: u64) -> std::option::Option<u32> {",
+    [
+      0
+    ],
+    [
+      4
+    ]
+  ],
+  [
+    "androidMarkerClock",
+    "android",
+    "fn marker_ms(_1: u32, _2: u32) -> std::option::Option<u64> {",
+    [
+      0
+    ],
+    [
+      8
+    ]
+  ],
+  [
+    "androidMarkerCreate",
+    "android",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::mark(_1: &mut Recorders) -> std::result::Result<(), anyhow::Error> {",
+    [
+      18
+    ],
+    [
+      39
+    ]
+  ],
+  [
+    "androidActivityDuration",
+    "android",
+    "fn traffic::<impl at src/traffic.rs:692:1: 692:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
+    [
+      0
+    ],
+    [
+      2
+    ]
+  ],
+  [
+    "androidActivityIndex",
+    "android",
+    "fn traffic::<impl at src/traffic.rs:692:1: 692:10>::timeline(_1: &traffic::Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
+    [
+      11
+    ],
+    [
+      14
+    ]
+  ],
+  [
+    "androidOptInSurvey",
+    "android",
+    "fn reception::<impl at src/reception.rs:32:1: 32:13>::update(_1: &mut reception::Monitor, _2: &engine::Display, _3: u32, _4: std::option::Option<&Board>) -> () {",
+    [
+      11
+    ],
+    [
+      28
+    ]
+  ],
+  [
     "androidDualAisDial",
     "android",
     "fn decoder::<impl at src/decoder.rs:268:1: 268:13>::setup(_1: &options::Options, _2: u32, _3: i32, _4: u64) -> std::result::Result<(Tap, decoder::Receiver), anyhow::Error> {",
@@ -2109,41 +2292,46 @@
   [
     "androidTrackExpiry",
     "android",
-    "fn signals::<impl at src/signals.rs:63:1: 63:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
+    "fn signals::<impl at src/signals.rs:70:1: 70:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
     [
       3,
-      9
+      9,
+      13,
+      16,
+      22
     ],
     [
-      11
+      11,
+      15,
+      24
     ]
   ],
   [
     "androidReportBound",
     "android",
-    "fn signals::<impl at src/signals.rs:151:1: 151:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
+    "fn signals::<impl at src/signals.rs:180:1: 180:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
     [
-      15
+      16
     ]
   ],
   [
     "androidTargetRange",
     "android",
-    "fn traffic::<impl at src/traffic.rs:254:1: 254:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    "fn traffic::<impl at src/traffic.rs:292:1: 292:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
     [
-      48
+      49
     ],
     [
-      50
+      51
     ]
   ],
   [
     "androidReportFilter",
     "android",
-    "fn traffic::<impl at src/traffic.rs:254:1: 254:11>::export(_1: &Board, _2: &str, _3: bool) -> std::vec::Vec<u8> {",
+    "fn traffic::<impl at src/traffic.rs:292:1: 292:11>::export(_1: &Board, _2: &str, _3: bool) -> std::vec::Vec<u8> {",
     [
       0
     ],
@@ -2154,7 +2342,7 @@
   [
     "androidAirChecksum",
     "android",
-    "fn ads::<impl at src/signals/ads.rs:50:1: 50:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    "fn ads::<impl at src/signals/ads.rs:75:1: 75:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
     [
       60
     ],
@@ -2176,13 +2364,13 @@
   [
     "androidTrackLimit",
     "android",
-    "fn signals::<impl at src/signals.rs:151:1: 151:13>::record(_1: &mut Signals, _2: Track) -> () {",
+    "fn signals::<impl at src/signals.rs:180:1: 180:13>::record(_1: &mut Signals, _2: Track) -> () {",
     [
-      40,
-      46
+      60,
+      66
     ],
     [
-      50
+      70
     ]
   ],
   [
@@ -2219,6 +2407,95 @@
     ]
   ],
   [
+    "ipadSurfaceLatitude",
+    "ipad",
+    "fn ground_fix(_1: (u32, u32, bool), _2: (f64, f64)) -> std::option::Option<(f64, f64)> {",
+    [
+      4
+    ],
+    [
+      6
+    ]
+  ],
+  [
+    "ipadAprsPair",
+    "ipad",
+    "fn compressed(_1: &str, _2: &mut Track) -> std::option::Option<()> {",
+    [
+      20,
+      26
+    ],
+    [
+      34
+    ]
+  ],
+  [
+    "ipadReplayAge",
+    "ipad",
+    "fn report_delay(_1: u64, _2: u64, _3: u64) -> std::option::Option<u32> {",
+    [
+      0
+    ],
+    [
+      4
+    ]
+  ],
+  [
+    "ipadMarkerClock",
+    "ipad",
+    "fn marker_ms(_1: u32, _2: u32) -> std::option::Option<u64> {",
+    [
+      0
+    ],
+    [
+      8
+    ]
+  ],
+  [
+    "ipadMarkerCreate",
+    "ipad",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::mark(_1: &mut Recorders) -> std::result::Result<(), anyhow::Error> {",
+    [
+      18
+    ],
+    [
+      39
+    ]
+  ],
+  [
+    "ipadActivityDuration",
+    "ipad",
+    "fn traffic::<impl at src/traffic.rs:692:1: 692:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
+    [
+      0
+    ],
+    [
+      2
+    ]
+  ],
+  [
+    "ipadActivityIndex",
+    "ipad",
+    "fn traffic::<impl at src/traffic.rs:692:1: 692:10>::timeline(_1: &Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
+    [
+      11
+    ],
+    [
+      14
+    ]
+  ],
+  [
+    "ipadOptInSurvey",
+    "ipad",
+    "fn reception::<impl at src/reception.rs:32:1: 32:13>::update(_1: &mut reception::Monitor, _2: &engine::Display, _3: u32, _4: std::option::Option<&Board>) -> () {",
+    [
+      11
+    ],
+    [
+      28
+    ]
+  ],
+  [
     "ipadDualAisDial",
     "ipad",
     "fn decoder::<impl at src/decoder.rs:268:1: 268:13>::setup(_1: &options::Options, _2: u32, _3: i32, _4: u64) -> std::result::Result<(Tap, decoder::Receiver), anyhow::Error> {",
@@ -2232,41 +2509,46 @@
   [
     "ipadTrackExpiry",
     "ipad",
-    "fn signals::<impl at src/signals.rs:63:1: 63:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
+    "fn signals::<impl at src/signals.rs:70:1: 70:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
     [
       3,
-      9
+      9,
+      13,
+      16,
+      22
     ],
     [
-      11
+      11,
+      15,
+      24
     ]
   ],
   [
     "ipadReportBound",
     "ipad",
-    "fn signals::<impl at src/signals.rs:151:1: 151:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
+    "fn signals::<impl at src/signals.rs:180:1: 180:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
     [
-      15
+      16
     ]
   ],
   [
     "ipadTargetRange",
     "ipad",
-    "fn traffic::<impl at src/traffic.rs:254:1: 254:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    "fn traffic::<impl at src/traffic.rs:292:1: 292:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
     [
-      48
+      49
     ],
     [
-      50
+      51
     ]
   ],
   [
     "ipadReportFilter",
     "ipad",
-    "fn traffic::<impl at src/traffic.rs:254:1: 254:11>::export(_1: &Board, _2: &str, _3: bool) -> Vec<u8> {",
+    "fn traffic::<impl at src/traffic.rs:292:1: 292:11>::export(_1: &Board, _2: &str, _3: bool) -> Vec<u8> {",
     [
       0
     ],
@@ -2277,7 +2559,7 @@
   [
     "ipadAirChecksum",
     "ipad",
-    "fn ads::<impl at src/signals/ads.rs:50:1: 50:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    "fn ads::<impl at src/signals/ads.rs:75:1: 75:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
     [
       60
     ],
@@ -2299,13 +2581,13 @@
   [
     "ipadTrackLimit",
     "ipad",
-    "fn signals::<impl at src/signals.rs:151:1: 151:13>::record(_1: &mut Signals, _2: Track) -> () {",
+    "fn signals::<impl at src/signals.rs:180:1: 180:13>::record(_1: &mut Signals, _2: Track) -> () {",
     [
-      40,
-      46
+      60,
+      66
     ],
     [
-      50
+      70
     ]
   ],
   [
@@ -2344,7 +2626,7 @@
   [
     "desktopDecoderBookmark",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:469:1: 469:14>::restore(_1: &gui::Bookmark, _2: &mut engine::Settings, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:475:1: 475:14>::restore(_1: &gui::Bookmark, _2: &mut engine::Settings, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
     [
       7
     ],
@@ -2366,7 +2648,7 @@
   [
     "desktopBookmarkLock",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:527:1: 527:11>::recall(_1: &mut gui::Radio, _2: usize) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:533:1: 533:11>::recall(_1: &mut gui::Radio, _2: usize) -> () {",
     [
       0
     ],
@@ -2377,7 +2659,7 @@
   [
     "desktopPreviousLock",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:527:1: 527:11>::previous(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:533:1: 533:11>::previous(_1: &mut gui::Radio) -> () {",
     [
       0
     ],
@@ -2444,7 +2726,7 @@
   [
     "desktopRecorderCommit",
     "desktop",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
     [
       16,
       18
@@ -2892,7 +3174,7 @@
   [
     "androidDecoderBookmark",
     "android",
-    "fn gui::<impl at src/gui/mod.rs:469:1: 469:14>::restore(_1: &gui::Bookmark, _2: &mut engine::Settings, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:475:1: 475:14>::restore(_1: &gui::Bookmark, _2: &mut engine::Settings, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
     [
       7
     ],
@@ -2914,7 +3196,7 @@
   [
     "androidBookmarkLock",
     "android",
-    "fn gui::<impl at src/gui/mod.rs:527:1: 527:11>::recall(_1: &mut gui::Radio, _2: usize) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:533:1: 533:11>::recall(_1: &mut gui::Radio, _2: usize) -> () {",
     [
       0
     ],
@@ -2925,7 +3207,7 @@
   [
     "androidPreviousLock",
     "android",
-    "fn gui::<impl at src/gui/mod.rs:527:1: 527:11>::previous(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:533:1: 533:11>::previous(_1: &mut gui::Radio) -> () {",
     [
       0
     ],
@@ -2992,7 +3274,7 @@
   [
     "androidRecorderCommit",
     "android",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::configure(_1: &mut Recorders, _2: sink::Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
     [
       16,
       18
@@ -3451,7 +3733,7 @@
   [
     "ipadRecorderCommit",
     "ipad",
-    "fn sink::<impl at src/sink.rs:217:1: 217:15>::configure(_1: &mut Recorders, _2: Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
+    "fn sink::<impl at src/sink.rs:221:1: 221:15>::configure(_1: &mut Recorders, _2: Paths, _3: u32, _4: RecordOptions) -> std::result::Result<(), anyhow::Error> {",
     [
       16,
       18
@@ -3463,18 +3745,18 @@
   [
     "ipadReceiverBeforeStart",
     "ipad",
-    "fn sdr_begin::{closure#0}(_1: {closure@src/ipad/app.rs:112:11: 112:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
+    "fn sdr_begin_at::{closure#0}(_1: {closure@src/ipad/app.rs:131:11: 131:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
     [
       45
     ],
     [
-      72
+      74
     ]
   ],
   [
     "ipadReceiverBeforeAdjustment",
     "ipad",
-    "fn sdr_adjust::{closure#0}(_1: {closure@src/ipad/app.rs:178:11: 178:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
+    "fn sdr_adjust::{closure#0}(_1: {closure@src/ipad/app.rs:201:11: 201:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
     [
       4
     ],
@@ -3487,7 +3769,7 @@
   [
     "ipadSettingsFromReceiver",
     "ipad",
-    "fn app::<impl at src/ipad/app.rs:65:1: 65:10>::settings(_1: &app::Dial, _2: source::Input, _3: u32) -> std::result::Result<Settings, anyhow::Error> {",
+    "fn app::<impl at src/ipad/app.rs:66:1: 66:10>::settings(_1: &app::Dial, _2: source::Input, _3: u32) -> std::result::Result<Settings, anyhow::Error> {",
     [
       0
     ],

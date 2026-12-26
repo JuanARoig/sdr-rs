@@ -1,6 +1,6 @@
 //! Optional signal decoders. No chart, tracking table or demodulator exists until selected.
 pub(crate) mod ads;
-mod packet;
+pub(crate) mod packet;
 mod robot;
 pub(crate) mod same;
 use crate::decoder::{Kind, Update};
@@ -49,6 +49,13 @@ pub(crate) struct Track {
     pub id: String,
     pub name: String,
     pub alt: String,
+    pub status: String,
+    pub ground: bool,
+    pub airborne: bool,
+    pub surface: Option<(u32, u32, bool)>,
+    pub alt_time: u64,
+    pub status_time: u64,
+    pub climb_time: u64,
     pub motion: String,
     pub pos: Option<Position>,
     pub feet: Option<i32>,
@@ -76,22 +83,41 @@ impl Track {
             .vertical
             .map(|v| format!("{v:+} ft/min"))
             .unwrap_or_default();
-        [&self.id, &self.name, &self.alt, &self.motion, &climb, &p]
-            .into_iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ")
+        [
+            &self.id,
+            &self.name,
+            &self.alt,
+            &self.motion,
+            &climb,
+            &self.status,
+            &p,
+        ]
+        .into_iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ")
     }
     fn expire(&mut self, now: u64, air: bool) {
         if !fresh(now, self.fix, if air { 30000 } else { 900000 }) {
             self.pos = None;
+            self.surface = None;
+            self.ground = false;
             self.trail.clear()
+        }
+        if !fresh(now, self.alt_time, if air { 30000 } else { 900000 }) {
+            self.alt.clear();
+            self.feet = None;
+        }
+        if !fresh(now, self.status_time, 30000) {
+            self.status.clear();
+        }
+        if !fresh(now, self.climb_time, 10000) {
+            self.vertical = None;
         }
         if !fresh(now, self.moving, if air { 10000 } else { 120000 }) {
             self.course = None;
             self.speed = None;
-            self.vertical = None;
             self.motion.clear()
         }
     }
@@ -115,12 +141,15 @@ struct Other {
 pub(crate) struct Report {
     pub utc: String,
     pub message: String,
+    #[serde(skip)]
+    pub sample_ms: u64,
 }
 impl Report {
     pub fn new(message: String) -> Self {
         Self {
             utc: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             message,
+            sample_ms: 0,
         }
     }
 }
@@ -190,25 +219,46 @@ impl Signals {
         t.at = now;
         t.fix = now;
         t.moving = now;
+        t.alt_time = now;
+        t.climb_time = now;
+        t.status_time = now;
         if let Some(i) = self.tracks.iter().position(|q| q.id == t.id) {
             let mut old = self.tracks.remove(i).unwrap();
             old.expire(now, air);
             if t.name.is_empty() {
                 t.name = old.name
             }
-            if t.alt.is_empty() {
+            if t.status.is_empty() {
+                t.status = old.status;
+                t.status_time = old.status_time;
+            }
+            // A transition between surface and airborne cannot inherit a fix or motion.
+            let change = t.ground && !old.ground || t.airborne && old.ground;
+            if change {
+                old.pos = None;
+                old.surface = None;
+                old.trail.clear();
+                old.ground = false;
+            }
+            if !change && t.vertical.is_none() {
+                t.vertical = old.vertical;
+                t.climb_time = old.climb_time;
+            }
+            if !change && t.alt.is_empty() {
+                t.alt_time = old.alt_time;
                 t.alt = old.alt;
                 t.feet = old.feet
             }
-            if t.motion.is_empty() && t.vertical.is_none() {
+            if !change && t.motion.is_empty() && !t.ground {
                 t.motion = old.motion;
                 t.course = old.course;
                 t.speed = old.speed;
-                t.vertical = old.vertical;
                 t.moving = old.moving;
             }
             t.trail = old.trail;
-            if t.pos.is_none() {
+            if t.pos.is_none() && !t.ground {
+                t.surface = old.surface;
+                t.ground = old.ground;
                 t.pos = old.pos;
                 t.fix = old.fix;
             } else if let Some(p) = old.pos
@@ -236,7 +286,9 @@ impl Signals {
         if self.pending.len() == 256 {
             self.pending.pop_front();
         }
-        self.pending.push_back(Report::new(message));
+        let mut r = Report::new(message);
+        r.sample_ms = self.now();
+        self.pending.push_back(r);
         Ok(())
     }
     pub fn receive(
@@ -396,4 +448,23 @@ fn final_short_batch_is_delivered_once() {
     );
     assert_eq!(d.finish().unwrap().message, "last");
     assert!(d.finish().is_none());
+}
+
+#[test]
+fn identity_does_not_renew_aircraft_fields() {
+    let mut s = Signals::new(Kind::Adsb, 2_000_000);
+    let mut a = Track::new("ABC".into());
+    a.feet = Some(5000);
+    a.alt = "5000 ft".into();
+    a.vertical = Some(64);
+    a.status = "Squawk 1200".into();
+    s.record(a);
+    for time in [9, 12, 29, 30] {
+        s.time = time * 2_000_000;
+        s.record(Track::new("ABC".into()));
+        let t = &s.tracks[0];
+        assert_eq!(t.vertical.is_some(), time < 10);
+        assert_eq!(t.feet.is_some(), time < 30);
+        assert_eq!(t.status.is_empty(), time >= 30);
+    }
 }

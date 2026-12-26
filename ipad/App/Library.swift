@@ -1,5 +1,28 @@
 import Foundation
 
+struct BandPlan: Decodable {
+  struct Band: Decodable {
+    let start, end: Double
+    let name: String
+    let type: String?
+
+    // Coordinates in the visible window, including partially visible bands.
+    func window(_ center: Int, _ span: Int) -> (Double, Double)? {
+      guard span > 0, start >= 0, end > start else { return nil }
+      let a = max(0, 0.5 + (start - Double(center)) / Double(span))
+      let b = min(1, 0.5 + (end - Double(center)) / Double(span))
+      return a < b ? (a, b) : nil
+    }
+  }
+  let bands: [Band]
+
+  static func bin(_ hz: Int, _ capture: Int, _ rate: Int, _ count: Int) -> Int? {
+    guard rate > 0, count > 0 else { return nil }
+    let index = (0.5 + (Double(hz) - Double(capture)) / Double(rate)) * Double(count)
+    return index >= 0 && index < Double(count) ? min(count-1, Int(index.rounded())) : nil
+  }
+}
+
 enum TrackMenu {
   static let history = [0, 4, 8, 12, 24]
   static let predictions = Array(0...5)
@@ -48,7 +71,7 @@ struct DecoderSettings: Codable, Equatable {
   var gain: Int
   var dcs: Int16
   var rate: Int { decoder == 1 ? 2_000_000 : 1_024_000 }
-  var valid: Bool { decoder <= 6 && (-1...496).contains(gain) && (-511...511).contains(dcs) }
+  var valid: Bool { decoder <= 6 && (-1...496).contains(gain) && (-511...512).contains(dcs) }
 }
 
 struct Preset: Codable, Equatable, Identifiable {
@@ -77,6 +100,14 @@ struct USBRecovery {
 }
 
 enum RadioLibrary {
+  static func markers(_ file: URL) -> [UInt32] {
+    let url = file.appendingPathExtension("marks")
+    guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+          values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 4097) <= 4096,
+          let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    return text.split(separator: "\n").prefix(256).compactMap { UInt32($0) }
+  }
+
   static func nextPart(_ file: URL) -> URL? {
     let stem = file.deletingPathExtension().lastPathComponent
     var n: UInt32 = 2
@@ -254,9 +285,9 @@ struct Recordings: View {
       }
     } catch { message = error.localizedDescription }
   }
-  private func play(_ file: URL) {
+  private func play(_ file: URL, from marker: UInt32? = nil) {
     guard !rx.active, RadioLibrary.allowed(file, in: folder, active: rx.recording) else { return }
-    let stop = playing == file
+    let stop = playing == file && marker == nil
     stopPlaying()
     if stop { return }
     if let saved = RadioLibrary.dial(file, modes: Receiver.modes) {
@@ -264,11 +295,14 @@ struct Recordings: View {
       rx.source = 2
       rx.mode = saved.mode
       rx.tune(saved.hz)
-      rx.start(replay: file, replayCenter: saved.center)
+      rx.start(replay: file, replayCenter: saved.center, marker: marker ?? 0)
       dismiss()
     } else if file.lastPathComponent.hasPrefix("Audio_") {
       playing = file
       player = AVQueuePlayer(items: [AVPlayerItem(url: file)])
+      if let ms = marker {
+        player?.seek(to: CMTime(value: Int64(ms), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+      }
       queueNext()
       player?.play()
     }
@@ -281,6 +315,14 @@ struct Recordings: View {
           Button("Replay I/Q") { play(file) }
         } else if file.lastPathComponent.hasPrefix("Audio_") {
           Button(playing == file ? "Stop" : "Play") { play(file) }
+        }
+        let markers = RadioLibrary.markers(file)
+        if !markers.isEmpty {
+          Menu("Jump to marker") {
+            ForEach(markers.indices, id: \.self) { i in
+              Button(String(format: "%d   %.3f s", i+1, Double(markers[i])/1000)) { play(file, from: markers[i]) }
+            }
+          }
         }
         ShareLink(item: file)
         Spacer()
@@ -308,7 +350,11 @@ struct Recordings: View {
           Button("Delete", role: .destructive) {
             if !rx.active && RadioLibrary.allowed(file, in: folder, active: rx.recording) {
               if player != nil { stopPlaying() }
-              do { try FileManager.default.removeItem(at: file); refresh() }
+              do { try FileManager.default.removeItem(at: file)
+                if !RadioLibrary.markers(file).isEmpty {
+                  try FileManager.default.removeItem(at: file.appendingPathExtension("marks"))
+                }
+                refresh() }
               catch { message = error.localizedDescription }
             }
           }

@@ -3,12 +3,16 @@ import Foundation
 struct LibraryTests {
   static func compareLean(_ lines: String) {
     let now = Date(timeIntervalSince1970: 100)
-    var counts = [0, 0, 0, 0, 0]
+    var counts = [0, 0, 0, 0, 0, 0]
     for row in lines.split(separator: "\n") {
       let v = row.split(separator: " ")
       func n(_ i: Int) -> Int { Int(v[i])! }
       func b(_ i: Int) -> Bool { Bool(String(v[i]))! }
       switch v[0] {
+      case "bandEdge":
+        let band = BandPlan.Band(start: Double(n(1)), end: Double(n(2)), name: "", type: nil)
+        precondition((band.window(150,100) != nil) == b(3), String(row))
+        counts[5] += 1
       case "historyMenu":
         precondition(TrackMenu.history[counts[3]] == n(1), String(row))
         precondition(TrackMenu.historyTitle(n(1)) == v.dropFirst(2).joined(separator: " "), String(row))
@@ -44,11 +48,34 @@ struct LibraryTests {
       default: preconditionFailure("Unexpected Lean case")
       }
     }
-    precondition(counts == [40, 72, 54, TrackMenu.history.count, TrackMenu.predictions.count])
-    print("Matched Lean against 177 Swift map, tuning, recovery and recording cases")
+    precondition(counts == [40, 72, 54, TrackMenu.history.count, TrackMenu.predictions.count, 42])
+    print("Matched Lean against 219 Swift map, tuning, recovery and recording cases")
   }
 
   static func main() throws {
+    let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().appending(path: "assets/bandplans")
+    let plans = try FileManager.default.contentsOfDirectory(at: assets, includingPropertiesForKeys: nil)
+      .filter { $0.pathExtension == "json" }
+    precondition(plans.count == 22)
+    var visible = [String]()
+    for file in plans {
+      let plan = try JSONDecoder().decode(BandPlan.self, from: Data(contentsOf: file))
+      precondition(!plan.bands.isEmpty)
+      if file.lastPathComponent == "general.json" {
+        for hz in [99_900_000, 121_500_000, 146_520_000] {
+          visible += plan.bands.filter { $0.window(hz, 1_024_000) != nil }.map { $0.name }
+        }
+      }
+    }
+    precondition(visible == ["FM Broadcast", "Air Band Voice", "2m Ham Band"])
+    let air = BandPlan.Band(start: 118e6, end: 137e6, name: "Air Band Voice", type: "aviation")
+    precondition(air.window(118000000, 1000000)?.0 == 0.5)
+    precondition(air.window(137000000, 1000000)?.1 == 0.5)
+    precondition(air.window(99900000, 1000000) == nil)
+    precondition(BandPlan.bin(99900000, 99900000, 1024000, 1024) == 512)
+    precondition(BandPlan.bin(100412000, 99900000, 1024000, 1024) == nil)
+    precondition(DecoderSettings(decoder: 0, gain: -1, dcs: 512).valid)
     let titles = TrackMenu.history.map(TrackMenu.historyTitle) + TrackMenu.predictions.map(TrackMenu.predictionTitle)
     precondition(Set(titles).count == 11)
     precondition(TrackMenu.historyTitle(0) == "History dots (Off)")
@@ -135,6 +162,6 @@ struct LibraryTests {
       precondition(!failure.busy && failure.message.contains("No replay samples yet"))
       precondition(failure.update(result: 1, error: "", stopped: false) == failure)
     }
-    print("iPad map menu, bookmark, drag, recording and replay status tests passed")
+    print("iPad band plans, map menu, bookmark, drag, recording and replay status tests passed")
   }
 }

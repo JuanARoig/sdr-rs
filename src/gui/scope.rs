@@ -32,6 +32,10 @@ pub struct Scope {
     view: Option<(usize, f32, f32)>,
     dirty: usize,
     history: Vec<u8>,
+    pub(super) measure: bool,
+    pins: [Option<i64>; 2],
+    second: bool,
+    stamps: Vec<Option<i64>>,
     columns: usize,
     moving_marker: Option<(usize, u32)>,
     pub(super) scale: Option<(usize, f32, f32)>,
@@ -74,6 +78,7 @@ impl Scope {
             self.bins = bins.to_vec();
             self.peak = bins.to_vec();
             self.history = vec![0; history_height(columns) * columns];
+            self.stamps.clear();
             self.row = 0;
             self.skip = 0;
             self.view = None;
@@ -116,6 +121,12 @@ impl Scope {
         self.skip = p.waterfall_stride.clamp(1, 10) - 1;
         let height = history_height(columns);
         self.row = (self.row + height - 1) % height;
+        if p.stamps {
+            self.stamps.resize(height, None);
+            self.stamps[self.row] = Some(chrono::Utc::now().timestamp());
+        } else if !self.stamps.is_empty() {
+            self.stamps.clear();
+        }
         let start = self.row * columns;
         for (dst, chunk) in self.history[start..start + columns]
             .iter_mut()
@@ -299,6 +310,12 @@ pub(super) fn max_zoom(rate: u32) -> f32 {
 }
 impl Radio {
     pub fn scope(&mut self, ui: &mut egui::Ui) {
+        // Reserve space outside the plot so changing RDS text never obscures
+        // the measurement or shifts the frequency under either cursor.
+        let readout = self.scope.measure.then(|| {
+            ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::hover())
+                .0
+        });
         let s = ui.available_size().max(vec2(100., 120.));
         let (rect, response) = ui.allocate_exact_size(s, Sense::click_and_drag());
         let paint = ui.painter_at(rect);
@@ -341,7 +358,7 @@ impl Radio {
             }
             p.zoom = next;
         }
-        if response.double_clicked() {
+        if response.double_clicked() && !self.scope.measure {
             self.scope.pan = None;
             p.zoom = 1.;
         }
@@ -717,7 +734,8 @@ impl Radio {
             && tuning.vfos[self.active].decode_rds
             && let Some(Some(station)) = self.stations.get(self.active)
         {
-            let at = chart.left_top() + vec2(36., 7.);
+            // The first row of the spectrum is used for VFO labels.
+            let at = chart.left_top() + vec2(36., 28.);
             let text = paint.layout(
                 station.clone(),
                 FontId::proportional(14.),
@@ -731,6 +749,33 @@ impl Radio {
                 ui.visuals().panel_fill.gamma_multiply(0.9),
             );
             overlay.galley(at, text, ink(ui, MINT));
+        }
+        if p.waterfall && p.stamps && !self.scope.stamps.is_empty() {
+            let total = self.scope.stamps.len();
+            let mut last = None;
+            for i in 0..(wf.height() / 50.).max(1.) as usize {
+                let n = (i as f32 * 50. / wf.height().max(1.) * total as f32) as usize;
+                if let Some(t) = self.scope.stamps[(self.scope.row + n) % total]
+                    && last != Some(t)
+                    && let Some(time) = chrono::DateTime::from_timestamp(t, 0)
+                {
+                    let at = wf.left_top() + vec2(2., i as f32 * 50. + 3.);
+                    let painter = paint.with_clip_rect(wf);
+                    painter.rect_filled(
+                        Rect::from_min_size(at, vec2(67., 16.)),
+                        1.,
+                        Color32::from_black_alpha(180),
+                    );
+                    painter.text(
+                        at + vec2(3., 1.),
+                        Align2::LEFT_TOP,
+                        time.format("%H:%M:%SZ").to_string(),
+                        FontId::monospace(11.),
+                        Color32::WHITE,
+                    );
+                    last = Some(t);
+                }
+            }
         }
         if !ui.is_enabled() {
             self.scope.gesture = None;
@@ -768,6 +813,65 @@ impl Radio {
             }
         }
 
+        if let Some(readout) = readout {
+            if response.clicked()
+                && let Some(pt) = response.interact_pointer_pos()
+                && chart.contains(pt)
+            {
+                let hz = tuning.center as i64
+                    + (lo + (pt.x - chart.left()) / chart.width() * span).round() as i64;
+                self.scope.pins[usize::from(self.scope.second)] = Some(hz);
+                self.scope.second = !self.scope.second;
+            }
+            let mut points = [None, None];
+            for (i, pin) in self.scope.pins.iter().enumerate() {
+                if let Some(f) = *pin {
+                    let off = (f - tuning.center as i64) as f32;
+                    let px = x(off);
+                    let bin = ((off / rate + 0.5) * self.scope.bins.len() as f32)
+                        .round()
+                        .min(self.scope.bins.len().saturating_sub(1) as f32);
+                    if px >= chart.left()
+                        && px < chart.right()
+                        && bin >= 0.
+                        && let Some(&db) = self.scope.bins.get(bin as usize)
+                    {
+                        points[i] = Some((f, db));
+                        let color = if i == 0 { MINT } else { AMBER };
+                        line(pos2(px, chart.top()), pos2(px, axis), color);
+                        label(
+                            pos2(px, axis - 6.),
+                            Align2::CENTER_BOTTOM,
+                            ["A", "B"][i].into(),
+                            color,
+                        );
+                    }
+                }
+            }
+            let message = if let [Some((a, da)), Some((b, db))] = points {
+                format!("B − A   {:+} Hz   {:+.1} dB", b - a, db - da)
+            } else {
+                "Tap two points on the spectrum".into()
+            };
+            ui.painter_at(readout).text(
+                readout.center(),
+                Align2::CENTER_CENTER,
+                message,
+                FontId::monospace(12.),
+                ui.visuals().text_color(),
+            );
+            if ui
+                .input(|i| i.pointer.press_origin())
+                .or_else(|| response.interact_pointer_pos())
+                .or_else(|| response.hover_pos())
+                .is_some_and(|pt| chart.contains(pt))
+            {
+                return;
+            }
+        } else {
+            self.scope.pins = [None, None];
+            self.scope.second = false;
+        }
         let can = tunable(p.settings.source.kind)
             || p.settings.extra.rig_if != 0
             || self.session.is_none();
@@ -1069,6 +1173,124 @@ fn frequency_order_wraps_and_handles_equal_channels() {
 }
 
 #[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn portrait_measurements_leave_station_and_vfo_labels_readable() {
+    use egui::{RawInput, epaint::Shape};
+    for width in [320., 472.] {
+        let ctx = egui::Context::default();
+        let mut radio = Radio::new(
+            &ctx,
+            std::env::temp_dir().join(format!("sdr-portrait-cursors-{}", std::process::id())),
+        );
+        radio.rate = 1_024_000;
+        radio.scope.measure = true;
+        radio.prefs.station_overlay = true;
+        radio.prefs.waterfall = true;
+        radio.prefs.settings.tuning.center = 99_655_000;
+        let v = &mut radio.prefs.settings.tuning.vfos[0];
+        v.mode = Mode::WFM;
+        v.decode_rds = true;
+        v.offset = 0;
+        let name = format!("{} WFM", v.label(0));
+        let station = "6FF2 KISS99.9  A long station message across the spectrum";
+        radio.stations = vec![Some(station.into())];
+        radio.scope.push(&[-58.; 1024], &radio.prefs);
+        for (pins, prefix) in [
+            ([None, None], "Tap two"),
+            ([Some(99_655_000), Some(99_900_000)], "B − A"),
+        ] {
+            radio.scope.pins = pins;
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 840.));
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| radio.scope(ui));
+                },
+            );
+            let bounds = |start: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| {
+                        let Shape::Text(t) = &s.shape else {
+                            return None;
+                        };
+                        if !t.galley.text().starts_with(start) {
+                            return None;
+                        }
+                        let r = t.galley.rect.translate(t.pos.to_vec2());
+                        assert!(
+                            s.clip_rect.expand(1.).contains_rect(r),
+                            "{start}: {r:?} outside {:?}",
+                            s.clip_rect
+                        );
+                        Some(r)
+                    })
+                    .unwrap_or_else(|| panic!("missing {start} at {width}"))
+            };
+            let (reading, id, channel) = (bounds(prefix), bounds(station), bounds(&name));
+            assert!(reading.bottom() < channel.top() && channel.bottom() + 3. < id.top());
+        }
+    }
+}
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn measuring_peaks_does_not_retune_or_duplicate_waterfall_times() {
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    let ctx = egui::Context::default();
+    let mut radio = Radio::new(
+        &ctx,
+        std::env::temp_dir().join(format!("sdr-cursors-{}", std::process::id())),
+    );
+    radio.rate = 1_024_000;
+    radio.scope.measure = true;
+    radio.prefs.waterfall = true;
+    radio.prefs.waterfall_stride = 1;
+    let bins = vec![-80.; 1024];
+    radio.scope.push(&bins, &radio.prefs);
+    assert!(radio.scope.stamps.is_empty());
+    radio.prefs.stamps = true;
+    radio.scope.push(&bins, &radio.prefs);
+    assert_eq!(radio.scope.stamps.iter().flatten().count(), 1);
+    let before = radio.prefs.settings.tuning.clone();
+    let mut draw = |events| {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(816., 600.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| radio.scope(ui));
+            },
+        )
+    };
+    let _ = draw(vec![]);
+    for x in [208., 608.] {
+        let p = pos2(x, 100.);
+        for pressed in [true, false] {
+            let _ = draw(vec![
+                Event::PointerMoved(p),
+                Event::PointerButton {
+                    pos: p,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+    let [Some(a), Some(b)] = radio.scope.pins else {
+        panic!("cursor taps lost")
+    };
+    assert_eq!(b - a, 512000);
+    assert_eq!(radio.prefs.settings.tuning, before);
+    radio.prefs.stamps = false;
+    radio.scope.push(&bins, &radio.prefs);
+    assert!(radio.scope.stamps.is_empty());
+}
 #[test]
 fn dragging_waterfall_without_bookmarks_preserves_tuning() {
     use egui::{Event, Modifiers, PointerButton, RawInput};

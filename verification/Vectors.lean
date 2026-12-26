@@ -1,3 +1,4 @@
+import Radio.Field
 import Radio.Mobile
 import Radio.Signals
 import Radio.Tracking
@@ -13,6 +14,34 @@ open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 open Radio.ReceiverTools
 open Radio.ReceiverState
 def main : IO Unit := do
+  for v in [0:8192] do
+    IO.println s!"squawk {v} {Radio.Field.identityCode v}"
+  for x in [0:256] do
+    for (a,b,c,d) in [(x,x,x,x),(x,34,120,99),(48,83,x,33)] do
+      IO.println s!"aprs91 {a} {b} {c} {d} {(Radio.Field.unpack a b c d).getD 99999999}"
+  for a in ([none,some (-500),some 0,some 100,some 50000] : List (Option Int)) do
+    for l in ([none,some (-500),some 0,some 100] : List (Option Int)) do
+      for h in ([none,some 0,some 100,some 49999] : List (Option Int)) do
+        IO.println s!"altFilter {a.getD 999999} {l.getD 999999} {h.getD 999999} {Radio.Field.accepts a l h}"
+  for now in [0,1,1000,15000,16001] do
+    for stamp in [0,1,now-1,now,now+1] do
+      for n in [0,1,999,1000,15000,60000] do
+        IO.println s!"reportDelay {now} {stamp} {n} {(Radio.Field.delay now stamp n).getD 999999}"
+  for r in [0,8000,44100,48000,1024000,2000000,64000000] do
+    for n in [0,1,2,r-1,r,r+1,2^32-1] do
+      IO.println s!"markerMs {n} {r} {(Radio.Field.marker n r).getD 9999999999}"
+  for m in [0,1,5,15,16] do
+    for t in [0,1,1999,2000,m*2000-1,m*2000,m*60000-1,m*60000,899999,900000] do
+      IO.println s!"activityCell {t} {m} {(Radio.Field.cell t m).getD 99}"
+  for c in [0,1,2,1024,1025] do
+    for n in [0,999,1000,1024000] do
+      for lost in [false,true] do
+        for slow in [false,true] do
+          for audio in [false,true] do
+            IO.println s!"rxIssue {c} {n} {lost} {slow} {audio} {Radio.Field.warning c n lost slow audio}"
+  for a in [0,99,100,120,199,200,201] do
+    for b in [0,100,101,140,200,201] do
+      IO.println s!"bandEdge {a} {b} {Radio.Field.intersects 100 200 a b}"
   for limit in [10000,12000,30000,60000,120000,300000,900000] do
     for now in [0,1,limit,limit+1,limit+2] do
       IO.println s!"freshFix {now} 1 {limit} {Radio.Tracking.fresh now 1 limit}"

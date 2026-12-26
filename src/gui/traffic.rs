@@ -4,7 +4,11 @@ use std::{io::Write, path::Path};
 #[derive(Default)]
 pub(super) struct Display {
     pub board: Board,
-    view: View,
+    pub(super) view: View,
+    pub(super) buffer: (u64, u64),
+    pub(super) replay: Option<u64>,
+    place: String,
+    watch_text: String,
     tab: usize,
     info: String,
     log_query: String,
@@ -14,12 +18,23 @@ pub(super) struct Display {
 const GREEN: Color32 = Color32::from_rgb(90, 235, 186);
 const SELECT: Color32 = Color32::from_rgb(255, 210, 77);
 const DIM: Color32 = Color32::from_rgb(114, 146, 152);
+// A text field must keep its popup open through focus, typing and edits.
+fn input_menu(ui: &mut Ui, label: &'static str, content: impl FnOnce(&mut Ui)) {
+    use egui::containers::menu::{MenuButton, MenuConfig};
+    MenuButton::new(label)
+        .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+        .ui(ui, content);
+}
+
 impl Display {
     pub fn restart(&mut self) {
         self.board = Board::default();
         self.board.locate(self.view.location());
         self.info.clear();
         self.view.selected.clear();
+        self.view.follow = false;
+        self.replay = None;
+        self.buffer = (0, 0);
         self.view.pan = [0.; 2];
     }
     pub fn compact(&mut self, ui: &mut Ui) -> bool {
@@ -43,7 +58,12 @@ impl Display {
         })
         .clicked()
     }
-    pub fn full(&mut self, ui: &mut Ui, dir: &Path) -> bool {
+    pub fn full(
+        &mut self,
+        ui: &mut Ui,
+        dir: &Path,
+        places: &mut std::collections::BTreeMap<String, (f64, f64)>,
+    ) -> bool {
         let mut close = false;
         let mapped = self.board.mapped();
         ui.horizontal_wrapped(|ui| {
@@ -117,7 +137,20 @@ impl Display {
                 .id_salt(("reports", self.page))
                 .show(ui, |ui| {
                     for r in rows.into_iter().skip(self.page * 50).take(50) {
-                        ui.small(&r.utc);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(&r.utc);
+                            if crate::monitor::report_delay(
+                                self.buffer.0,
+                                r.sample_ms,
+                                self.buffer.1,
+                            )
+                            .is_some()
+                                && ui.small_button("Replay audio").clicked()
+                            {
+                                self.replay = Some(r.sample_ms);
+                                close = true;
+                            }
+                        });
                         if self.board.weather() && matches_area(&self.view.codes, &r.message) {
                             ui.colored_label(SELECT, format!("Area match  {}", r.message));
                         } else {
@@ -131,6 +164,47 @@ impl Display {
         let v = &mut self.view;
         if self.tab == 3 {
             ui.heading("Manual receiver location");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.place)
+                        .char_limit(40)
+                        .desired_width(125.)
+                        .hint_text("Location name"),
+                );
+                if ui
+                    .add_enabled(
+                        !self.place.trim().is_empty()
+                            && v.location().is_some()
+                            && places.len() < 32
+                            && !places.contains_key(self.place.trim()),
+                        egui::Button::new("Save location"),
+                    )
+                    .clicked()
+                {
+                    places.insert(self.place.trim().to_string(), v.location().unwrap());
+                    self.place.clear();
+                }
+                if !places.is_empty() {
+                    ui.menu_button("Saved locations", |ui| {
+                        let mut remove = None;
+                        for (name, (a, b)) in places.iter() {
+                            ui.horizontal(|ui| {
+                                if ui.button(name).clicked() {
+                                    v.lat = a.to_string();
+                                    v.lon = b.to_string();
+                                    ui.close();
+                                }
+                                if ui.small_button("Remove").clicked() {
+                                    remove = Some(name.clone());
+                                }
+                            });
+                        }
+                        if let Some(key) = remove {
+                            places.remove(&key);
+                        }
+                    });
+                }
+            });
             ui.label("Optional decimal degrees. Use negative values for south and west.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Latitude");
@@ -146,6 +220,7 @@ impl Display {
                 ui.label("Latitude must be within 90 degrees and longitude within 180.");
             }
             self.board.locate(v.location());
+            v.follow = false;
             v.pan = [0.; 2];
         } else if self.tab == 1 {
             ui.horizontal_wrapped(|ui| {
@@ -165,6 +240,25 @@ impl Display {
                         }
                     });
                 ui.checkbox(&mut v.reverse, "Reverse");
+                input_menu(ui, "Watchlist", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.watch_text)
+                                .desired_width(134.)
+                                .char_limit(32)
+                                .hint_text("Callsign or ID"),
+                        );
+                        if ui.button("Add").clicked() {
+                            let s = self.watch_text.trim().to_ascii_uppercase();
+                            if !s.is_empty() && v.watch.len() < 64 && !v.watch.contains(&s) {
+                                v.watch.push(s);
+                                self.watch_text.clear();
+                            }
+                        }
+                    });
+                    v.watch
+                        .retain(|s| !ui.small_button(format!("Remove {s}")).clicked());
+                });
             });
         } else {
             ui.horizontal_wrapped(|ui| {
@@ -175,10 +269,45 @@ impl Display {
                     v.zoom(1)
                 }
                 if ui.button("Recenter").clicked() {
+                    v.follow = false;
                     v.pan = [0.; 2]
                 }
                 ui.label(format!("{} NM per ring", RINGS[v.ring]));
                 ui.checkbox(&mut v.labels, "Labels");
+                if self.board.air() {
+                    input_menu(ui, "Aircraft", |ui| {
+                        ui.label("Altitude in feet");
+                        for (title, field) in [("Min", &mut v.lower), ("Max", &mut v.upper)] {
+                            ui.horizontal(|ui| {
+                                ui.label(title);
+                                ui.add(
+                                    egui::TextEdit::singleline(field)
+                                        .desired_width(86.)
+                                        .char_limit(7),
+                                );
+                            });
+                        }
+                        if ui.button("Clear limits").clicked() {
+                            v.lower.clear();
+                            v.upper.clear();
+                        }
+                        ui.checkbox(&mut v.callsign, "Callsign");
+                        ui.checkbox(&mut v.altitude, "Altitude");
+                        ui.checkbox(&mut v.speed, "Ground speed");
+                        ui.checkbox(&mut v.trend, "Climb / descent");
+                    });
+                }
+                if !v.selected.is_empty() {
+                    ui.checkbox(&mut v.follow, "Follow");
+                    let list = &mut v.watch;
+                    if let Some(i) = list.iter().position(|s| s == &v.selected) {
+                        if ui.small_button("Stop watching ID").clicked() {
+                            list.remove(i);
+                        }
+                    } else if list.len() < 64 && ui.small_button("Watch ID").clicked() {
+                        list.push(v.selected.clone());
+                    }
+                }
                 // Each labeled combo opens a non-wrapping horizontal child in egui.
                 // Start a fresh row before the child can widen the chart on phones.
                 if ui.available_size_before_wrap().x < 268. {
@@ -224,6 +353,9 @@ impl Display {
         let h = (ui.available_height() - 104.).max(92.);
         let scene = self.board.scene(v, ui.available_width() as f64, h as f64);
         ui.small(&scene.summary);
+        if scene.invalid_limits {
+            ui.colored_label(SELECT, "Check the aircraft altitude limits");
+        }
         if self.tab == 3 {
             ui.label(&scene.center);
             if !scene.receiver && scene.air {
@@ -238,6 +370,21 @@ impl Display {
                             .text(format!("{name}  {nm:.1} NM")),
                     );
                 }
+                if ui.button("Export range CSV").clicked() {
+                    let file = dir.join(format!(
+                        "range-{}.csv",
+                        chrono::Utc::now().timestamp_millis()
+                    ));
+                    self.info = match std::fs::File::create_new(&file)
+                        .and_then(|mut f| f.write_all(&self.board.coverage()))
+                    {
+                        Ok(()) => format!("Saved {}", file.display()),
+                        Err(e) => e.to_string(),
+                    };
+                }
+                if !self.info.is_empty() {
+                    ui.small(&self.info);
+                }
                 if ui.button("Reset maxima").clicked() {
                     self.board.reset_range()
                 }
@@ -245,6 +392,9 @@ impl Display {
         } else if self.tab == 1 {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for r in &scene.rows {
+                    if r.watched {
+                        ui.colored_label(egui::Color32::LIGHT_BLUE, "Watching");
+                    }
                     let range = r.distance.map(|n| format!("{n:.1} NM")).unwrap_or_default();
                     if ui
                         .selectable_label(
@@ -339,6 +489,8 @@ impl Display {
                 DIM
             } else if m.id == v.selected {
                 SELECT
+            } else if m.watched {
+                egui::Color32::from_rgb(255, 151, 234)
             } else {
                 GREEN
             };
@@ -388,6 +540,13 @@ impl Display {
         }
         let per = v.radius() * 2. / f64::from(rect.width().min(h).max(1.));
         if response.dragged() {
+            if v.follow {
+                v.pan = [
+                    (scene.origin[0] - f64::from(rect.width()) / 2.) * per,
+                    (scene.origin[1] - f64::from(h) / 2.) * per,
+                ];
+                v.follow = false;
+            }
             let delta = response.drag_delta();
             v.pan[0] += delta.x as f64 * per;
             v.pan[1] += delta.y as f64 * per;
@@ -405,6 +564,7 @@ impl Display {
             }
         }
         if response.double_clicked() {
+            v.follow = false;
             v.pan = [0.; 2];
         } else if response.clicked()
             && let Some(tap) = response.interact_pointer_pos()
@@ -501,6 +661,78 @@ fn chart_pan_zoom_and_select_by_touch() {
 }
 
 #[test]
+fn tap_to_edit_altitude_and_watchlist_keeps_keyboard_focus() {
+    use crate::{decoder::Kind, signals::Batch};
+    use egui::{Event, Modifiers, PointerButton, RawInput, Rect, epaint::Shape};
+    let ctx = egui::Context::default();
+    let mut panel = Display::default();
+    panel.board.ingest(Box::new(Batch {
+        kind: Kind::Adsb,
+        now: 100,
+        valid: 0,
+        unique: 0,
+        rejected: 0,
+        tracks: Default::default(),
+        reports: Default::default(),
+    }));
+    let mut frame = |events| {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(472., 1024.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    panel.full(ui, Path::new("."), &mut Default::default());
+                });
+            },
+        )
+    };
+    let mut tap = |label: &str, dx: f32, value: &str| {
+        let _ = frame(vec![]);
+        let out = frame(vec![]);
+        let point = out
+            .shapes
+            .iter()
+            .find_map(|s| {
+                let Shape::Text(t) = &s.shape else {
+                    return None;
+                };
+                (t.galley.text() == label)
+                    .then_some(t.pos + t.galley.rect.center().to_vec2() + vec2(dx, 0.))
+            })
+            .unwrap_or_else(|| panic!("missing {label}"));
+        for pressed in [true, false] {
+            let _ = frame(vec![
+                Event::PointerMoved(point),
+                Event::PointerButton {
+                    pos: point,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        if !value.is_empty() {
+            let _ = frame(vec![]);
+            assert!(ctx.wants_keyboard_input(), "{label} lost focus after tap");
+            let _ = frame(vec![Event::Text(value.into())]);
+        }
+    };
+    tap("Aircraft", 0., "");
+    tap("Min", 44., "10000");
+    tap("Max", 44., "30000");
+    tap("Aircraft", 0., "");
+    tap("Targets", 0., "");
+    tap("Watchlist", 0., "");
+    tap("Callsign or ID", 0., "dal2143");
+    tap("Add", 0., "");
+    assert_eq!(panel.view.limits(), Some((Some(10000), Some(30000))));
+    assert_eq!(panel.view.watch, ["DAL2143"]);
+}
+
+#[test]
 fn full_chart_and_controls_fit_phone_width() {
     use crate::{
         decoder::Kind,
@@ -545,7 +777,7 @@ fn full_chart_and_controls_fit_phone_width() {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.spacing_mut().interact_size.y = 32.;
-                    display.full(ui, Path::new("."));
+                    display.full(ui, Path::new("."), &mut Default::default());
                 });
             },
         );

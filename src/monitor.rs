@@ -27,7 +27,30 @@ pub fn retry(attempt: u32) -> u64 {
 pub fn clamp_delay(wanted: u64, capacity: u64, available: u64) -> u64 {
     wanted.min(capacity).min(available)
 }
+pub(crate) fn report_delay(now: u64, stamp: u64, available: u64) -> Option<u32> {
+    let age = now.checked_sub(stamp)?;
+    (age < available).then(|| {
+        age.saturating_add(1000)
+            .min(available)
+            .min(u64::from(u32::MAX)) as u32
+    })
+}
 impl Shift {
+    pub fn available(&self) -> u64 {
+        #[cfg(any(feature = "audio", test))]
+        {
+            self.tapes
+                .values()
+                .filter(|t| t.hz > 0)
+                .map(|t| t.samples.len() as u64 * 1000 / u64::from(t.hz))
+                .max()
+                .unwrap_or(0)
+        }
+        #[cfg(not(any(feature = "audio", test)))]
+        {
+            0
+        }
+    }
     pub fn seek(&mut self, ms: u32, pause: bool) {
         self.delay_ms = ms.min(1000 * self.seconds);
         self.pause = pause;
@@ -204,6 +227,22 @@ impl Trigger {
         self.history.drain(..excess);
         Ok(())
     }
+}
+#[test]
+fn report_replay_uses_only_available_playback_history() {
+    let mut shift = Shift::default();
+    assert!(report_delay(1000, 999, shift.available()).is_none());
+    shift.clear(2);
+    let data: Vec<_> = (0..3000)
+        .map(|i| if i == 1500 { [1., -1.] } else { [0., 0.] })
+        .collect();
+    assert!(shift.feed("out", 1000, &data).is_none());
+    assert_eq!(shift.available(), 2000);
+    assert!(report_delay(3000, 1000, shift.available()).is_none());
+    shift.seek(report_delay(3000, 2500, shift.available()).unwrap(), false);
+    assert_eq!(shift.feed("out", 1000, &[[0., 0.]]).unwrap()[0], [1., -1.]);
+    shift.clear(0);
+    assert_eq!(shift.available(), 0);
 }
 #[test]
 fn delay_and_pause_never_mix_devices() {

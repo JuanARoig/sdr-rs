@@ -750,7 +750,14 @@ impl Channel {
         self.mixer.step = C::from_polar(1., -TAU * shift / self.channel.input as f32);
     }
     pub fn assistance(&self) -> (f32, String) {
-        (self.tracker.hz, self.listener.text().to_string())
+        (
+            self.tracker.hz,
+            self.detector
+                .dcs
+                .as_ref()
+                .and_then(|g| g.monitor())
+                .unwrap_or_else(|| self.listener.text().to_string()),
+        )
     }
     pub fn station(&self) -> Option<String> {
         self.detector

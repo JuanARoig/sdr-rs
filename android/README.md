@@ -33,7 +33,7 @@ The Android 15 emulator received 6,799,360 synthetic I/Q pairs at 2 MS/s through
 
 Select **Native SDR drivers** for HackRF, Airspy, Airspy HF+ or HydraSDR. Select a device and a supported sample rate, then press **Start** and allow access. Legacy HydraSDR devices may also appear in the Airspy list. Select the driver that matches the hardware. Use **RTL-SDR · USB** for a Nooelec NESDR SMArt v5.
 
-The four new drivers passed software checks and still need hardware tests. We tested [RTL-SDR on a Pixel 6 Pro](#pixel-6-pro-with-android-16) with v0.22.0.
+The four new drivers passed software checks and still need hardware tests. We tested [RTL-SDR on a Pixel 6 Pro](#pixel-6-pro-with-android-16) with v0.23.0.
 
 ## Upgrading
 
@@ -73,6 +73,8 @@ To inspect the player during a test, run `adb logcat | grep 'sdr-rs playback:'`.
 **v0.4.0, Android 15 ARM64 emulator.** The APK received live 99.9 MHz WFM over a private, Zstandard-compressed SDR++ connection to sdr-rs on macOS. The Mac owned the Nooelec USB receiver. Android showed 1.024 MS/s, PI `6FF2`, service `KISS99.9`, call sign `WKIS` and PTY 10 (Country). A second check used recorded I/Q over the same protocol. Both sessions ran with playback off.
 
 ### Pixel 6 Pro with Android 16
+
+**v0.23.0** played KISS99.9 clearly through the Pixel speaker with a Nooelec NESDR SMArt v5 over USB. We measured the spacing between two peaks without retuning and checked UTC timestamps on the waterfall. At 1090 MHz we followed aircraft, added and removed a callsign from the watchlist, filtered by altitude and searched ADS-B reports.
 
 **v0.22.0** played 99.9 FM clearly with a Nooelec NESDR SMArt v5 over USB. At 1090 MHz the ADS-B map showed live aircraft callsigns and projected tracks. We tested zooming, panning and selecting aircraft in portrait mode.
 

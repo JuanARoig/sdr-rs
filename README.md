@@ -29,7 +29,7 @@ On iPad, follow the [RTLBridge setup](ipad/README.md). For desktop and Android f
 
 Leave **Bias tee** off unless your equipment accepts DC power through the antenna cable.
 
-We tested v0.22.0 on a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) and an [11-inch M4 iPad Pro](ipad/README.md#tests) with a Nooelec NESDR SMArt v5 over USB. Both played 99.9 FM clearly and tracked live ADS-B traffic at 1090 MHz. On iPad, entering receiver coordinates enabled distance and bearing. Clearing them restored the estimated traffic center.
+We tested v0.23.0 with a Nooelec NESDR SMArt v5 over USB on a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) and an [11-inch M4 iPad Pro](ipad/README.md#tests). Both played 99.9 FM clearly and tracked aircraft via ADS-B at 1090 MHz. We also tested spectrum measurements, waterfall timestamps, watchlists and altitude filters.
 
 ## Build from source
 
@@ -44,6 +44,8 @@ Install stable Rust and the [desktop dependencies](docs/v0.10.0.md#desktop-build
 [Tuning and decoders](docs/v0.21.0.md)
 
 [Tracking, reports and DCS](docs/v0.22.0.md)
+
+[Spectrum measurements, antenna comparison and recording markers](docs/v0.23.0.md)
 
 [Plugins](docs/plugins.md)
 

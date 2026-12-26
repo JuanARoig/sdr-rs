@@ -27,6 +27,31 @@ fn zones(lat: f64) -> i32 {
     let angle = 1. - (1. - (std::f64::consts::PI / 30.).cos()) / lat.to_radians().cos().powi(2);
     (std::f64::consts::TAU / angle.clamp(-1., 1.).acos()).floor() as i32
 }
+/// ADS-B TC 28, subtype 1. Mode A has four interleaved octal digits.
+pub(crate) fn squawk(field: u32) -> u16 {
+    let digit = |bit: u32| {
+        (((field >> bit) & 1) | ((field >> (bit - 2) & 1) << 1) | ((field >> (bit - 4) & 1) << 2))
+            as u16
+    };
+    digit(11) * 1000 + digit(5) * 100 + digit(12) * 10 + digit(4)
+}
+
+/// Local surface CPR is only meaningful near a known receiver.
+/// Do not use the airborne traffic estimate to resolve the ambiguity.
+#[cfg(any(feature = "gui", target_os = "ios", test))]
+pub(crate) fn ground_fix((y, x, odd): (u32, u32, bool), (lat, lon): Position) -> Option<Position> {
+    let resolve = |home: f64, n: i32, code: u32| {
+        let step = 90. / f64::from(n.max(1));
+        let fraction = f64::from(code) / 131072.;
+        step * ((home / step - fraction + 0.5).floor() + fraction)
+    };
+    let north = resolve(lat, 60 - i32::from(odd), y);
+    if north.abs() > 90. {
+        return None;
+    }
+    let east = resolve(lon, zones(north) - i32::from(odd), x);
+    Some((north, (east + 180.).rem_euclid(360.) - 180.))
+}
 fn global(e: (u32, u32), o: (u32, u32), odd: bool) -> Option<Position> {
     let norm = |x: u32| x as f64 / 131072.;
     let j = (59. * norm(e.0) - 60. * norm(o.0) + 0.5).floor() as i32;
@@ -91,7 +116,49 @@ impl Air {
                     .trim()
                     .into();
             }
+            5..=8 => {
+                t.surface = Some((f(54, 17), f(71, 17), f(53, 1) != 0));
+                t.ground = true;
+                t.alt = "Surface".into();
+                let m = f(37, 7);
+                t.speed = match m {
+                    1 => Some(0.),
+                    2..=8 => Some(f64::from(m - 1) / 8.),
+                    9..=12 => Some(1. + f64::from(m - 9) / 4.),
+                    13..=38 => Some(2. + f64::from(m - 13) / 2.),
+                    39..=93 => Some(f64::from(m - 24)),
+                    94..=108 => Some(70. + 2. * f64::from(m - 94)),
+                    109..=123 => Some(100. + 5. * f64::from(m - 109)),
+                    _ => None,
+                };
+                if f(44, 1) == 1 {
+                    t.course = Some(f64::from(f(45, 7)) * 360. / 128.);
+                }
+                if let Some(k) = t.speed {
+                    t.motion = format!("{k:.1} kt ground");
+                }
+                self.pairs.retain(|p| p.0 != id);
+            }
+            28 if f(37, 3) == 1 => {
+                let status = [
+                    "No emergency",
+                    "General emergency",
+                    "Medical",
+                    "Minimum fuel",
+                    "No communications",
+                    "Unlawful interference",
+                    "Downed aircraft",
+                    "Reserved",
+                ][f(40, 3) as usize];
+                let code = f(43, 13);
+                t.status = if code == 0 {
+                    status.to_string()
+                } else {
+                    format!("Squawk {:04}   {status}", squawk(code))
+                };
+            }
             9..=18 | 20..=22 => {
+                t.airborne = true;
                 let alt = f(40, 12);
                 if f(32, 5) >= 20 {
                     t.feet = Some((alt as f64 / 0.3048).round() as i32);
@@ -121,6 +188,7 @@ impl Air {
                 self.pairs.push_back((id, odd, self.time, coord.0, coord.1));
             }
             19 => {
+                t.airborne = true;
                 let sub = f(37, 3);
                 if !(1..=4).contains(&sub) {
                     return None;
@@ -215,4 +283,26 @@ mod tests {
         assert_eq!(t.course.unwrap().round(), 183.);
         assert!(a.rejected > 0);
     }
+}
+
+#[test]
+fn aircraft_status_and_ground_vectors() {
+    assert_eq!(squawk(0xaaa), 7700);
+    assert_eq!(squawk(0x010), 1);
+    let mut air = Air::default();
+    let mut m = [0u8; 14];
+    m[4] = (28 << 3) | 1;
+    m[5] = 0x2a;
+    m[6] = 0xaa;
+    assert_eq!(
+        air.report(&m).unwrap().status,
+        "Squawk 7700   General emergency"
+    );
+    m[4] = 5 << 3;
+    m[5] = 16;
+    m[6] = 0;
+    let t = air.report(&m).unwrap();
+    assert!(t.ground && t.pos.is_none());
+    assert_eq!(ground_fix((0, 0, false), (0.12, 0.1)), Some((0., 0.)));
+    assert_eq!(ground_fix((0, 0, true), (0., 0.)), Some((0., 0.)));
 }

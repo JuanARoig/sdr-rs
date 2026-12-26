@@ -87,7 +87,14 @@ final class Receiver: ObservableObject {
   @Published var state: UInt32 = 0
   @Published var level: Float = -140
   @Published var samples: UInt64 = 0
+  @Published var issue = ""
   @Published var station = ""
+  var timestamps = false
+  func canReplay(_ stamp: UInt64) -> Bool {
+    guard state == 2, sampleRate > 0 else { return false }
+    let now = samples * 1000 / UInt64(sampleRate)
+    return now >= stamp && now - stamp < data.audio_ms
+  }
   @Published var message = ""
   @Published var trace = Trace()
   @Published var recording: URL?
@@ -115,7 +122,7 @@ final class Receiver: ObservableObject {
     return source == 0 ? "USB live" : (source == 1 ? "Demo" : "Replay")
   }
 
-  func start(replay: URL? = nil, replayCenter: Int? = nil, audio: Bool = true, retrying: Bool = false) {
+  func start(replay: URL? = nil, replayCenter: Int? = nil, marker: UInt32 = 0, audio: Bool = true, retrying: Bool = false) {
     if !retrying { retry.cancel() }
     guard !active else { return }
     data = Readout()
@@ -143,7 +150,7 @@ final class Receiver: ObservableObject {
     }
     let ok: Bool
     if let url = replay {
-      ok = url.path.withCString { sdr_begin(2, dial, audio, $0) }
+      ok = url.path.withCString { sdr_begin_at(2, dial, audio, $0, marker) }
     } else {
       if source >= 3 {
         ok = address.withCString { sdr_begin(UInt32(source), dial, audio, $0) }
@@ -271,7 +278,11 @@ final class Receiver: ObservableObject {
       if stats != diagnostic { diagnostic = stats }
       secondaryLevel = data.second_level
       let row = withUnsafeBytes(of: &data.bins) { Array($0.bindMemory(to: Float.self)) }
-      trace.push(row, samples: data.samples)
+      trace.push(row, samples: data.samples, timestamps: timestamps)
+      let warning = withUnsafeBytes(of: &data.issue) {
+        String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+      }
+      if issue != warning { issue = warning }
       level = data.level.isFinite ? data.level : -140
       station = withUnsafeBytes(of: &data.station) {
         String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
@@ -323,6 +334,9 @@ struct ReceiverView: View {
   @State private var showTraffic = false
   @State private var showBand = false
   @State private var tracking = TrafficOptions()
+  @AppStorage("plan") private var plan = 7
+  @AppStorage("timestamps") private var timestamps = false
+  @AppStorage("measure") private var measure = false
   @State private var showBookmarks = false
   @State private var showRecordings = false
   @State private var showReplay = false
@@ -426,6 +440,7 @@ struct ReceiverView: View {
 
   @State private var remainingSpace: Int?
   private var receiverOptions: some View {
+    ScrollView {
     VStack(alignment: .leading, spacing: 16) {
       Text("Receiver").font(.headline)
       LabeledContent("Decoder") {
@@ -446,6 +461,7 @@ struct ReceiverView: View {
         LabeledContent("DCS") {
           Picker("DCS", selection: $rx.dcs) {
             Text("Off").tag(Int16(0))
+            Text("Monitor").tag(Int16(512))
             ForEach(TrafficOptions.codes, id: \.self) { code in
               Text(String(format: "%03oN", Int(code))).tag(code)
               Text(String(format: "%03oI", Int(code))).tag(-code)
@@ -469,7 +485,33 @@ struct ReceiverView: View {
         Text("Audio \(bytes / 192000 / 60) min   I/Q \(bytes / max(1, rx.sampleRate) / 8 / 60) min")
       }
       if rx.active { Text(rx.diagnostic).font(.caption.monospacedDigit()) }
-    }.padding().frame(idealWidth: 340)
+      DisclosureGroup("Spectrum") {
+        LabeledContent("Band plan") {
+          Picker("Band plan", selection: $plan) {
+            Text("Off").tag(-1)
+            ForEach(TrafficOptions.plans.indices, id: \.self) { i in
+              Text(TrafficOptions.plans[i]).tag(i)
+            }
+          }.labelsHidden().pickerStyle(.menu)
+        }
+        Toggle("Measure two points", isOn: $measure)
+        Toggle("Waterfall time (UTC)", isOn: $timestamps)
+      }
+      DisclosureGroup("Compare antennas") {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          let result: String = tracking.read(10, -1) ?? ""
+          Text(result).font(.caption.monospacedDigit())
+        }
+        HStack {
+          ForEach(["A", "B"], id: \.self) { slot in
+            Button("Measure " + slot) { _ = tracking.data(10, slot == "A" ? 0 : 1) }.disabled(rx.state != 2)
+          }
+          Button("Cancel") { _ = tracking.data(10, 2) }
+        }
+        Text("Use the same frequency and gain for both 30-second measurements.").font(.caption)
+      }
+    }.padding()
+    }.frame(idealWidth: 360, idealHeight: 600)
     .task {
       repeat {
         remainingSpace = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
@@ -582,17 +624,20 @@ struct ReceiverView: View {
         }
         Button("Cancel", role: .cancel) {}
       }
-      .fullScreenCover(isPresented: $showTraffic) { TrafficPanel(options: $tracking, weather: rx.decoder == 2) }
+      .fullScreenCover(isPresented: $showTraffic) { TrafficPanel(options: $tracking, weather: rx.decoder == 2, rx: rx) }
       .sheet(isPresented: $showBand) { OccupancyPanel() }
       .sheet(isPresented: $showHelp) { help }
       .sheet(isPresented: $showBookmarks) { Bookmarks(rx: rx) }
       .sheet(isPresented: $showRecordings) { Recordings(rx: rx) }
+      .onChange(of: timestamps, initial: true) { rx.timestamps = timestamps }
       .onChange(of: history) { rx.clipEnd = 0; rx.clipLength = 0; configureHistory() }
       .onChange(of: historyIQ) { configureHistory() }
       .onChange(of: rx.state) { _, state in
         if state == 2 {
           tracking.pan = [0, 0]
           tracking.selected = ""
+          tracking.follow = false
+          _ = tracking.data(13)
           configureHistory()
         }
         if state == 0 && rx.source == 2 { rx.source = 0 }
@@ -799,6 +844,7 @@ struct ReceiverView: View {
       Circle().fill(rx.state == 2 && rx.samples > 0 ? accent : .secondary).frame(
         width: 9, height: 9)
       Text(rx.status)
+      if rx.state == 2 && !rx.issue.isEmpty { Text(rx.issue).foregroundStyle(.orange) }
       if !rx.station.isEmpty { Text(rx.station).foregroundStyle(accent).bold() }
       Spacer()
       Text(String(format: "%.3f MS/s",Double(rx.sampleRate)/1e6))
@@ -841,6 +887,7 @@ struct ReceiverView: View {
         Button("I/Q", systemImage: "record.circle") { rx.record(baseband: true) }
       }.buttonStyle(.bordered).disabled(rx.state != 2)
     } else {
+      Button("Mark", systemImage: "bookmark") { _ = sdr_mark() }
       Button("End recording") { rx.record(baseband: false) }.tint(.red)
     }
   }

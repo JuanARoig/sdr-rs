@@ -108,6 +108,10 @@ struct Excursion {
 #[derive(Default)]
 pub(super) struct Tools {
     pub health: crate::engine::Health,
+    pub audio_ms: u64,
+    pub monitor: crate::reception::Monitor,
+    pub jump: Option<(PathBuf, u32)>,
+    marks: Vec<u32>,
     pub floor: Option<f32>,
     pub field: super::field::Panel,
     pub channel_hz: Vec<Option<u64>>,
@@ -250,6 +254,24 @@ impl Tools {
                             .clicked()
                     {
                         self.selected = Some(file.clone());
+                        self.marks.clear();
+                        if file
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+                        {
+                            let side = file.with_extension("wav.marks");
+                            if side
+                                .metadata()
+                                .is_ok_and(|m| m.is_file() && m.len() <= 4096)
+                                && let Ok(s) = fs::read_to_string(side)
+                            {
+                                self.marks = s
+                                    .lines()
+                                    .take(256)
+                                    .filter_map(|line| line.parse().ok())
+                                    .collect();
+                            }
+                        }
                         self.target = file
                             .with_file_name(format!("copy-{name}"))
                             .display()
@@ -272,7 +294,27 @@ impl Tools {
             ui.label("Open under Satellite and KG-STV images");
             return Ok(None);
         }
+        if !self.marks.is_empty() {
+            egui::ComboBox::from_label("Jump to marker")
+                .selected_text(format!("{:.2} s", self.start as f64 / 1000.))
+                .show_ui(ui, |ui| {
+                    for (i, &ms) in self.marks.iter().enumerate() {
+                        if ui
+                            .selectable_value(
+                                &mut self.start,
+                                u64::from(ms),
+                                format!("{}   {:.2} s", i + 1, ms as f64 / 1000.),
+                            )
+                            .clicked()
+                        {
+                            self.end = 0;
+                        }
+                    }
+                });
+        }
         if ui.add_enabled(!live, Button::new("Open as I/Q")).clicked() {
+            self.jump =
+                (self.start > 0).then(|| (src.clone(), self.start.min(u64::from(u32::MAX)) as u32));
             return Ok(Some(src));
         }
         if src.extension().is_some_and(|x| x == "sigmf-meta") {
@@ -314,8 +356,28 @@ impl Tools {
                 dest.extension().is_some_and(|e| e == "wav"),
                 "Choose a WAV name"
             );
+            let marks = src.with_extension("wav.marks");
+            let moved = dest.with_extension("wav.marks");
+            ensure!(
+                !moved.try_exists()?,
+                "A marker file already exists for the new name"
+            );
+            let attached = marks.try_exists()?;
+            if attached {
+                ensure!(
+                    marks.symlink_metadata()?.is_file(),
+                    "Expected a regular marker file"
+                );
+            }
             fs::hard_link(&src, &dest)?;
+            if attached && let Err(e) = fs::hard_link(&marks, &moved) {
+                let _ = fs::remove_file(&dest);
+                return Err(e.into());
+            }
             fs::remove_file(src)?;
+            if attached {
+                fs::remove_file(marks)?;
+            }
             self.list(dir)?;
         } else if ui
             .add_enabled(!live, Button::new("Export selection"))
@@ -477,6 +539,9 @@ impl Radio {
     pub(super) fn archive_ui(&mut self, ui: &mut Ui) {
         let live = self.session.is_some();
         let dir = PathBuf::from(&self.prefs.record_dir);
+        if self.recording != Paths::default() && ui.button("Mark recording").clicked() {
+            self.send(Control::MarkRecording);
+        }
         ui.collapsing("Recording browser", |ui| {
             match self.tools.browser(ui, &dir, live) {
                 Err(e) => self.note = e.to_string(),
@@ -627,6 +692,17 @@ impl Radio {
                 "Throughput {:.2} Mbit/s   reconnect attempts {}",
                 self.throughput, self.tools.attempt
             ));
+            ui.collapsing("Compare antennas",|ui|{
+                ui.small("Main channel, 30 seconds each. Use the same frequency, mode and gain. Range needs receiver coordinates.");
+                let m=&mut self.tools.monitor.survey;
+                ui.horizontal_wrapped(|ui|{
+                    for (i,name) in ["Measure A","Measure B"].iter().enumerate(){
+                        if ui.add_enabled(self.session.is_some()&&!m.running(),Button::new(*name)).clicked(){m.begin(i);}
+                    }
+                    if m.running() && ui.button("Cancel").clicked(){m.begin(2);}
+                });
+                ui.label(m.summary());
+            });
             let h = self.tools.health;
             ui.label(format!(
                 "Near full scale {} I/Q pairs   reported lost {}",

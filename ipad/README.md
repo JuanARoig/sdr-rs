@@ -57,6 +57,8 @@ Run `bash ipad/check.sh` to check the C transport with a mock driver and build u
 
 ## Tests
 
+On an 11-inch M4 iPad Pro, v0.23.0 played KISS99.9 clearly through a Nooelec NESDR SMArt v5 over USB with RTLBridge. In the final 95-second FM test, the receiver reported zero lost I/Q samples and zero missing or dropped audio frames. We checked the FM Broadcast label, measured two peaks without retuning and verified UTC timestamps on the waterfall. At 1090 MHz we followed a live aircraft, added it to the watchlist, filtered by altitude and hid ground speed on the map.
+
 On an 11-inch M4 iPad Pro, v0.22.0 played 99.9 FM clearly with a Nooelec NESDR SMArt v5 over USB through RTLBridge. At 1090 MHz we tracked live ADS-B aircraft, zoomed the map and checked the projected track of a selected aircraft. Entering receiver coordinates enabled distance and bearing. Clearing them restored the estimated traffic center.
 
 On an 11-inch M4 iPad Pro, v0.21.0 played 99.9 FM and NOAA Weather Radio at 162.550 MHz clearly with a Nooelec NESDR SMArt v5. The receiver also decoded ADS-B at 1090 MHz.

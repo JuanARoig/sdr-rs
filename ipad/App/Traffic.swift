@@ -5,6 +5,10 @@ struct TrafficOptions: Encodable {
   var ring = 7, minutes = 1, trail = 8, sort = 4
   var pan = [0.0, 0.0]
   var selected = "", query = "", codes = "", lat = "", lon = ""
+  var callsign = true, altitude = true, speed = true, trend = true
+  var lower = "", upper = "", follow = false
+  var watch = [String]()
+  static let plans: [String] = TrafficOptions().read(11) ?? []
   var labels = true, reverse = false, selected_only = false
 
   func data(_ action: UInt32, _ width: Double = 0, _ height: Double = 0) -> Data? {
@@ -31,6 +35,7 @@ struct TrafficOptions: Encodable {
 private struct Target: Decodable, Identifiable {
   let id, name, detail: String
   let point: [Double]?
+  let watched: Bool
 }
 private struct Symbol: Decodable {
   let id, label: String
@@ -38,7 +43,7 @@ private struct Symbol: Decodable {
   let corner, vector: [Double]?
   let direction: Double?
   let trail: [[Double]]
-  let faded: Bool
+  let faded, watched: Bool
   var labelWidth: Double { Double(label.split(separator: "\n").map(\.count).max() ?? 0) * 8 + 8 }
 }
 private struct Plot: Decodable {
@@ -46,17 +51,19 @@ private struct Plot: Decodable {
   let origin, range: [Double]
   let spacing: Double
   let center, summary: String
-  let receiver, air, highlight: Bool
+  let receiver, air, highlight, invalid_limits: Bool
 }
 private struct ReportLine: Decodable {
   let utc, message: String
   let matched: Bool
+  let stamp: UInt64
 }
 
 private func point(_ p: [Double]) -> CGPoint { CGPoint(x: p[0], y: p[1]) }
 
 private struct Chart: View {
   var plot: Plot
+  var size: CGSize
   @Binding var options: TrafficOptions
   @State private var start: [Double]?
 
@@ -81,7 +88,7 @@ private struct Chart: View {
     if plot.receiver { dot(center, 3, .white) }
     for t in plot.marks {
       let p = point(t.pos)
-      let ink: Color = t.faded ? .gray : t.id == options.selected ? .yellow : .mint
+      let ink: Color = t.faded ? .gray : t.id == options.selected ? .yellow : t.watched ? .pink : .mint
       for old in t.trail { dot(point(old), 1.7, .gray) }
       if let end = t.vector { line([p, point(end)], ink, 2) }
       if let a = t.direction {
@@ -122,9 +129,13 @@ private struct Chart: View {
       }
       .gesture(DragGesture().onChanged { value in
         guard plot.spacing > 0, TrafficOptions.rings.indices.contains(options.ring) else { return }
-        let origin = start ?? options.pan
-        if start == nil { start = origin }
         let unit = TrafficOptions.rings[options.ring] / plot.spacing
+      if options.follow {
+        options.pan = [(plot.origin[0]-size.width/2)*unit, (plot.origin[1]-size.height/2)*unit]
+        options.follow = false
+      }
+      let origin = start ?? options.pan
+      if start == nil { start = origin }
         options.pan = [origin[0]+value.translation.width*unit, origin[1]+value.translation.height*unit]
       }.onEnded { _ in start = nil })
       .simultaneousGesture(MagnifyGesture().onEnded { gesture in
@@ -136,6 +147,10 @@ private struct Chart: View {
 struct TrafficPanel: View {
   @Binding var options: TrafficOptions
   var weather: Bool
+  let rx: Receiver
+  @State private var places = UserDefaults.standard.dictionary(forKey: "receiverLocations") as? [String:[String]] ?? [:]
+  @State private var location = ""
+  @State private var watchID = ""
   @Environment(\.dismiss) private var dismiss
   @State private var tab = 0
   @State private var chartSize = CGSize(width: 1, height: 1)
@@ -160,13 +175,17 @@ struct TrafficPanel: View {
           TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             if let plot: Plot = options.read(0, chartSize.width, chartSize.height) {
               Text(plot.summary.isEmpty ? "Waiting for decoder" : plot.summary).font(.caption.monospacedDigit())
-              if tab == 0 { map(plot) }
+              if plot.invalid_limits { Text("Check the altitude limits in Targets").foregroundStyle(.orange) }
+            if tab == 0 { map(plot) }
               else if tab == 1 { targets(plot) }
               else { coverage(plot) }
             }
           }
         }
       }.padding(.horizontal)
+      .onAppear { options.watch = UserDefaults.standard.stringArray(forKey: "watchIDs") ?? [] }
+      .onChange(of: options.watch) { UserDefaults.standard.set(options.watch, forKey: "watchIDs") }
+      .onChange(of: places) { UserDefaults.standard.set(places, forKey: "receiverLocations") }
       .navigationTitle(weather ? "Weather reports" : "Radio tracking")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { Button("Done") { dismiss() } }
@@ -182,10 +201,18 @@ struct TrafficPanel: View {
           }
         }
         Button("Zoom in", systemImage: "plus.magnifyingglass") { options.zoom(1) }.labelStyle(.iconOnly)
-        Button("Recenter") { options.pan = [0,0] }
+        Button("Recenter") { options.follow = false; options.pan = [0,0] }
         Spacer()
         Menu("Display") {
           Toggle("Labels", isOn: $options.labels)
+          if plot.air {
+            Menu("Aircraft labels") {
+              Toggle("Callsign", isOn: $options.callsign)
+              Toggle("Altitude", isOn: $options.altitude)
+              Toggle("Ground speed", isOn: $options.speed)
+              Toggle("Climb / descent", isOn: $options.trend)
+            }
+          }
           // Explicit submenus keep the titles visible when SwiftUI flattens pickers.
           Menu(TrackMenu.historyTitle(options.trail)) {
             Picker("History dots", selection: $options.trail) {
@@ -204,12 +231,20 @@ struct TrafficPanel: View {
           Toggle("Predict selected only", isOn: $options.selected_only)
         }
       }
-      Chart(plot: plot, options: $options)
+      Chart(plot: plot, size: chartSize, options: $options)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { chartSize = $0 }
       Text("North up   \(plot.center)").font(.caption)
       if plot.air { Text("Altitude in hundreds of feet, + climb, − descent, speed in knots").font(.caption) }
       if let target = plot.rows.first(where: { $0.id == options.selected }) {
-        Text(target.detail).font(.callout.monospacedDigit())
+        HStack {
+          Text(target.detail).font(.callout.monospacedDigit())
+          Toggle("Follow", isOn: $options.follow).fixedSize()
+          if options.watch.contains(target.id) {
+            Button("Stop watching ID") { options.watch.removeAll { $0 == target.id } }
+          } else {
+            Button("Watch ID") { options.watch.append(target.id) }.disabled(options.watch.count >= 64)
+          }
+        }
       }
       if !options.query.isEmpty { Button("Clear filter “\(options.query)”") { options.query = "" } }
     }
@@ -223,6 +258,31 @@ struct TrafficPanel: View {
         }
         Button("Reverse order", systemImage: "arrow.up.arrow.down") { options.reverse.toggle() }.labelStyle(.iconOnly)
       }
+      if plot.air {
+        HStack {
+          Text("Altitude (ft)")
+          TextField("Minimum", text: $options.lower)
+          TextField("Maximum", text: $options.upper)
+          Button("Clear limits") { options.lower = ""; options.upper = "" }
+        }.textFieldStyle(.roundedBorder)
+      }
+      DisclosureGroup("Watchlist (\(options.watch.count))") {
+        HStack {
+          TextField("Callsign or ID", text: $watchID).textFieldStyle(.roundedBorder)
+          Button("Add") {
+            let id = watchID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if (1...32).contains(id.count) && !options.watch.contains(id) {
+              options.watch.append(id)
+              watchID = ""
+            }
+          }.disabled(options.watch.count >= 64)
+          Menu("Remove") {
+            ForEach(options.watch, id: \.self) { id in
+              Button(id) { options.watch.removeAll { $0 == id } }
+            }
+          }.disabled(options.watch.isEmpty)
+        }
+      }
       List(plot.rows) { t in
         Button {
           options.selected = t.id
@@ -231,7 +291,10 @@ struct TrafficPanel: View {
             options.pan = [(plot.origin[0]-p[0])*scale, (plot.origin[1]-p[1])*scale]
             tab = 0
           }
-        } label: { Text(t.detail).monospacedDigit() }
+        } label: {
+          if t.watched { Image(systemName: "star.fill").foregroundStyle(.pink) }
+          Text(t.detail).monospacedDigit()
+        }
       }
     }
   }
@@ -251,22 +314,47 @@ struct TrafficPanel: View {
         }
         Button("Clear position") { options.lat = ""; options.lon = ""; options.pan = [0,0] }
       }
+      Section("Saved locations on this iPad") {
+        HStack {
+          TextField("Location name", text: $location)
+          let name = location.trimmingCharacters(in: .whitespacesAndNewlines)
+          Button("Save") {
+            places[name] = [options.lat, options.lon]
+            location = ""
+          }.disabled(!plot.receiver || !(1...48).contains(name.count) || places.count >= 32 || places[name] != nil)
+        }
+        ForEach(places.keys.sorted(), id: \.self) { key in
+          HStack {
+            Button(key) {
+              if let pair = places[key], pair.count == 2 {
+                options.lat = pair[0]
+                options.lon = pair[1]
+                options.follow = false
+              }
+            }
+            Spacer()
+            Button("Remove", role: .destructive) { places[key] = nil }
+          }.buttonStyle(.borderless)
+        }
+      }
       if plot.receiver {
         Section("Farthest reception by direction") {
           ForEach(sectors.indices, id: \.self) { i in
             LabeledContent(sectors[i], value: String(format: "%.1f NM", plot.range[i]))
           }
+          Button("Save range CSV") { export(true, range: true) }
+          if !note.isEmpty { Text(note).font(.caption) }
           Button("Reset range") { _ = options.data(4) }
         }
       }
     }
   }
-  private func export(_ csv: Bool) {
+  private func export(_ csv: Bool, range: Bool = false) {
     var v = options
     v.query = search
-    let name = "Reports_\(Int(Date().timeIntervalSince1970 * 1000))." + (csv ? "csv" : "json")
+    let name = (range ? "Range_" : "Reports_") + "\(Int(Date().timeIntervalSince1970 * 1000))." + (csv ? "csv" : "json")
     do {
-      guard let bytes = v.data(csv ? 3 : 2) else { throw CocoaError(.fileWriteUnknown) }
+      guard let bytes = v.data(range ? 8 : csv ? 3 : 2) else { throw CocoaError(.fileWriteUnknown) }
       try bytes.write(to: URL.documentsDirectory.appending(path: name), options: .withoutOverwriting)
       note = "Saved \(name) in Files"
     } catch { note = error.localizedDescription }
@@ -287,7 +375,12 @@ struct TrafficPanel: View {
         let rows: [ReportLine] = reports()
         List(rows.indices, id: \.self) { i in
           VStack(alignment: .leading) {
-            Text(rows[i].utc).font(.caption)
+            HStack {
+              Text(rows[i].utc).font(.caption)
+              if rx.canReplay(rows[i].stamp) {
+                Button("Replay audio") { if sdr_report(rows[i].stamp) { dismiss() } }.buttonStyle(.borderless)
+              }
+            }
             if rows[i].matched { Label("Area match", systemImage: "bell.fill").foregroundStyle(.orange) }
             Text(rows[i].message).monospacedDigit().textSelection(.enabled)
           }
@@ -313,9 +406,20 @@ struct OccupancyPanel: View {
       Text("Share of observed time with squelch open").font(.caption)
       TimelineView(.periodic(from: .now, by: 1)) { _ in
         let rows = TrafficOptions.occupancy(minutes)
+        let bins: [String:[Int]] = TrafficOptions().read(9, Double(minutes)) ?? [:]
+        Text("Oldest first. Green is active, gray is quiet and gaps are unobserved.").font(.caption)
         List(rows.indices, id: \.self) { i in
           LabeledContent(String(format: "%.6f MHz", rows[i][0]/1e6),
                          value: String(format: "%.1f%%", rows[i][1])).monospacedDigit()
+          if let cells = bins[String(Int(rows[i][0]))] {
+            Canvas { g, size in
+              let w = size.width / 30
+              for (n, cell) in cells.enumerated() where cell > 0 {
+                let box = CGRect(x: CGFloat(n)*w, y: 0, width: max(1,w-1), height: size.height)
+                g.fill(Path(box), with: .color(cell == 2 ? .green : .gray))
+              }
+            }.frame(height: 8)
+          }
         }
       }.navigationTitle("Scan occupancy")
         .toolbar { Button("Done") { dismiss() } }

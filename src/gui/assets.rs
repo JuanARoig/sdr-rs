@@ -14,30 +14,7 @@ const COLORMAPS: &[&str] = &[
     include_str!("../../assets/colormaps/vivid.json"),
     include_str!("../../assets/colormaps/websdr.json"),
 ];
-const BANDPLANS: &[&str] = &[
-    include_str!("../../assets/bandplans/australia.json"),
-    include_str!("../../assets/bandplans/austria.json"),
-    include_str!("../../assets/bandplans/belgium.json"),
-    include_str!("../../assets/bandplans/brazil.json"),
-    include_str!("../../assets/bandplans/canada.json"),
-    include_str!("../../assets/bandplans/china.json"),
-    include_str!("../../assets/bandplans/france.json"),
-    include_str!("../../assets/bandplans/general.json"),
-    include_str!("../../assets/bandplans/germany-mobile-lte-bands.json"),
-    include_str!("../../assets/bandplans/germany-mobile-networks.json"),
-    include_str!("../../assets/bandplans/germany.json"),
-    include_str!("../../assets/bandplans/indonesia.json"),
-    include_str!("../../assets/bandplans/ireland.json"),
-    include_str!("../../assets/bandplans/italy.json"),
-    include_str!("../../assets/bandplans/netherlands.json"),
-    include_str!("../../assets/bandplans/qo-100.json"),
-    include_str!("../../assets/bandplans/republic-of-korea.json"),
-    include_str!("../../assets/bandplans/russia.json"),
-    include_str!("../../assets/bandplans/slovakia.json"),
-    include_str!("../../assets/bandplans/turkey.json"),
-    include_str!("../../assets/bandplans/united-kingdom.json"),
-    include_str!("../../assets/bandplans/usa.json"),
-];
+use crate::bandplans::BANDPLANS;
 use eframe::egui::Color32;
 use serde::Deserialize;
 

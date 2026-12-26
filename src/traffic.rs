@@ -8,7 +8,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 pub const RINGS: [f64; 11] = [0.25, 0.5, 1., 2., 5., 10., 20., 40., 80., 160., 320.];
-#[cfg(any(feature = "gui", test))]
 pub const SECTORS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 #[cfg(any(feature = "gui", test))]
 pub const SORT: [&str; 5] = ["Callsign", "Altitude", "Speed", "Distance", "Last heard"];
@@ -27,6 +26,14 @@ pub struct View {
     pub reverse: bool,
     pub codes: String,
     pub labels: bool,
+    pub callsign: bool,
+    pub altitude: bool,
+    pub speed: bool,
+    pub trend: bool,
+    pub follow: bool,
+    pub lower: String,
+    pub upper: String,
+    pub watch: Vec<String>,
     pub lat: String,
     pub lon: String,
 }
@@ -44,12 +51,40 @@ impl Default for View {
             reverse: false,
             codes: String::new(),
             labels: true,
+            callsign: true,
+            altitude: true,
+            speed: true,
+            trend: true,
+            follow: false,
+            lower: String::new(),
+            upper: String::new(),
+            watch: vec![],
             lat: String::new(),
             lon: String::new(),
         }
     }
 }
+pub(crate) fn in_band(alt: Option<i32>, low: Option<i32>, high: Option<i32>) -> bool {
+    (low.is_none() && high.is_none())
+        || alt.is_some_and(|a| low.is_none_or(|l| l <= a) && high.is_none_or(|h| a <= h))
+}
 impl View {
+    pub fn limits(&self) -> Option<(Option<i32>, Option<i32>)> {
+        let read = |s: &str| {
+            if s.trim().is_empty() {
+                Some(None)
+            } else {
+                s.trim().parse::<i32>().ok().map(Some)
+            }
+        };
+        let (l, h) = (read(&self.lower)?, read(&self.upper)?);
+        (!matches!((l,h),(Some(a),Some(b)) if a>b)).then_some((l, h))
+    }
+    fn watched(&self, t: &crate::signals::Track) -> bool {
+        self.watch.iter().take(64).any(|s| {
+            !s.is_empty() && (t.id.eq_ignore_ascii_case(s) || t.name.eq_ignore_ascii_case(s))
+        })
+    }
     pub fn location(&self) -> Option<Position> {
         let lat: f64 = self.lat.trim().parse().ok()?;
         let lon: f64 = self.lon.trim().parse().ok()?;
@@ -74,6 +109,7 @@ pub struct Row {
     pub distance: Option<f64>,
     pub bearing: Option<f64>,
     pub detail: String,
+    pub watched: bool,
     pub point: Option<Point>,
 }
 #[derive(Serialize)]
@@ -86,6 +122,7 @@ pub struct Mark {
     pub direction: Option<f64>,
     pub vector: Option<Point>,
     pub faded: bool,
+    pub watched: bool,
 }
 #[derive(Default, Serialize)]
 pub struct Scene {
@@ -100,6 +137,7 @@ pub struct Scene {
     pub mapped: bool,
     pub receiver: bool,
     pub air: bool,
+    pub invalid_limits: bool,
 }
 #[derive(Default)]
 pub struct Board {
@@ -252,6 +290,9 @@ pub fn matches_area(codes: &str, message: &str) -> bool {
         })
 }
 impl Board {
+    pub fn air(&self) -> bool {
+        self.data.as_ref().is_some_and(|b| b.kind == Kind::Adsb)
+    }
     pub fn mapped(&self) -> bool {
         self.data
             .as_ref()
@@ -291,6 +332,7 @@ impl Board {
         if b.kind == Kind::Adsb && self.estimate.is_none() {
             self.estimate = estimate_traffic(&b);
         }
+        Self::resolve_ground(&mut b, self.station);
         if let Some(home) = self.station {
             for t in &b.tracks {
                 if let Some(p) = t.pos
@@ -304,9 +346,43 @@ impl Board {
         }
         self.data = Some(b);
     }
+    pub fn coverage(&self) -> Vec<u8> {
+        let mut csv = String::from("direction,farthest_nm\r\n");
+        if self.station.is_some() {
+            for (name, nm) in SECTORS.iter().zip(self.sectors) {
+                csv += &format!("{name},{nm:.3}\r\n");
+            }
+        }
+        csv.into_bytes()
+    }
+    pub fn reports_seen(&self) -> u64 {
+        self.data.as_ref().map_or(0, |b| b.valid)
+    }
+    pub fn extent(&self) -> Option<f64> {
+        let station = self.station?;
+        let b = self.data.as_ref()?;
+        b.tracks
+            .iter()
+            .filter(|t| fresh(b.now, t.fix, 1000))
+            .filter_map(|t| t.pos)
+            .map(|p| course(station, p).0)
+            .reduce(f64::max)
+    }
+    fn resolve_ground(b: &mut Batch, station: Option<Position>) {
+        for t in &mut b.tracks {
+            if let Some(raw) = t.surface {
+                t.pos = station.and_then(|home| {
+                    crate::signals::ads::ground_fix(raw, home).filter(|p| course(home, *p).0 <= 40.)
+                });
+            }
+        }
+    }
     pub fn locate(&mut self, station: Option<Position>) {
         if self.station != station {
             self.station = station;
+            if let Some(b) = &mut self.data {
+                Self::resolve_ground(b, station);
+            }
             self.sectors = [0.; 8];
         }
     }
@@ -363,7 +439,7 @@ impl Board {
         let (then, n) = self.recent.front().copied().unwrap_or_default();
         let rate = (b.valid - n) as f64 * 1000. / (b.now - then).max(1000) as f64;
         out.mapped = self.mapped();
-        out.air = b.kind == Kind::Adsb;
+        out.air = self.air();
         out.highlight = self.weather()
             && self
                 .history
@@ -393,18 +469,33 @@ impl Board {
         }
         let scale = w.min(h).max(1.) / (2. * v.radius());
         out.spacing = v.radius() / 3. * scale;
-        let origin = [w / 2. + v.pan[0] * scale, h / 2. + v.pan[1] * scale];
+        let limits = v.limits();
+        out.invalid_limits = out.air && limits.is_none();
+        let q = v.query.trim().to_ascii_lowercase();
+        let mut tracks: Vec<_> = b
+            .tracks
+            .iter()
+            .filter(|t| !out.air || limits.is_some_and(|(l, h)| in_band(t.feet, l, h)))
+            .filter(|t| q.is_empty() || t.text().to_ascii_lowercase().contains(&q))
+            .collect();
+        let mut origin = [w / 2. + v.pan[0] * scale, h / 2. + v.pan[1] * scale];
+        if v.follow
+            && let Some((a, p)) = anchor.zip(
+                tracks
+                    .iter()
+                    .find(|t| t.id == v.selected)
+                    .and_then(|t| t.pos),
+            )
+        {
+            let (d, bearing) = course(a, p);
+            let delta = polar(d * scale, bearing);
+            origin = [w / 2. - delta[0], h / 2. - delta[1]];
+        }
         out.origin = origin;
         let project = |p: Position| {
             let (r, a) = course(anchor.unwrap_or(p), p);
             add(origin, polar(r * scale, a))
         };
-        let q = v.query.trim().to_ascii_lowercase();
-        let mut tracks: Vec<_> = b
-            .tracks
-            .iter()
-            .filter(|t| q.is_empty() || t.text().to_ascii_lowercase().contains(&q))
-            .collect();
         let name = |t: &&crate::signals::Track| {
             if t.name.is_empty() || b.kind == Kind::Aprs {
                 t.id.clone()
@@ -443,6 +534,7 @@ impl Board {
             out.rows.push(Row {
                 id: t.id.clone(),
                 name: name(t),
+                watched: v.watched(t),
                 alt: t.alt.clone(),
                 motion: t.motion.clone(),
                 age,
@@ -457,7 +549,7 @@ impl Board {
             }
         }
         // Reserve space for visible symbols first, then the selected label.
-        tracks.sort_by_key(|t| t.id != v.selected);
+        tracks.sort_by_key(|t| (t.id != v.selected, !v.watched(t)));
         for t in tracks {
             let Some(p) = t.pos else { continue };
             let pos = project(p);
@@ -486,7 +578,26 @@ impl Board {
                     .speed
                     .map(|k| format!("{k:03.0}"))
                     .unwrap_or_else(|| "---".into());
-                label += &format!("\n{alt}{trend} {speed}");
+                if !v.callsign {
+                    label.clear();
+                }
+                let mut row = String::new();
+                if v.altitude {
+                    row += if t.ground { "GND" } else { &alt };
+                }
+                if v.trend {
+                    row += trend;
+                }
+                if v.speed {
+                    row.push(' ');
+                    row += &speed;
+                }
+                if !row.trim().is_empty() {
+                    if !label.is_empty() {
+                        label.push('\n');
+                    }
+                    label.push_str(row.trim());
+                }
             }
             let trail = t
                 .trail
@@ -500,6 +611,7 @@ impl Board {
                 id: t.id.clone(),
                 pos,
                 label,
+                watched: v.watched(t),
                 corner: None,
                 trail,
                 direction,
@@ -510,7 +622,7 @@ impl Board {
         // Place the selected label first, after every visible prediction is known.
         for i in 0..out.marks.len() {
             let mark = &out.marks[i];
-            if !v.labels && mark.id != v.selected {
+            if mark.label.is_empty() || !v.labels && mark.id != v.selected {
                 continue;
             }
             let width = (mark.label.lines().map(str::len).max().unwrap_or(0) * 8 + 8) as f64;
@@ -587,6 +699,26 @@ impl Band {
             self.0.pop_front();
         }
     }
+    /// Oldest bucket first. No observations is distinct from observed silence.
+    pub(crate) fn cell(age: u64, minutes: u32) -> Option<usize> {
+        let width = u64::from(minutes.clamp(1, 15)) * 2000;
+        (age < 30 * width).then(|| 29 - (age / width) as usize)
+    }
+    pub fn timeline(&self, minutes: u32) -> BTreeMap<u64, [u8; 30]> {
+        let end = self.0.back().map_or(0, |s| s.end_ms);
+        let mut map = BTreeMap::new();
+        for o in self.0.iter().rev() {
+            let Some(bin) = Self::cell(end - o.end_ms, minutes) else {
+                break;
+            };
+            if o.samples == 0 {
+                continue;
+            }
+            let slot = &mut map.entry(o.hz).or_insert([0u8; 30])[bin];
+            *slot = (*slot).max(if o.busy > 0 { 2 } else { 1 });
+        }
+        map
+    }
     pub fn rows(&self, minutes: u32) -> Vec<(u64, f64)> {
         let end = self.0.back().map_or(0, |o| o.end_ms);
         let mut bins = BTreeMap::new();
@@ -636,6 +768,84 @@ mod tests {
             fix: 1000,
             ..Default::default()
         }
+    }
+    #[test]
+    fn filter_watch_follow_and_surface() {
+        let mut v = View {
+            selected: "A".into(),
+            watch: vec!["a".into()],
+            lower: "30000".into(),
+            upper: "34800".into(),
+            follow: true,
+            altitude: false,
+            callsign: false,
+            trend: false,
+            ..Default::default()
+        };
+        let mut board = Board::default();
+        let mut ground = flight("G", (0., 0.));
+        ground.pos = None;
+        ground.feet = None;
+        ground.ground = true;
+        ground.surface = Some((0, 0, false));
+        board.ingest(batch(
+            1200,
+            vec![flight("B", (1., 1.)), flight("A", (1., 1.5)), ground],
+        ));
+        let scene = board.scene(&v, 500., 300.);
+        let a = scene.marks.iter().find(|m| m.id == "A").unwrap();
+        assert_eq!(a.pos, [250., 150.]);
+        assert!(a.watched);
+        assert_eq!(a.label, "300");
+        assert_eq!(scene.rows.len(), 2);
+        v.upper = "10000".into();
+        assert!(board.scene(&v, 300., 300.).invalid_limits);
+        v.lower.clear();
+        v.upper.clear();
+        v.follow = false;
+        assert!(
+            board
+                .scene(&v, 300., 300.)
+                .rows
+                .iter()
+                .find(|r| r.id == "G")
+                .unwrap()
+                .point
+                .is_none()
+        );
+        board.locate(Some((0., 0.)));
+        v.lat = "0".into();
+        v.lon = "0".into();
+        assert_eq!(
+            board
+                .scene(&v, 300., 300.)
+                .rows
+                .iter()
+                .find(|r| r.id == "G")
+                .unwrap()
+                .distance,
+            Some(0.)
+        );
+        assert_eq!(
+            String::from_utf8(board.coverage()).unwrap().lines().count(),
+            9
+        );
+        board.locate(None);
+        assert!(board.extent().is_none());
+    }
+    #[test]
+    fn timeline_gaps_are_not_idle() {
+        let mut band = Band::default();
+        for (end_ms, busy) in [(0, 1), (2000, 0), (59999, 1), (60000, 0)] {
+            band.add(Observation {
+                hz: 1,
+                samples: 10,
+                busy,
+                end_ms,
+            });
+        }
+        let row = band.timeline(1)[&1];
+        assert_eq!((row[0], row[1], row[29]), (1, 0, 2));
     }
     #[test]
     fn north_up_true_bearing_date_line_and_range_reset() {

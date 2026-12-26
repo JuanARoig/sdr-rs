@@ -15,6 +15,7 @@ use std::{
 
 #[derive(Default)]
 struct Panel {
+    monitor: crate::reception::Monitor,
     board: crate::traffic::Board,
     band: crate::traffic::Band,
     reply: Option<std::ffi::CString>,
@@ -109,6 +110,24 @@ impl Dial {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sdr_begin(source: u32, dial: Dial, audio: bool, file: *const c_char) -> bool {
+    unsafe { sdr_begin_at(source, dial, audio, file, 0) }
+}
+#[unsafe(no_mangle)]
+extern "C" fn sdr_mark() -> bool {
+    apply(|p| p.send(Control::MarkRecording))
+}
+#[unsafe(no_mangle)]
+extern "C" fn sdr_report(stamp: u64) -> bool {
+    apply(|p| p.send(Control::ReplayReport(stamp)))
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_begin_at(
+    source: u32,
+    dial: Dial,
+    audio: bool,
+    file: *const c_char,
+    ms: u32,
+) -> bool {
     apply(|p| {
         ensure!(p.session.is_none(), "Wait for the receiver to stop");
         let input = match source {
@@ -145,7 +164,11 @@ unsafe extern "C" fn sdr_begin(source: u32, dial: Dial, audio: bool, file: *cons
             );
             settings.source.address = a.to_owned();
         }
+        settings.source.wav_start_ms = ms;
+        let mut monitor = std::mem::take(&mut p.monitor);
+        monitor.reset();
         *p = Panel {
+            monitor,
             rate,
             input: Some(input),
             mode: dial.mode,
@@ -369,6 +392,8 @@ pub struct Readout {
     image_height: u32,
     image_size: u32,
     hit: bool,
+    issue: [u8; 32],
+    audio_ms: u64,
 }
 
 fn text(dst: &mut [u8], s: &str) {
@@ -451,6 +476,9 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                 }
             }
             if let Some(d) = s.display.try_iter().last() {
+                p.monitor.update(&d, p.rate, Some(&p.board));
+                text(&mut out.issue, p.monitor.issue);
+                out.audio_ms = d.audio_ms;
                 out.delay = d.shift.0;
                 out.paused = d.shift.1;
                 out.preview = d.history_hz.unwrap_or(0) as u32;
@@ -476,7 +504,12 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                 out.second_level = d.levels.get(1).copied().unwrap_or(-140.);
                 out.level = d.levels.first().copied().unwrap_or(-140.);
                 let station = d.stations.first().and_then(|s| s.as_deref()).unwrap_or("");
-                text(&mut out.station, station);
+                let tone = d
+                    .assistance
+                    .first()
+                    .map(|a| a.1.as_str())
+                    .filter(|s| s.starts_with("DCS "));
+                text(&mut out.station, tone.unwrap_or(station));
             }
             if ended {
                 p.session = None;
@@ -772,6 +805,7 @@ unsafe extern "C" fn sdr_traffic(
         utc: &'a str,
         message: &'a str,
         matched: bool,
+        stamp: u64,
     }
     PANEL.with_borrow_mut(|p| {
         let result = match action {
@@ -785,6 +819,7 @@ unsafe extern "C" fn sdr_traffic(
                     .into_iter()
                     .map(|r| Line {
                         utc: &r.utc,
+                        stamp: r.sample_ms,
                         message: &r.message,
                         matched: p.board.weather()
                             && crate::traffic::matches_area(&v.codes, &r.message),
@@ -799,6 +834,38 @@ unsafe extern "C" fn sdr_traffic(
             5 => serde_json::to_vec(&p.band.rows(w as u32)),
             6 => serde_json::to_vec(crate::dcs::CODES),
             7 => serde_json::to_vec(&crate::traffic::RINGS),
+            8 => Ok(p.board.coverage()),
+            9 => serde_json::to_vec(&p.band.timeline(w as u32)),
+            10 => {
+                if w >= 0. {
+                    p.monitor.survey.begin(w as usize);
+                }
+                serde_json::to_vec(&p.monitor.survey.summary())
+            }
+            11 => {
+                #[derive(serde::Deserialize)]
+                struct PlanName {
+                    name: String,
+                }
+                serde_json::to_vec(
+                    &crate::bandplans::BANDPLANS
+                        .iter()
+                        .map(|s| {
+                            serde_json::from_str::<PlanName>(s)
+                                .map(|p| p.name)
+                                .unwrap_or_default()
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+            13 => {
+                p.board.locate(v.location());
+                Ok(vec![])
+            }
+            12 => match crate::bandplans::BANDPLANS.get(w as usize) {
+                Some(plan) => Ok(plan.as_bytes().to_vec()),
+                None => return std::ptr::null(),
+            },
             _ => return std::ptr::null(),
         };
         p.reply = result.ok().and_then(|s| std::ffi::CString::new(s).ok());
@@ -855,6 +922,21 @@ fn ipad_traffic_query_copies_selected_reports_and_plot() {
         assert!(s.contains("AAL321") && !s.contains("other"));
     }
     assert!(read(3).starts_with("utc,message"));
+    assert!(read(1).contains("\"stamp\":0"));
+    assert_eq!(read(8).lines().count(), 9);
+    assert_eq!(read(9), "{}");
+    let plans = serde_json::from_str::<Vec<String>>(&read(11)).unwrap();
+    assert_eq!(plans.len(), 22);
+    assert_eq!(plans[7], "General");
+    // The C bridge must serve the actual desktop plan, including names and boundaries.
+    for (i, expected) in crate::bandplans::BANDPLANS.iter().enumerate() {
+        let plan = unsafe { sdr_traffic(12, c"{}".as_ptr(), i as f64, 0.) };
+        assert!(!plan.is_null());
+        assert_eq!(
+            unsafe { CStr::from_ptr(plan) }.to_bytes(),
+            expected.as_bytes()
+        );
+    }
     assert_eq!(
         serde_json::from_str::<Vec<i16>>(&read(6)).unwrap(),
         crate::dcs::CODES

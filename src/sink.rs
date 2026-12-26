@@ -6,7 +6,7 @@ use rustfft::num_complex::Complex32 as C;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::BufWriter,
+    io::{BufWriter, Write},
     net::{ToSocketAddrs, UdpSocket},
     path::{Path, PathBuf},
 };
@@ -201,8 +201,12 @@ pub struct Meter {
     pub seconds: f64,
     pub peaks: [f32; 2],
 }
+pub(crate) fn marker_ms(frames: u32, rate: u32) -> Option<u64> {
+    (u64::from(frames.checked_sub(1)?) * 1000).checked_div(u64::from(rate))
+}
 #[derive(Default)]
 pub struct Recorders {
+    annotations: [Option<(PathBuf, File, u16)>; 2],
     peaks: [f32; 2],
     audio_parts: Series,
     iq_parts: Series,
@@ -315,6 +319,42 @@ impl Recorders {
         self.commit(paths, opts, audio, iq)
     }
 
+    /// Store offsets in each part's own sample clock, after silence gating and resampling.
+    pub(crate) fn mark(&mut self) -> Result<()> {
+        ensure!(self.active(), "No active WAV recording");
+        for (i, (wav, base, part)) in [
+            (&self.audio, &self.paths.audio, self.audio_parts.part),
+            (&self.iq, &self.paths.iq, self.iq_parts.part),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (Some(w), Some(base)) = (wav, base) else {
+                continue;
+            };
+            let ms = marker_ms(w.duration(), w.spec().sample_rate)
+                .context("Recording has no samples yet")?;
+            let path = if part == 0 {
+                base.clone()
+            } else {
+                base.with_extension(format!("part{:04}.wav", part + 1))
+            };
+            let side = path.with_extension("wav.marks");
+            let slot = &mut self.annotations[i];
+            if slot.as_ref().is_none_or(|(p, _, _)| *p != side) {
+                *slot = Some((
+                    side.clone(),
+                    File::create_new(&side).context("Cannot create marker file")?,
+                    0,
+                ));
+            }
+            let (_, file, count) = slot.as_mut().unwrap();
+            ensure!(*count < 256, "Marker limit reached for this WAV part");
+            writeln!(file, "{ms}")?;
+            *count += 1;
+        }
+        Ok(())
+    }
     pub(crate) fn paths(&self) -> &Paths {
         &self.paths
     }
@@ -330,6 +370,7 @@ impl Recorders {
         // even if finalizing one of the retired files reports an error.
         let mut retired = [None, None];
         if paths.audio != self.paths.audio {
+            self.annotations[0] = None;
             self.gate = SilenceGate::default();
             self.converter = (audio.is_some() && opts.audio_rate != AUDIO_RATE).then(|| {
                 crate::dsp::Resampler::new(
@@ -345,6 +386,7 @@ impl Recorders {
             retired[0] = std::mem::replace(&mut self.audio, audio);
         }
         if paths.iq != self.paths.iq {
+            self.annotations[1] = None;
             self.iq_parts = Series::new(opts.split_mib, &iq);
             retired[1] = std::mem::replace(&mut self.iq, iq);
         }
@@ -646,6 +688,77 @@ pub(crate) fn compare_rotation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn markers_seek_by_part_without_overwriting() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("sdr-marks-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("capture.wav");
+        let mut r = Recorders::default();
+        assert!(r.mark().is_err());
+        r.set(
+            Paths {
+                iq: Some(path.clone()),
+                audio: Some(dir.join("sound.wav")),
+            },
+            48000,
+        )?;
+        assert!(r.mark().is_err());
+        r.iq_parts.limit = 480;
+        let iq: Vec<_> = (0..576).map(|x| C::new(x as f32 / 1024., 0.)).collect();
+        r.write(&iq[..480], &[[0., 0.]; 480])?;
+        r.mark()?;
+        r.write(&iq[480..], &[[0., 0.]; 96])?;
+        r.mark()?;
+        r.set(Paths::default(), 48000)?;
+        for (file, expected) in [
+            (
+                "capture.wav.marks",
+                "9
+",
+            ),
+            (
+                "capture.part0002.wav.marks",
+                "1
+",
+            ),
+            (
+                "sound.wav.marks",
+                "9
+11
+",
+            ),
+        ] {
+            assert_eq!(std::fs::read_to_string(dir.join(file))?, expected);
+        }
+        let mut cfg = crate::source::SourceConfig {
+            kind: crate::source::Input::Wav,
+            address: path.to_string_lossy().into_owned(),
+            wav_start_ms: 9,
+            ..Default::default()
+        };
+        let mut reader = cfg.open()?;
+        let mut data = [C::default(); 64];
+        assert_eq!(reader.read(&mut data)?, 48);
+        assert_eq!(data[0], iq[432]);
+        cfg.wav_start_ms = 10;
+        assert!(cfg.open().is_err());
+        drop(reader);
+        let new = dir.join("other.wav");
+        std::fs::write(new.with_extension("wav.marks"), b"keep")?;
+        r.set(
+            Paths {
+                iq: Some(new.clone()),
+                audio: None,
+            },
+            48000,
+        )?;
+        r.write(&iq, &[])?;
+        assert!(r.mark().is_err());
+        r.set(Paths::default(), 48000)?;
+        assert_eq!(std::fs::read(new.with_extension("wav.marks"))?, b"keep");
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn parts_keep_complete_frames_and_refuse_collisions() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("sdr-parts-{}", std::process::id()));

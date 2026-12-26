@@ -131,6 +131,9 @@ struct Preferences {
     receivers: devices::Profiles,
     theme: u8,
     resource_dir: String,
+    places: std::collections::BTreeMap<String, (f64, f64)>,
+    watch_ids: Vec<String>,
+    stamps: bool,
     band_colors: std::collections::BTreeMap<String, [u8; 4]>,
     digit_tuning: bool,
     colors: Vec<[u8; 3]>,
@@ -190,6 +193,9 @@ impl Default for Preferences {
             receivers: Default::default(),
             resource_dir: String::new(),
             band_colors: Default::default(),
+            places: Default::default(),
+            watch_ids: vec![],
+            stamps: false,
             digit_tuning: false,
             colors: vec![channel_color(0)],
             center_mode: false,
@@ -735,6 +741,8 @@ impl Radio {
             }
             self.full_board = None;
             self.band.0.clear();
+            self.tools.monitor.reset();
+            self.tools.audio_ms = 0;
             self.preview.clear();
             self.levels.clear();
             self.details.clear();
@@ -777,6 +785,12 @@ impl Radio {
                 && crate::native::hosted(&self.prefs.settings.source.address)))
             && self.prefs.settings.source.remote_setup;
         let mut settings = self.prefs.settings.clone();
+        if let Some((file, ms)) = self.tools.jump.take()
+            && settings.source.kind == Input::Wav
+            && file == std::path::Path::new(&settings.source.address)
+        {
+            settings.source.wav_start_ms = ms;
+        }
         self.prefs.instances.apply(&mut settings.extra);
         if !self.prefs.separate_companion
             && !settings.extra.sdrpp_plugins.is_empty()
@@ -916,11 +930,11 @@ impl Radio {
                 Event::Occupancy(o) => self.band.add(o),
                 Event::Decoded(u) => {
                     if let Some(data) = u.traffic {
-                        self.boards
-                            .entry(u.instance)
-                            .or_default()
-                            .board
-                            .ingest(data);
+                        let panel = self.boards.entry(u.instance).or_default();
+                        if panel.view.watch != self.prefs.watch_ids {
+                            panel.view.watch.clone_from(&self.prefs.watch_ids);
+                        }
+                        panel.board.ingest(data);
                     } else {
                         self.boards.remove(&u.instance);
                     }
@@ -1056,6 +1070,9 @@ impl Radio {
                 *start = std::time::Instant::now();
                 *count = 0;
             }
+            self.tools
+                .monitor
+                .update(&frame, self.rate, self.boards.get(&0).map(|d| &d.board));
             self.assistance = frame.assistance;
             self.tones = frame.tones;
             self.tools.channel_hz = frame.channel_hz;
@@ -1075,6 +1092,7 @@ impl Radio {
             self.tools.history_hz = frame.history_hz;
             self.tools.history_ms = frame.history_ms;
             self.tools.health = frame.health;
+            self.tools.audio_ms = frame.audio_ms;
             self.tools.floor = frame.noise;
             self.tools.field.center = frame.center;
             self.tools.shift = frame.shift;
@@ -1096,6 +1114,7 @@ impl Radio {
             self.tools.channel_hz.clear();
             self.tools.trigger_file = None;
             self.tools.shift = (0, false, false);
+            self.tools.audio_ms = 0;
             self.tools.capturing = false;
             self.prefs.settings.source.bias_tee = false;
             self.confirm_bias = false;
@@ -1274,9 +1293,24 @@ impl eframe::App for Radio {
             if let Some(d) = self.boards.get_mut(&id) {
                 let close = egui::CentralPanel::default()
                     .show(ctx, |ui| {
-                        d.full(ui, std::path::Path::new(&self.prefs.record_dir))
+                        d.buffer = (
+                            self.samples * 1000 / u64::from(self.rate.max(1)),
+                            self.tools.audio_ms,
+                        );
+                        let close = d.full(
+                            ui,
+                            std::path::Path::new(&self.prefs.record_dir),
+                            &mut self.prefs.places,
+                        );
+                        if d.view.watch != self.prefs.watch_ids {
+                            self.prefs.watch_ids.clone_from(&d.view.watch);
+                        }
+                        close
                     })
                     .inner;
+                if let Some(stamp) = d.replay.take() {
+                    self.send(Control::ReplayReport(stamp));
+                }
                 if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.full_board = None;
                 }
@@ -1336,6 +1370,10 @@ impl eframe::App for Radio {
                         AMBER,
                         "Channel outside capture. Increase the rate or reduce decimation.",
                     );
+                }
+                if live && !self.tools.monitor.issue.is_empty() {
+                    ui.colored_label(AMBER, self.tools.monitor.issue)
+                        .on_hover_text("See Receiver diagnostics under Source");
                 }
                 if live && let Some(snr) = self.scope.snr.get(self.active) {
                     ui.monospace(format!("Est. SNR {snr:.1} dB"));

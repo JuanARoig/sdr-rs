@@ -3,6 +3,8 @@ mod android_usb;
 pub mod archive;
 #[cfg(feature = "audio")]
 pub mod audio;
+#[cfg(any(feature = "gui", target_os = "ios", test))]
+mod bandplans;
 pub mod dcs;
 pub mod decoder;
 pub mod dsp;
@@ -20,6 +22,8 @@ pub mod plugins;
 mod presence;
 pub mod protocol;
 pub mod rds;
+#[cfg(any(feature = "gui", target_os = "ios", test))]
+mod reception;
 pub mod remote;
 pub mod replay;
 mod rig;

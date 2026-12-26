@@ -268,6 +268,8 @@ pub enum Control {
     Doppler(Option<(usize, i32)>),
     SigMf(Option<std::path::PathBuf>),
     Shift(u32, bool),
+    ReplayReport(u64),
+    MarkRecording,
     TuneHistory(usize, u64, u32),
     Trigger(Option<crate::monitor::Gate>),
     SaveReplay(bool, std::path::PathBuf),
@@ -336,6 +338,7 @@ pub struct Display {
     pub center: u64,
     pub history_hz: Option<u64>,
     pub history_ms: u32,
+    pub audio_ms: u64,
     pub health: Health,
     pub noise: Option<f32>,
     /// Dial frequency of each enabled channel when this sample block was processed.
@@ -570,7 +573,14 @@ fn run(
         events.send(Event::Panels(initial))?;
     }
 
-    let publish_report = |id: usize, i: usize, mut update: crate::decoder::Update| {
+    let publish_report = |id: usize, i: usize, mut update: crate::decoder::Update, end_ms: u64| {
+        // Decoder time may start after a retune. Align each report to the
+        // source sample clock, preserving its offset inside this batch.
+        if let Some(batch) = &mut update.traffic {
+            for r in &mut batch.reports {
+                r.sample_ms = end_ms.saturating_sub(batch.now.saturating_sub(r.sample_ms));
+            }
+        }
         update.instance = id;
         if id != 0 && !update.message.is_empty() {
             update.message = format!("Decoder {id} · VFO {} · {}", i + 1, update.message);
@@ -1147,6 +1157,24 @@ fn run(
                             Ok(c) => capture = Some(c),
                             Err(e) => events.send(Event::Warning(format!("SigMF: {e}")))?,
                         }
+                    }
+                }
+                Control::MarkRecording => {
+                    let note = recorder
+                        .mark()
+                        .map_or_else(|e| e.to_string(), |_| "Recording marker saved".to_string());
+                    events.send(Event::Warning(note))?;
+                }
+                Control::ReplayReport(stamp) => {
+                    if let Some(ms) = crate::monitor::report_delay(
+                        report.samples * 1000 / u64::from(rate),
+                        stamp,
+                        shift.available(),
+                    ) {
+                        preview = None;
+                        shift.seek(ms, false);
+                    } else {
+                        events.send(Event::Warning("Report outside buffered audio".into()))?;
                     }
                 }
                 Control::Shift(ms, paused) => {
@@ -1853,7 +1881,12 @@ fn run(
                     && let Some(update) =
                         d.process(iq, &tuning.vfos[i], tuning.center, &mut scratch)?
                 {
-                    publish_report(*id, i, update);
+                    publish_report(
+                        *id,
+                        i,
+                        update,
+                        (report.samples + n as u64) * 1000 / u64::from(rate),
+                    );
                 }
             }
             if let Some(host) = &mut companion {
@@ -2149,6 +2182,7 @@ fn run(
                 .try_send(Display {
                     history_hz: preview.as_ref().map(|p| p.hz),
                     history_ms: replay.available_ms(rate),
+                    audio_ms: shift.available(),
                     center: tuning.center,
                     health,
                     noise: floor.density,
@@ -2280,7 +2314,12 @@ fn run(
     }
     for (id, d) in &mut decoders {
         if let Some(update) = d.finish_reports() {
-            publish_report(*id, d.index, update);
+            publish_report(
+                *id,
+                d.index,
+                update,
+                report.samples * 1000 / u64::from(rate),
+            );
         }
     }
     planner.finish(rate)?;

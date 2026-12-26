@@ -10,22 +10,33 @@ pub const CODES: &[i16] = &[
     0o466, 0o503, 0o506, 0o516, 0o523, 0o526, 0o532, 0o546, 0o565, 0o606, 0o612, 0o624, 0o627,
     0o631, 0o632, 0o654, 0o662, 0o664, 0o703, 0o712, 0o723, 0o731, 0o732, 0o734, 0o743, 0o754,
 ];
+/// Monitor leaves audio open and reports both equivalent polarities.
+pub const MONITOR: i16 = 512;
 pub fn valid(code: i16) -> bool {
+    if code == MONITOR {
+        return true;
+    }
     code.checked_abs().is_some_and(|c| CODES.contains(&c))
 }
 pub fn parse(s: &str) -> Result<i16, String> {
     let s = s.to_ascii_uppercase();
+    if s == "MONITOR" {
+        return Ok(MONITOR);
+    }
     let digits = s.strip_suffix(['N', 'I']).unwrap_or(&s);
     if digits.len() == 3
         && digits.bytes().all(|c| matches!(c, b'0'..=b'7'))
         && let Ok(code) = i16::from_str_radix(digits, 8)
-        && valid(code)
+        && CODES.contains(&code)
     {
         return Ok(if s.ends_with('I') { -code } else { code });
     }
     Err("Expected a DCS code such as 023N or 023I".into())
 }
 pub fn label(code: i16) -> String {
+    if code == MONITOR {
+        return "Monitor".into();
+    }
     format!(
         "{:03o}{}",
         code.unsigned_abs(),
@@ -41,7 +52,26 @@ pub(crate) fn codeword(code: i16) -> u32 {
     }
     (data | (check << 12)) ^ if code < 0 { MASK } else { 0 }
 }
+// A bit stream has no absolute word boundary. Each normal code also
+// has a valid inverted alias at a different rotation. Never guess one.
+fn identify(mut word: u32) -> Option<(i16, i16)> {
+    let mut pair = (0, 0);
+    for _ in 0..23 {
+        for (w, sign) in [(word, 1), (word ^ MASK, -1)] {
+            if w & 0xe00 != 0x800 {
+                continue;
+            }
+            let c = (w & 511) as i16;
+            if codeword(c) == w && CODES.binary_search(&c).is_ok() {
+                if sign == 1 { pair.0 = c } else { pair.1 = -c }
+            }
+        }
+        word = (word >> 1) | ((word & 1) << 22);
+    }
+    (pair.0 != 0 && pair.1 != 0).then_some(pair)
+}
 pub(crate) struct Gate {
+    found: Option<(i16, i16)>,
     pattern: u32,
     dc: f32,
     low: [f32; 3],
@@ -55,7 +85,8 @@ pub(crate) struct Gate {
 impl Gate {
     pub fn new(code: i16) -> Self {
         Self {
-            pattern: codeword(code),
+            found: None,
+            pattern: if code == MONITOR { 0 } else { codeword(code) },
             dc: 0.,
             low: [0.; 3],
             phase: 0,
@@ -67,7 +98,13 @@ impl Gate {
         }
     }
     pub fn open(&self) -> bool {
-        self.hold != 0
+        self.pattern == 0 || self.hold != 0
+    }
+    pub fn monitor(&self) -> Option<String> {
+        (self.pattern == 0).then(|| match self.found.filter(|_| self.hold != 0) {
+            Some((a, b)) => format!("DCS {} / {}", label(a), label(b)),
+            None => "DCS searching".to_string(),
+        })
     }
     pub fn push(&mut self, mut x: f32) {
         self.dc += 0.00045 * (x - self.dc);
@@ -98,6 +135,15 @@ impl Gate {
             if (a ^ b).count_ones() > 2 {
                 return;
             }
+            if self.pattern == 0 {
+                if a == b
+                    && let Some(pair) = identify(a)
+                {
+                    self.found = Some(pair);
+                    self.hold = 220;
+                }
+                return;
+            }
             let mut w = self.pattern;
             for _ in 0..23 {
                 if (w ^ a).count_ones() <= 1 && (w ^ b).count_ones() <= 1 {
@@ -112,6 +158,30 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aliases_and_live_monitor() {
+        for &c in CODES {
+            let (n, i) = identify(codeword(c)).unwrap();
+            assert_eq!(n, c);
+            assert_eq!(identify(codeword(i)), Some((n, i)));
+        }
+        assert_eq!(identify(codeword(0o023)), Some((0o023, -0o047)));
+        let mut g = Gate::new(MONITOR);
+        assert!(g.open());
+        for k in 0u64..48000 {
+            let bit = k * 1344 / 480000 % 23;
+            g.push(if (codeword(-0o047) >> bit) & 1 != 0 {
+                0.12
+            } else {
+                -0.12
+            });
+        }
+        assert_eq!(g.monitor().unwrap(), "DCS 023N / 047I");
+        for _ in 0..48000 {
+            g.push(0.)
+        }
+        assert_eq!(g.monitor().unwrap(), "DCS searching");
+    }
     #[test]
     fn standard_word_and_polarity() {
         assert_eq!(codeword(0o065), 0b10111010001100000110101);

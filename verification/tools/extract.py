@@ -602,6 +602,14 @@ checks += [
 # Require the same signal checks on all three receiver front ends.
 for profile in ["desktop", "android", "ipad"]:
     for name, fn, gate, op in [
+        ("SurfaceLatitude", r"(?:ads::)?ground_fix\(", r" = Gt\(.*const 90f64", r" = (?:ads::)?zones\("),
+        ("AprsPair", r"(?:packet::)?compressed\(", r" = (?:packet::)?base91\(", r" = Gt\(.*const 180f64"),
+        ("ReplayAge", r"(?:monitor::)?report_delay\(", r"::checked_sub\(", r" = Lt\("),
+        ("MarkerClock", r"(?:sink::)?marker_ms\(", r"::checked_sub\(", r"::checked_div\("),
+        ("MarkerCreate", r"sink::.*::mark\(_1: &mut Recorders\)", r" = (?:sink::)?marker_ms\(", r"File::create_new::"),
+        ("ActivityDuration", r"traffic::.*::cell\(_1: u64,", r"::clamp\(", r" = MulWithOverflow\(.*const 2000_u64"),
+        ("ActivityIndex", r"traffic::.*::timeline\(_1: &(?:traffic::)?Band,", r"Band::cell\(", r"BTreeMap.*::entry\("),
+        ("OptInSurvey", r"reception::.*::update\(_1: &mut (?:reception::)?Monitor,", r"Survey::running\(", r"Survey::observe\("),
         ("DualAisDial", r"decoder::.*::setup\(", r" = (?:decoder::)?ais_shift\(", r"Signals::dual\("),
         ("TrackExpiry", r"signals::.*::expire\(_1: &mut (?:signals::)?Track,", r" = (?:signals::)?fresh\(", r"String::clear\("),
         ("ReportBound", r"signals::.*::log\(_1: &mut (?:signals::)?Signals,", r"VecDeque.*::len\(", r"VecDeque.*::push_back\("),
@@ -675,7 +683,7 @@ checks += [
      r" = capture_center\(", r"Settings::validate\("),
     ("ipadRecorderCommit", "ipad", r"^fn sink::.*::configure\(_1: &mut Recorders,",
      r"RangeInclusive::<f32>::contains", r"Recorders::commit\("),
-    ("ipadReceiverBeforeStart", "ipad", r"^fn sdr_begin::\{closure#0\}\(",
+    ("ipadReceiverBeforeStart", "ipad", r"^fn sdr_begin_at::\{closure#0\}\(",
      r"Dial::settings\(", r"Session::start\("),
     ("ipadReceiverBeforeAdjustment", "ipad", r"^fn sdr_adjust::\{closure#0\}\(",
      r"Dial::settings\(", r"Panel::send\("),
@@ -824,8 +832,13 @@ for name, ty, target in [("OFFSET", "u32", "ipadOffset"), ("RATE", "u32", "ipadR
     values = [re.findall(pattern, data, re.M) for data in ipad_mir]
     assert len(values[0]) == 1 and values[0] == values[1], (name, values)
     out += f"def {target} : Nat := {values[0][0]}\n"
-gui = (repo / "src/gui/assets.rs").read_text()
-paths = [repo / "src/gui" / s for s in re.findall(r'include_str!\("(.+?)"\)', gui)]
+paths = [
+    (module.parent / entry).resolve()
+    for module in (repo / "src/bandplans.rs", repo / "src/gui/assets.rs")
+    for entry in re.findall(r'include_str!\("(.+?)"\)', module.read_text())
+]
+assert len(set(paths)) == len(paths)
+assert {p for p in paths if "bandplans" in p.parts} == set((repo / "assets/bandplans").glob("*.json"))
 plans = [json.loads(f.read_text()) for f in paths if "bandplans" in f.parts]
 palettes = [json.loads(f.read_text()) for f in paths if "colormaps" in f.parts]
 assert len(plans) + len(palettes) == len(paths)

@@ -24,8 +24,13 @@ struct Trace {
   private var pixels = Data(repeating: 0, count: width * height * 3)
 
   private(set) var times = [UInt64]()
-  mutating func push(_ bins: [Float], samples: UInt64) {
+  private(set) var utc = [Int]()
+  mutating func push(_ bins: [Float], samples: UInt64, timestamps: Bool) {
     guard bins.count == Self.width else { return }
+    if timestamps {
+      utc.insert(Int(Date().timeIntervalSince1970) % 86400, at: 0)
+      if utc.count > Self.height { utc.removeLast() }
+    } else if !utc.isEmpty { utc.removeAll() }
     times.insert(samples, at: 0)
     if times.count > Self.height { times.removeLast() }
     var row = [UInt8]()
@@ -50,6 +55,11 @@ struct Trace {
 struct Spectrum: View {
   @AppStorage("appearance") private var appearance = 0
   @AppStorage("spectrumSplit") private var split = 0.5
+  @AppStorage("plan") private var plan = 7
+  @AppStorage("measure") private var measure = false
+  @State private var bands = [BandPlan.Band]()
+  @State private var pins: [Int?] = [nil, nil]
+  @State private var next = 0
   @State private var dragStart: Double?
   @State private var pointerY: CGFloat?
   let trace: Trace
@@ -81,7 +91,8 @@ struct Spectrum: View {
 
   var body: some View {
     GeometryReader { frame in
-      let usable = max(frame.size.height - 29, 1)
+      let axis: CGFloat = plan < 0 ? 29 : 52
+      let usable = max(frame.size.height - axis, 1)
       let h = usable * CGFloat(min(0.9, max(0.1, split)))
       Canvas { c, size in
         let w = size.width
@@ -107,8 +118,9 @@ struct Spectrum: View {
           rule(&c, 0, y, w, y, .primary.opacity(0.13))
           label(&c, "-\(step*20)", 20, y - 9)
         }
+        if plan >= 0 { drawBands(&c, w, h + 25) }
         if let image = trace.image {
-          let rect = CGRect(x: x(w, 0), y: h + 29, width: x(w, Trace.width) - x(w, 0), height: max(0, size.height - h - 29))
+          let rect = CGRect(x: x(w, 0), y: h + axis, width: x(w, Trace.width) - x(w, 0), height: max(0, size.height - h - axis))
           c.draw(Image(decorative: image, scale: 1), in: rect)
         }
         c.fill(
@@ -124,20 +136,27 @@ struct Spectrum: View {
         signal.addLine(to: CGPoint(x: x(w, 0), y: h))
         c.fill(signal, with: .color(.cyan.opacity(0.11)))
         rule(&c, marker, 0, marker, h, mint)
-        if let y = pointerY, y >= h + 29, dragStart == nil {
+        if measure { drawCursors(&c, w, h) }
+        if !trace.utc.isEmpty { drawTimes(&c, h + axis, size.height) }
+        if let y = pointerY, y >= h + axis, dragStart == nil {
           c.fill(
-            Path(CGRect(x: passband - bw / 2, y: h + 29, width: bw, height: size.height - h - 29)),
+            Path(CGRect(x: passband - bw / 2, y: h + axis, width: bw, height: size.height - h - axis)),
             with: .color(mint.opacity(0.11)))
-          rule(&c, marker, h + 29, marker, size.height, mint.opacity(0.65))
+          rule(&c, marker, h + axis, marker, size.height, mint.opacity(0.65))
         }
       }
       .background(appearance == 1 ? Color.white : (appearance == 2 ? Color.black : Color(red: 0.023, green: 0.06, blue: 0.106)))
       .clipShape(RoundedRectangle(cornerRadius: 16))
       .onTapGesture { point in
         let delta = (point.x / max(frame.size.width, 1) - 0.5) * CGFloat(visibleSpan)
+        if measure && point.y <= h {
+          pins[next] = center + Int(delta.rounded())
+          next = 1 - next
+          return
+        }
         let frequency = Int((Double(center) + Double(delta)).rounded() / 1000.0 + 0.5) * 1000
-        if let replay, point.y > h + 29 {
-          let row = Int((point.y - h - 29) * CGFloat(Trace.height) / max(1, frame.size.height - h - 29))
+        if let replay, point.y > h + axis {
+          let row = Int((point.y - h - axis) * CGFloat(Trace.height) / max(1, frame.size.height - h - axis))
           replay(row, frequency)
         } else { tune(frequency, nil, point.y <= h) }
       }
@@ -152,7 +171,7 @@ struct Spectrum: View {
         DragGesture(minimumDistance: 10)
           .onChanged { value in
             if origin == nil && abs(value.translation.height) >= abs(value.translation.width) { verticalDrag = true }
-            guard !pinching, !verticalDrag, abs(value.translation.width) > 1.5 * abs(value.translation.height) else { return }
+            guard !(measure && value.startLocation.y <= h), !pinching, !verticalDrag, abs(value.translation.width) > 1.5 * abs(value.translation.height) else { return }
             let start = origin ?? hz
             origin = start
             let next = RadioLibrary.drag(start, value.translation.width, frame.size.width, visibleSpan, step)
@@ -181,9 +200,63 @@ struct Spectrum: View {
         .accessibilityAdjustableAction { direction in
           split = min(0.9, max(0.1, split + (direction == .increment ? 0.05 : -0.05)))
         }
-        .position(x: frame.size.width / 2, y: h + 29)
+        .position(x: frame.size.width / 2, y: h + axis)
     }
+    .onChange(of: plan, initial: true) {
+      let loaded: BandPlan? = plan >= 0 ? TrafficOptions().read(12, Double(plan)) : nil
+      bands = loaded?.bands ?? []
+    }
+    .onChange(of: measure) { pins = [nil, nil]; next = 0 }
     .accessibilityLabel("Spectrum and waterfall")
+  }
+  private func drawBands(_ c: inout GraphicsContext, _ width: CGFloat, _ y: CGFloat) {
+    for band in bands {
+      guard let (left, right) = band.window(center, visibleSpan) else { continue }
+      let rect = CGRect(x: left*width, y: y, width: (right-left)*width, height: 20)
+      let color: Color
+      switch band.type {
+      case "amateur", "amateur1": color = .green
+      case "aviation", "aircraft": color = .blue
+      case "broadcast": color = .orange
+      case "marine", "marine1": color = .teal
+      default: color = .purple
+      }
+      c.fill(Path(rect), with: .color(color.opacity(0.28)))
+      guard rect.width > 18 else { continue }
+      let text = c.resolve(Text(band.name).font(.caption.bold()).foregroundStyle(.primary))
+      if text.measure(in: CGSize(width: 2000, height: 20)).width + 4 <= rect.width {
+        c.draw(text, at: CGPoint(x: rect.midX, y: rect.midY))
+      }
+    }
+  }
+  private func drawCursors(_ c: inout GraphicsContext, _ width: CGFloat, _ h: CGFloat) {
+    var values = [Float]()
+    for i in pins.indices {
+      guard let f = pins[i], let bin = BandPlan.bin(f, capture, inputSpan, trace.levels.count) else { continue }
+      let x = width * (0.5 + Double(f-center) / Double(visibleSpan))
+      guard x >= 0 && x < width else { continue }
+      values.append(trace.levels[bin])
+      rule(&c, x, 0, x, h, i == 0 ? .mint : .orange)
+      label(&c, i == 0 ? "A" : "B", x, h - 10)
+    }
+    var caption = "Tap two points on the spectrum"
+    if values.count == 2, let a = pins[0], let b = pins[1] {
+      caption = String(format: "B − A   %+ld Hz   %+.1f dB", b-a, values[1]-values[0])
+    }
+    c.draw(Text(caption).font(.caption.monospaced().bold()), at: CGPoint(x: width/2, y: 13))
+  }
+  private func drawTimes(_ c: inout GraphicsContext, _ top: CGFloat, _ bottom: CGFloat) {
+    var previous = -1
+    for y in stride(from: top + 12, to: bottom - 6, by: 46) {
+      let index = Int((y-top) * CGFloat(Trace.height) / max(1, bottom-top))
+      guard index < trace.utc.count else { break }
+      let t = trace.utc[index]
+      if previous == t { continue }
+      previous = t
+      let s = String(format: "%02d:%02d:%02dZ", t/3600, t/60%60, t%60)
+      c.fill(Path(CGRect(x: 1, y: y-8, width: 76, height: 16)), with: .color(.black.opacity(0.7)))
+      c.draw(Text(s).font(.caption.monospaced()).foregroundStyle(.white), at: CGPoint(x: 39, y: y))
+    }
   }
   private func rule(
     _ c: inout GraphicsContext, _ x: CGFloat, _ y: CGFloat, _ xx: CGFloat, _ yy: CGFloat,

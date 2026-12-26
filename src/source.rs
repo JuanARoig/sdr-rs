@@ -289,11 +289,15 @@ pub struct SourceConfig {
     pub remote_format: crate::protocol::Pcm,
     #[serde(skip)]
     pub remote_setup: bool,
+    /// One playback request only. Never restore an old cursor from preferences.
+    #[serde(skip)]
+    pub wav_start_ms: u32,
 }
 impl Default for SourceConfig {
     fn default() -> Self {
         Self {
             hardware: Hardware::default(),
+            wav_start_ms: 0,
             kind: Input::Demo,
             address: String::new(),
             rate: 1024000,
@@ -623,7 +627,15 @@ impl FileReader {
         if cfg.kind == Input::Raw {
             return Ok(Self::Raw(f));
         }
-        let w = hound::WavReader::new(f)?;
+        let mut w = hound::WavReader::new(f)?;
+        if cfg.wav_start_ms > 0 {
+            let frame = u64::from(cfg.wav_start_ms) * u64::from(w.spec().sample_rate) / 1000;
+            ensure!(
+                frame < u64::from(w.duration()),
+                "Recording marker outside WAV"
+            );
+            w.seek(frame as u32)?;
+        }
         ensure!(w.spec().channels == 2, "Expected a two-channel I/Q WAV");
         Ok(Self::Wav(w))
     }

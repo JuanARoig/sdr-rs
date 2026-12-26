@@ -106,7 +106,7 @@ struct Args {
     /// NFM tone squelch in Hz, any to accept any detected tone, or 0 to monitor.
     #[arg(long, value_parser=parse_tone)]
     ctcss: Option<u16>,
-    /// NFM DCS squelch, e.g. 023N or 023I for inverted.
+    /// NFM DCS squelch, e.g. 023N or 023I for inverted, or monitor to identify codes.
     #[arg(long, value_parser= sdr_rs::dcs::parse, conflicts_with="ctcss")]
     dcs: Option<i16>,
     /// Scan START_HZ STOP_HZ STEP_HZ on the first VFO.
@@ -329,6 +329,7 @@ fn main() -> Result<()> {
         })
         .unwrap_or(100000000);
     let source = SourceConfig {
+        wav_start_ms: 0,
         kind: a.source,
         address: a.address,
         hardware: a.hardware,
@@ -553,8 +554,30 @@ fn main() -> Result<()> {
     ctrlc::set_handler(move || {
         let _ = commands.send(Control::Stop);
     })?;
+    let mut last_code = String::new();
     loop {
-        match session.events.recv()? {
+        let event = if a.dcs == Some(sdr_rs::dcs::MONITOR) {
+            for frame in session.display.try_iter() {
+                if let Some((_, code)) = frame.assistance.first()
+                    && code.starts_with("DCS ")
+                    && *code != last_code
+                {
+                    eprintln!("{code}");
+                    last_code.clone_from(code);
+                }
+            }
+            match session
+                .events
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                Ok(event) => event,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            session.events.recv()?
+        };
+        match event {
             #[cfg(all(target_os = "android", feature = "gui", feature = "rtl"))]
             Event::BackgroundAudio(_) => {}
             Event::Spy((rates, max)) => eprintln!("SpyServer rates {rates:?}, max gain {max}"),

@@ -267,6 +267,7 @@ mod model_comparison {
         let mut receiver_tools = 0;
         let mut signals = 0;
         let mut mobile = 0;
+        let mut field = [0; 7];
         let mut tracking = [0; 11];
         let mut transitions = [0; 6];
         let (mut rates, mut returns) = (0, 0);
@@ -283,6 +284,72 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "squawk" => {
+                    assert_eq!(
+                        crate::signals::ads::squawk(n(1) as u32),
+                        n(2) as u16,
+                        "{row}"
+                    );
+                    field[0] += 1;
+                }
+                "aprs91" => {
+                    let bytes = [n(1) as u8, n(2) as u8, n(3) as u8, n(4) as u8];
+                    assert_eq!(
+                        crate::signals::packet::base91(&bytes).unwrap_or(99999999),
+                        n(5) as u32,
+                        "{row}"
+                    );
+                    field[1] += 1;
+                }
+                "altFilter" => {
+                    let f = |i: usize| v[i].parse::<i32>().ok().filter(|&a| a != 999999);
+                    assert_eq!(
+                        crate::traffic::in_band(f(1), f(2), f(3)),
+                        v[4] == "true",
+                        "{row}"
+                    );
+                    field[2] += 1;
+                }
+                "reportDelay" => {
+                    assert_eq!(
+                        crate::monitor::report_delay(n(1), n(2), n(3)).unwrap_or(999999),
+                        n(4) as u32,
+                        "{row}"
+                    );
+                    field[3] += 1;
+                }
+                "markerMs" => {
+                    assert_eq!(
+                        crate::sink::marker_ms(n(1) as u32, n(2) as u32).unwrap_or(9999999999),
+                        n(3),
+                        "{row}"
+                    );
+                    field[4] += 1;
+                }
+                "activityCell" => {
+                    assert_eq!(
+                        crate::traffic::Band::cell(n(1), n(2) as u32).unwrap_or(99),
+                        n(3) as usize,
+                        "{row}"
+                    );
+                    field[5] += 1;
+                }
+                "rxIssue" => {
+                    assert_eq!(
+                        crate::reception::trouble(
+                            n(1),
+                            n(2),
+                            v[3] == "true",
+                            v[4] == "true",
+                            v[5] == "true"
+                        ),
+                        ["", "I/Q loss", "Slow input", "Near clipping", "Audio gaps"]
+                            [n(6) as usize],
+                        "{row}"
+                    );
+                    field[6] += 1;
+                }
+                "bandEdge" => continue, // Swift
                 "freshFix" => {
                     assert_eq!(
                         crate::signals::fresh(n(1), n(2), n(3)),
@@ -762,6 +829,11 @@ mod model_comparison {
         assert_eq!(receiver_tools, 356);
         assert_eq!(signals, 271);
         assert_eq!(mobile, 188);
+        assert_eq!(field, [8192, 768, 80, 150, 49, 50, 160]);
+        println!(
+            "matched Lean: {} field and recording cases",
+            field.iter().sum::<usize>()
+        );
         assert_eq!(tracking, [35, 721, 56, 6, 120, 35, 511, 625, 25, 40, 8]);
         println!(
             "matched Lean: {} tracking, DCS, SAME, dual AIS and scan cases",

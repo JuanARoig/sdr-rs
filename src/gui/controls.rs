@@ -2079,10 +2079,22 @@ impl Radio {
                         }
                     }
                 });
+            if v.dcs == Some(crate::dcs::MONITOR)
+                && let Some((_, s)) = self.assistance.get(index)
+            {
+                ui.monospace(s)
+                    .on_hover_text("Normal and inverted codes can describe the same signal.");
+            }
             ComboBox::from_label("DCS")
                 .selected_text(v.dcs.map(crate::dcs::label).unwrap_or("Off".into()))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut v.dcs, None, "Off");
+                    if ui
+                        .selectable_value(&mut v.dcs, Some(crate::dcs::MONITOR), "Monitor")
+                        .changed()
+                    {
+                        v.ctcss = None;
+                    }
                     for &code in crate::dcs::CODES {
                         ui.horizontal(|ui| {
                             for n in [code, -code] {
@@ -2594,11 +2606,30 @@ impl Radio {
             egui::ScrollArea::vertical()
                 .max_height(165.)
                 .show(ui, |ui| {
+                    let history = self.band.timeline(self.band_minutes);
+                    ui.small("Oldest to newest. Green = active, gray = quiet, blank = unobserved.");
                     for (hz, pct) in self.band.rows(self.band_minutes) {
                         ui.add(
                             egui::ProgressBar::new((pct / 100.) as f32)
                                 .text(format!("{:.6} MHz   {pct:.1}%", hz as f64 / 1e6)),
                         );
+                        if let Some(bins) = history.get(&hz) {
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 8.),
+                                egui::Sense::hover(),
+                            );
+                            let width = r.width() / 30.;
+                            for (i, &b) in bins.iter().enumerate().filter(|(_, b)| **b > 0) {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_size(
+                                        r.min + egui::vec2(i as f32 * width, 0.),
+                                        egui::vec2((width - 1.).max(1.), 8.),
+                                    ),
+                                    1.,
+                                    if b == 2 { MINT } else { egui::Color32::GRAY },
+                                );
+                            }
+                        }
                     }
                 });
         });
@@ -2925,8 +2956,10 @@ impl Radio {
             .on_hover_text("Redraw previous rows when zoom, pan or colors change. Turn off to update only new rows.").changed() && p.full_waterfall_update {
             self.scope.scale=None;
         }
+        ui.checkbox(&mut self.scope.measure, "Measure two spectrum points");
         if p.waterfall {
             ui.add(Slider::new(&mut p.split, 0.1..=0.9).text("Spectrum height"));
+            ui.checkbox(&mut p.stamps, "Waterfall timestamps (UTC)");
             ui.add(Slider::new(&mut p.waterfall_stride, 1..=10).text("Frames / row"));
         }
         ui.checkbox(&mut p.hold, "Peak hold");
