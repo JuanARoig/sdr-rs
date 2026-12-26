@@ -602,18 +602,24 @@ checks += [
 # Require the same signal checks on all three receiver front ends.
 for profile in ["desktop", "android", "ipad"]:
     for name, fn, gate, op in [
+        ("DualAisDial", r"decoder::.*::setup\(", r" = (?:decoder::)?ais_shift\(", r"Signals::dual\("),
+        ("TrackExpiry", r"signals::.*::expire\(_1: &mut (?:signals::)?Track,", r" = (?:signals::)?fresh\(", r"String::clear\("),
+        ("ReportBound", r"signals::.*::log\(_1: &mut (?:signals::)?Signals,", r"VecDeque.*::len\(", r"VecDeque.*::push_back\("),
+        ("TargetRange", r"traffic::.*::ingest\(_1: &mut (?:traffic::)?Board,", r" = (?:traffic::)?course\(", r" = (?:traffic::)?sector\("),
+        ("ReportFilter", r"traffic::.*::export\(_1: &(?:traffic::)?Board,", r"Board::reports\(", r"to_vec::<.*Report"),
         ("AirChecksum", r"(?:signals::)?ads::.*::push\(_1: &mut (?:ads::)?Air,", r" = (?:ads::)?crc\(", r"Air::report\("),
         ("RadioPacketChecksum", r"(?:packet::)?frame\(_1: &\[bool\]", r" = (?:packet::)?crc\(", r"Vec::<u8>::truncate\("),
         ("TrackLimit", r"signals::.*::record\(_1: &mut (?:signals::)?Signals,", r"VecDeque.*::len\(", r"VecDeque.*::push_front\("),
         ("ReplaySelection", r"replay::.*::export\(_1: &mut (?:replay::)?Replay,", r"Ring::slice\(", r"Builder::spawn::"),
         ("RobotLine", r"(?:signals::)?robot::.*::push\(_1: &mut (?:robot::)?Robot,", r"Vec::<f32>::resize\(.*const 6768_usize", r" = (?:robot::)?sample\("),
-        ("SignalFilter", r"decoder::.*::process\(", r"Tap::process\(", r"Signals::push\("),
+        ("SignalFilter", r"decoder::.*::process\(", r"Tap::process\(", r"Signals::receive\("),
     ]:
         checks.append((profile + name, profile, "^fn " + fn, gate, op))
 
 # Follow the decoder, return stream and control boundaries in both GUI builds.
 for profile in ["desktop", "android"]:
     for name, fn, gate, op in [
+        ("DecoderBookmark", r"gui::.*::restore\(_1: &(?:gui::)?Bookmark,", r"validate_rate\(", r" = (?:gui::)?tune_bookmark\("),
         ("ImportRate", r"gui::profile::load\(", r"validate_rate\(", r"Settings::validate\("),
         ("BookmarkLock", r"gui::.*::recall\(", r"Panel::unlocked\(", r" = (?:gui::)?tune_bookmark\("),
         ("PreviousLock", r"gui::.*::previous\(_1: &mut (?:gui::)?Radio\)", r"Panel::unlocked\(", r"select_frequency\("),
@@ -637,7 +643,7 @@ for profile in ["desktop", "android"]:
         ("TelemetryHistory", r"decoder::.*::ingest\(_1: &mut FalconOutput,", r"VecDeque.*::len\(", r"VecDeque.*::push_back\("),
         ("FilterIndex", r"preset_bandwidth\(", r" = Le\(copy _15, copy _12\)", r" = MulWithOverflow\("),
         ("FilterRange", r"preset_bandwidth\(", r" = Lt\(const 0_u32, copy _2\)", r"<u32 as Ord>::clamp\("),
-        ("SpyInfo", r"capabilities\(", r" = Ge\(.*const 48_usize", r" = word\("),
+        ("SpyInfo", r"capabilities\(", r" = Ge\(.*const 48_usize", r" = (?:spyserver::)?word\("),
         ("SpyGain", r"spyserver::.*::configure_hardware\(", r"<u32 as Ord>::min\(", r" = setting\("),
         ("SpyFinite", r"spyserver::.*::configure_hardware\(", r"::is_finite\(", r" = setting\("),
         ("SddcNyquist", r"tap\(", r" = Le\(copy _2,", r"Tap::real\("),

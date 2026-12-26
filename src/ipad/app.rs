@@ -15,6 +15,9 @@ use std::{
 
 #[derive(Default)]
 struct Panel {
+    board: crate::traffic::Board,
+    band: crate::traffic::Band,
+    reply: Option<std::ffi::CString>,
     image: Option<([usize; 2], Vec<u8>)>,
     rate: u32,
     session: Option<Session>,
@@ -56,6 +59,7 @@ pub struct Dial {
     hysteresis: bool,
     soft: bool,
     decoder: u8,
+    dcs: i16,
 }
 
 impl Dial {
@@ -75,8 +79,13 @@ impl Dial {
             3 => Kind::Ais,
             4 => Kind::Aprs,
             5 => Kind::Sstv,
+            6 => Kind::AisDual,
             _ => bail!("Unknown decoder"),
         };
+        if self.mode == 0 && self.dcs != 0 {
+            ensure!(crate::dcs::valid(self.dcs), "Invalid DCS code");
+            s.tuning.vfos[0].dcs = Some(self.dcs);
+        }
         s.extra.decoder_vfo = 1;
         if self.decoder == 1 {
             ensure!(rate >= 2_000_000, "ADS-B needs 2 MS/s");
@@ -391,7 +400,11 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                         p.rate = rate;
                         out.rate = rate;
                     }
+                    Event::Occupancy(o) => p.band.add(o),
                     Event::Decoded(d) => {
+                        if let Some(batch) = d.traffic {
+                            p.board.ingest(batch);
+                        }
                         text(&mut out.decoded, &d.message);
                         if let Some((size, bytes)) = d.image {
                             out.image_size = bytes.len() as u32;
@@ -511,6 +524,7 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
             hysteresis: false,
             soft: false,
             decoder: 0,
+            dcs: 0,
         }
     }
     fn until(out: &mut Readout, ready: impl Fn(&Readout) -> bool) {
@@ -593,6 +607,7 @@ fn saved_scan_replays_the_actual_offset_even_after_adjustment() -> Result<()> {
         hysteresis: false,
         soft: false,
         decoder: 0,
+        dcs: 0,
     };
     let rate = super::RATE;
     let mut capture = receiver(99_900_000, 1, 0.4, -1, Input::Demo)?;
@@ -718,6 +733,7 @@ fn aircraft_rate_is_opt_in() {
         hysteresis: false,
         soft: false,
         decoder: 1,
+        dcs: 0,
     };
     let s = d.settings(Input::Rtl, 2000000).unwrap();
     assert_eq!(s.source.rate, 2000000);
@@ -731,5 +747,116 @@ fn aircraft_rate_is_opt_in() {
     assert_eq!(
         d.settings(Input::Rtl, super::RATE).unwrap().source.rate,
         super::RATE
+    );
+}
+
+// Returned bytes belong to this main-thread panel until the next query or restart.
+// Swift copies them synchronously. No work or serialization while the panel is closed.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_traffic(
+    action: u32,
+    options: *const c_char,
+    w: f64,
+    h: f64,
+) -> *const c_char {
+    if options.is_null() || !w.is_finite() || !h.is_finite() {
+        return std::ptr::null();
+    }
+    // SAFETY: Swift passes a valid, live NUL-terminated UTF-8 buffer via withCString.
+    let options = unsafe { CStr::from_ptr(options) }.to_bytes();
+    let Ok(v) = serde_json::from_slice::<crate::traffic::View>(options) else {
+        return std::ptr::null();
+    };
+    #[derive(serde::Serialize)]
+    struct Line<'a> {
+        utc: &'a str,
+        message: &'a str,
+        matched: bool,
+    }
+    PANEL.with_borrow_mut(|p| {
+        let result = match action {
+            0 => {
+                p.board.locate(v.location());
+                serde_json::to_vec(&p.board.scene(&v, w.clamp(1., 10000.), h.clamp(1., 10000.)))
+            }
+            1 => serde_json::to_vec(
+                &p.board
+                    .reports(&v.query)
+                    .into_iter()
+                    .map(|r| Line {
+                        utc: &r.utc,
+                        message: &r.message,
+                        matched: p.board.weather()
+                            && crate::traffic::matches_area(&v.codes, &r.message),
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            2 | 3 => Ok(p.board.export(&v.query, action == 3)),
+            4 => {
+                p.board.reset_range();
+                Ok(vec![])
+            }
+            5 => serde_json::to_vec(&p.band.rows(w as u32)),
+            6 => serde_json::to_vec(crate::dcs::CODES),
+            7 => serde_json::to_vec(&crate::traffic::RINGS),
+            _ => return std::ptr::null(),
+        };
+        p.reply = result.ok().and_then(|s| std::ffi::CString::new(s).ok());
+        p.reply.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())
+    })
+}
+
+#[test]
+fn ipad_traffic_query_copies_selected_reports_and_plot() {
+    use crate::{
+        decoder::Kind,
+        signals::{Batch, Report, Track},
+    };
+    PANEL.with_borrow_mut(|p| {
+        *p = Panel::default();
+        p.board.ingest(Box::new(Batch {
+            kind: Kind::Adsb,
+            now: 1500,
+            valid: 2,
+            unique: 1,
+            rejected: 0,
+            tracks: std::collections::VecDeque::from([Track {
+                id: "123ABC".into(),
+                name: "AAL321".into(),
+                pos: Some((4., 2.)),
+                ..Default::default()
+            }]),
+            reports: std::collections::VecDeque::from([
+                Report::new("AAL321".into()),
+                Report::new("other".into()),
+            ]),
+        }));
+    });
+    let read = |action| {
+        // SAFETY: the literal lives through the call and the result is copied before the next call.
+        unsafe {
+            let p = sdr_traffic(
+                action,
+                c"{\"query\":\"aal\",\"lat\":\"4\",\"lon\":\"2\"}".as_ptr(),
+                640.,
+                480.,
+            );
+            assert!(!p.is_null());
+            CStr::from_ptr(p).to_str().unwrap().to_owned()
+        }
+    };
+    let plot: serde_json::Value = serde_json::from_str(&read(0)).unwrap();
+    assert_eq!(plot["marks"][0]["pos"], serde_json::json!([320., 240.]));
+    assert_eq!(plot["rows"][0]["distance"], 0.);
+    assert_eq!(plot["receiver"], true);
+    assert_eq!(plot["center"], "Manual receiver location  4.000, 2.000");
+    for i in [1, 2, 3] {
+        let s = read(i);
+        assert!(s.contains("AAL321") && !s.contains("other"));
+    }
+    assert!(read(3).starts_with("utc,message"));
+    assert_eq!(
+        serde_json::from_str::<Vec<i16>>(&read(6)).unwrap(),
+        crate::dcs::CODES
     );
 }

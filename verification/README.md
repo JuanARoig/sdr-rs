@@ -1,5 +1,7 @@
 # Lean verification of sdr-rs
 
+[Tracking](Radio/Tracking.lean) covers v0.22.0. The models check position and velocity age, prediction limits, compass sectors, AIS channel pairing, DCS code bits and polarity, SAME areas, scan settling time and storage limits. Lean also checks that all 11 iPad menu choices have distinct titles and that a prediction segment cannot cross an accepted label in the integer coordinate model. Lean checks the minimum sample count and elapsed time for a traffic center, the distance cutoff for outliers, manual override and stability. The 2,182 Rust comparisons include 73 center decisions, 625 segment and label cases and both polarities for all 511 nonzero nine-bit values. Swift checks each menu title and value. The 17 new compiler checks cover dual AIS tuning, motion expiry, report buffering, sector assignment, filtered export and bookmark rate validation. The proofs do not establish RF sensitivity, floating-point precision, geographic accuracy or correct rendering.
+
 [Signals](Radio/Signals.lean) covers v0.21.0. The proofs check replay bounds, gate transitions, scan exclusions, tuning limits, alert timing and decoder buffer indices. The comparison runs 271 cases against Rust. The 20 new compiler checks cover checksum handling, track limits, replay selection, scan line buffers, filtering and tuning locks. These checks cover the models and selected implementation paths. They cannot establish how reliably the decoders receive real broadcasts.
 
 [Mobile](Radio/Mobile.lean) checks RadioText display bounds, gain limits, the USB retry interval and iPad I/Q alignment. The comparison runs 188 cases against Rust. Hardware recovery and reception still need device tests.
@@ -39,7 +41,7 @@ The optional recording tests use local files. With the [desktop decoders](../doc
 
 [Contributor guide](../CONTRIBUTING.md)
 
-The checked snapshot covers all 81 first-party Rust files in `src/`, `tests/`, `examples/` and `tools/dab/src/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
+The checked snapshot covers all 84 first-party Rust files in `src/`, `tests/`, `examples/` and `tools/dab/src/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
 
 [Panels](Radio/Panels.lean) models channel edge selection, panning at the edge of the display and the receiver's stopped state after a rig client disconnects. It also covers waterfall indexing, HRPT image offsets, device selection, output changes, RAW bandwidth, mono mixing, bridge buffering, decoder plots and plugin controls. The compiler checks cover operation order separately. The Rust tests exercise pointer gestures and socket connections.
 
@@ -59,7 +61,7 @@ GitHub Actions runs the full proof check before building any platform. The check
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) generates 12,126 cases. [Rust](../src/ipad.rs) checks 12,014 and [Swift](../ipad/Tests/LibraryTests.swift) checks 166, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
+[Vectors.lean](Vectors.lean) generates 14,319 cases. [Rust](../src/ipad.rs) checks 14,196 and [Swift](../ipad/Tests/LibraryTests.swift) checks 177, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
 
 ### Regenerate the compiler data
 

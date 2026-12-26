@@ -812,6 +812,7 @@ impl Radio {
                         let items = &mut self.prefs.library.current_mut().items;
                         if !items.iter().any(|b| b.hz == hz && b.mode == Mode::WFM) {
                             items.push(Bookmark {
+                                preset: None,
                                 name: service,
                                 hz,
                                 mode: Mode::WFM,
@@ -856,6 +857,7 @@ impl Radio {
         }
         let h = &self.tools.hits[i];
         let b = Bookmark {
+            preset: None,
             name: if h.station.is_empty() {
                 format!("{} Hz", h.hz)
             } else {

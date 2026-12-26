@@ -3,6 +3,7 @@ mod android_usb;
 pub mod archive;
 #[cfg(feature = "audio")]
 pub mod audio;
+pub mod dcs;
 pub mod decoder;
 pub mod dsp;
 pub mod engine;
@@ -29,6 +30,8 @@ pub mod sink;
 pub mod source;
 mod spyserver;
 pub mod stream;
+#[cfg(any(feature = "gui", target_os = "ios", test))]
+mod traffic;
 
 #[cfg(feature = "gui")]
 pub mod gui;

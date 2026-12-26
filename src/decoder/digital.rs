@@ -362,6 +362,7 @@ impl Symbols {
                         self.lines.drain(..2048 * 5);
                     }
                     update = Some(Update {
+                        traffic: None,
                         instance: 0,
                         message: format!("NOAA HRPT line {}", self.total),
                         image: Some(([2048, self.lines.len() / (2048 * 5)], self.lines.clone())),

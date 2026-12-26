@@ -6,6 +6,7 @@ struct Hdlc {
     shift: u8,
     active: bool,
     raw: Vec<bool>,
+    rejected: u64,
 }
 fn crc(data: &[u8]) -> u16 {
     let mut c = 0xffffu16;
@@ -29,7 +30,11 @@ impl Hdlc {
             self.active = true;
             let len = self.raw.len().saturating_sub(8);
             let result = if len >= 48 {
-                frame(&self.raw[..len])
+                let v = frame(&self.raw[..len]);
+                if v.is_none() {
+                    self.rejected += 1
+                }
+                v
             } else {
                 None
             };
@@ -89,9 +94,11 @@ fn ais(b: &[u8]) -> Option<Track> {
             let speed = f(i, 10);
             let course = f(i + 66, 12);
             if speed < 1023 {
+                t.speed = Some(speed as f64 / 10.);
                 t.motion = format!("{:.1} kt", speed as f32 / 10.)
             }
             if course < 3600 {
+                t.course = Some(course as f64 / 10.);
                 t.motion += &format!(" {:.1}°", course as f32 / 10.)
             }
             if k == 19 && b.len() >= 33 {
@@ -211,6 +218,28 @@ fn aprs(b: &[u8]) -> Option<Track> {
             }
         }
     }
+    if t.pos.is_some() && !t.name.starts_with("Weather") {
+        // Uncompressed APRS course/speed extension. Weather uses the same
+        // field for wind direction and mph, never for target motion.
+        if let Some((a, s)) = body.get(..7).and_then(|s| s.split_once('/'))
+            && a.len() == 3
+            && a.bytes().chain(s.bytes()).all(|c| c.is_ascii_digit())
+            && let (Ok(track @ 1..=360), Ok(knots)) = (a.parse::<u16>(), s.parse::<u16>())
+        {
+            t.speed = Some(knots.into());
+            t.course = Some((track % 360).into());
+            t.motion = format!("{knots} kt {:03}° track", track % 360);
+            body = &body[7..];
+        }
+        if let Some(ft) = body
+            .split_once("/A=")
+            .and_then(|(_, s)| s.get(..6))
+            .and_then(|s| s.parse::<i32>().ok())
+        {
+            t.feet = Some(ft);
+            t.alt = format!("{ft} ft");
+        }
+    }
     t.name += body;
     Some(t)
 }
@@ -222,6 +251,9 @@ pub(super) struct Packet {
     avg: f32,
 }
 impl Packet {
+    pub fn rejected(&self) -> u64 {
+        self.paths.iter().map(|p| p.rejected).sum()
+    }
     pub fn new(aprs: bool) -> Self {
         Self {
             paths: Default::default(),
@@ -302,6 +334,76 @@ mod tests {
         assert_eq!(out.len(), 1);
         out.pop().unwrap()
     }
+    #[test]
+    fn dual_ais_one_capture_two_ships() {
+        use crate::{
+            decoder::{Decoder, Kind},
+            dsp::Vfo,
+            engine::Tuning,
+            options::Options,
+        };
+        use rustfft::num_complex::Complex32 as C;
+        const RATE: usize = 1_024_000;
+        let opt = Options {
+            decoder: Kind::AisDual,
+            decoder_vfo: 1,
+            ..Default::default()
+        };
+        let tuning = |offset| Tuning {
+            center: 162000000,
+            vfos: vec![Vfo {
+                offset,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(Decoder::new(&opt, RATE as u32, &tuning(0)).is_err());
+        assert!(Decoder::new(&opt, 64000, &tuning(-25000)).is_err());
+        let frames = [123456789u32, 987654321].map(|id| {
+            let mut b = vec![0; 21];
+            b[0] = 4;
+            b[1..5].copy_from_slice(&(id << 2).to_be_bytes());
+            let mut high = false;
+            wire(b)
+                .into_iter()
+                .map(|bit| {
+                    high ^= !bit;
+                    high
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut phase = [0f64; 2];
+        let samples = (0..RATE / 3)
+            .map(|i| {
+                let mut sum = C::ZERO;
+                for (k, bits) in frames.iter().enumerate() {
+                    let Some(high) = bits.get(i * 9600 / RATE) else {
+                        continue;
+                    };
+                    let freq = [-25000., 25000.][k] + if *high { 2400. } else { -2400. };
+                    phase[k] += std::f64::consts::TAU * freq / RATE as f64;
+                    sum += C::from_polar(0.35, phase[k] as f32);
+                }
+                sum
+            })
+            .collect::<Vec<_>>();
+        for v in [-25000, 25000] {
+            let t = tuning(v);
+            let mut d = Decoder::new(&opt, RATE as u32, &t).unwrap().unwrap();
+            let mut result = None;
+            for block in samples.chunks(4073) {
+                if let Some(u) = d.process(block, &t.vfos[0], t.center, &mut []).unwrap() {
+                    result = u.traffic;
+                }
+            }
+            let r = result.unwrap();
+            assert_eq!(r.unique, 2);
+            for id in ["123456789", "987654321"] {
+                assert!(r.tracks.iter().any(|t| t.id == id));
+            }
+        }
+    }
+
     // Exercise the complete channel mixer, anti-alias filter, discriminator
     // and packet reader with a stronger unwanted carrier 16 kHz away.
     #[test]
@@ -414,6 +516,12 @@ mod tests {
         );
         assert_eq!(t.id, "N0CALL-1");
         assert!(t.name.contains("68°F"));
+        assert_eq!(t.course, None);
+        let fix = aprs(&[&b[..], b"!4903.50N/07201.75W>360/012/A=001234"].concat()).unwrap();
+        assert_eq!(
+            (fix.speed, fix.course, fix.feet),
+            (Some(12.), Some(0.), Some(1234))
+        );
         assert!(t.pos.unwrap().1 < -72.);
         assert_eq!(
             aprs(&[&b[..], b":TEST     :Hello"].concat()).unwrap().name,

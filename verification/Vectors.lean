@@ -1,5 +1,6 @@
 import Radio.Mobile
 import Radio.Signals
+import Radio.Tracking
 import Radio.ReceiverTools
 import Radio.ReceiverState
 import Radio.Listening
@@ -12,6 +13,49 @@ open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 open Radio.ReceiverTools
 open Radio.ReceiverState
 def main : IO Unit := do
+  for limit in [10000,12000,30000,60000,120000,300000,900000] do
+    for now in [0,1,limit,limit+1,limit+2] do
+      IO.println s!"freshFix {now} 1 {limit} {Radio.Tracking.fresh now 1 limit}"
+  for now in [0,7999,8000,8001,60000] do
+    for count in [0,1,2,3,128] do
+      IO.println s!"centerReady {now} {count} {Radio.Tracking.centerReady now count}"
+  for radius in [0,3333,3334,15000,10800000] do
+    for d in [0,9999,10000,10001,radius,3*radius-1,3*radius,3*radius+1] do
+      IO.println s!"centerGate {d} {radius} {Radio.Tracking.nearCenter d radius}"
+  for manual in [none, some 1] do
+    for estimate in [none, some 2] do
+      for first in [none, some 3] do
+        let chosen := Radio.Tracking.ringCenter manual estimate first
+        IO.println s!"ringCenter {manual.getD 0} {estimate.getD 0} {first.getD 0} {chosen.getD 0}"
+  for deg in [0:721] do
+    IO.println s!"sector {deg} {Radio.Tracking.sector deg}"
+  for speed in [0,1,59,60,159,600,2048] do
+    for minutes in [0,1,2,3,4,5,6,255] do
+      IO.println s!"projection {speed} {minutes} {Radio.Tracking.projected speed minutes}"
+  for n in Radio.Tracking.dots do
+    IO.println s!"historyMenu {n} {Radio.Tracking.historyTitle n}"
+  for n in Radio.Tracking.minutes do
+    IO.println s!"predictionMenu {n} {Radio.Tracking.predictionTitle n}"
+  -- Outside, on each boundary and inside. Include both directions and stationary points.
+  let xs : List Int := [-17, 0, 41, 80, 97]
+  let ys : List Int := [-12, 0, 16, 40, 67]
+  for x in xs do
+    for y in ys do
+      for u in xs do
+        for v in ys do
+          IO.println s!"trackGap 0 0 80 40 {x} {y} {u} {v} {Radio.Tracking.clearOfTrack 0 0 80 40 x y u v}"
+  for hz in [0,161974999,161975000,162000000,162025000,162025001] do
+    IO.println s!"otherShip {hz} {Radio.Tracking.other hz}"
+  for n in [0,1,1000,2400,4800] do
+    for dwell in [0,1,4800,10001] do
+      for elapsed in [0,1,1199,1200,1201,4800] do
+        IO.println s!"settled {n} {dwell} {elapsed} {Radio.Tracking.settled n dwell elapsed}"
+  for sent in [0,12000,12086,12011,112086,212086,13086] do
+    for wanted in [12086,112086,212086,13086,13000] do
+      IO.println s!"county {sent} {wanted} {Radio.Tracking.area sent wanted}"
+  for code in [1:512] do
+    let w := Radio.Tracking.word code
+    IO.println s!"dcsWord {code} {w} {w ^^^ 0x7fffff}"
   for i in [false,true] do
     for r in [false,true] do
       for s in [false,true] do

@@ -56,6 +56,8 @@ impl List {
                 "Invalid frequency or bandwidth in {name}"
             );
             list.items.push(Bookmark {
+                preset: serde_json::from_value(item["sdr_rs"].clone())
+                    .context("Invalid decoder settings")?,
                 name: name.clone(),
                 hz: hz.round() as u64,
                 mode,
@@ -76,10 +78,13 @@ impl List {
                 !b.name.trim().is_empty() && !items.contains_key(&b.name),
                 "Give each station a unique name"
             );
-            items.insert(
-                b.name.clone(),
-                json!({"frequency":b.hz,"bandwidth":b.bw,"mode":mode}),
-            );
+            items.insert(b.name.clone(), {
+                let mut row = json!({"frequency":b.hz,"bandwidth":b.bw,"mode":mode});
+                if let Some(d) = &b.preset {
+                    row["sdr_rs"] = serde_json::to_value(d)?;
+                }
+                row
+            });
         }
         Ok(json!({"showOnWaterfall":self.visible,"bookmarks":items}))
     }
@@ -379,7 +384,9 @@ impl Radio {
         ui.text_edit_singleline(&mut list.name);
         ui.checkbox(&mut list.visible, "Show on waterfall");
         ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Station name"));
-        if ui.button("Save tuned frequency").clicked() {
+        let simple = ui.button("Save tuned frequency").clicked();
+        let with_decoder = ui.button("Save with decoder, rate and gain").clicked();
+        if simple || with_decoder {
             let t = &self.prefs.settings.tuning;
             let v = &t.vfos[self.active];
             let hz = t.center.saturating_add_signed(v.offset as i64);
@@ -389,6 +396,8 @@ impl Radio {
                 std::mem::take(&mut self.name)
             };
             list.items.push(Bookmark {
+                preset: with_decoder
+                    .then(|| super::DecoderPreset::capture(&self.prefs.settings, self.active)),
                 name,
                 hz,
                 mode: v.mode,
@@ -411,7 +420,16 @@ impl Radio {
                     }
                     let label = ui.selectable_label(
                         checked,
-                        format!("{}  {:.6} {:?}", b.name, b.hz as f64 / 1e6, b.mode),
+                        format!(
+                            "{}  {:.6} {:?}{}",
+                            b.name,
+                            b.hz as f64 / 1e6,
+                            b.mode,
+                            b.preset
+                                .as_ref()
+                                .map(|d| format!("  {:?}  {} S/s", d.decoder, d.rate))
+                                .unwrap_or_default()
+                        ),
                     );
                     if unlocked && label.double_clicked() {
                         recall = Some(i);
@@ -661,14 +679,47 @@ fn finish_edit(saved: &mut Bookmark, pending: &mut Option<(usize, Bookmark)>, ap
     }
 }
 #[test]
+fn decoder_bookmark_round_trip_and_atomic_rejection() {
+    use crate::decoder::Kind;
+    let mut s = Settings::default();
+    s.extra.decoder = Kind::Adsb;
+    s.extra.decoder_vfo = 1;
+    s.source.rate = 2000000;
+    s.source.gain = Some(19.7);
+    let mut list = List::new("air");
+    list.items.push(Bookmark {
+        name: "Traffic".to_owned(),
+        hz: 1090000000,
+        mode: Mode::NFM,
+        bw: 12500,
+        preset: Some(DecoderPreset::capture(&s, 0)),
+    });
+    let mut b = List::parse("air", &list.export().unwrap())
+        .unwrap()
+        .items
+        .remove(0);
+    let mut target = Settings::default();
+    target.extra.decoder_out = "old-file".into();
+    assert_eq!(b.restore(&mut target, 0).unwrap(), 2000000);
+    assert_eq!(target.extra.decoder, Kind::Adsb);
+    assert_eq!(target.source.center, b.hz);
+    assert_eq!(target.source.gain, Some(19.7));
+    assert!(target.extra.decoder_out.is_empty());
+    b.preset.as_mut().unwrap().rate = 1024000;
+    assert!(b.restore(&mut target, 0).is_err());
+    assert_eq!(target.source.rate, 2000000);
+}
+#[test]
 fn bookmark_cancel_does_not_commit_mode_or_default_width() {
     let mut saved = Bookmark {
+        preset: None,
         name: "FM".into(),
         hz: 99900000,
         mode: Mode::WFM,
         bw: 180000,
     };
     let draft = Bookmark {
+        preset: None,
         name: "Voice".into(),
         hz: 120000000,
         mode: Mode::AM,

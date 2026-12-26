@@ -2074,7 +2074,26 @@ impl Radio {
                         .into_iter()
                         .chain(crate::filters::TONES.into_iter().map(Some))
                     {
-                        ui.selectable_value(&mut v.ctcss, t, label(t));
+                        if ui.selectable_value(&mut v.ctcss, t, label(t)).changed() {
+                            v.dcs = None;
+                        }
+                    }
+                });
+            ComboBox::from_label("DCS")
+                .selected_text(v.dcs.map(crate::dcs::label).unwrap_or("Off".into()))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut v.dcs, None, "Off");
+                    for &code in crate::dcs::CODES {
+                        ui.horizontal(|ui| {
+                            for n in [code, -code] {
+                                if ui
+                                    .selectable_value(&mut v.dcs, Some(n), crate::dcs::label(n))
+                                    .changed()
+                                {
+                                    v.ctcss = None;
+                                }
+                            }
+                        });
                     }
                 });
         }
@@ -2560,6 +2579,29 @@ impl Radio {
     }
     fn range_controls(&mut self, ui: &mut Ui) {
         self.watch_ui(ui);
+        ui.collapsing("Band occupancy", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for n in [1, 5, 15] {
+                    ui.selectable_value(&mut self.band_minutes, n, format!("{n} min"));
+                }
+                if ui.button("Clear").clicked() {
+                    self.band.0.clear();
+                }
+            });
+            ui.small(
+                "Active share of observed time during a scan. Skipped channels are not measured.",
+            );
+            egui::ScrollArea::vertical()
+                .max_height(165.)
+                .show(ui, |ui| {
+                    for (hz, pct) in self.band.rows(self.band_minutes) {
+                        ui.add(
+                            egui::ProgressBar::new((pct / 100.) as f32)
+                                .text(format!("{:.6} MHz   {pct:.1}%", hz as f64 / 1e6)),
+                        );
+                    }
+                });
+        });
         if !self.scanning_range
             && self.scan.is_none()
             && ui
@@ -2939,6 +2981,7 @@ impl Radio {
                     ));
                     self.decoded.remove(&0);
                     self.preview.remove(&0);
+                    self.boards.remove(&0);
                 }
             }
             if only.is_none() {
@@ -2989,6 +3032,7 @@ impl Radio {
                             .send(Control::SetDecoder(i + 1, Box::new(job.clone())));
                         self.decoded.remove(&(i + 1));
                         self.preview.remove(&(i + 1));
+                        self.boards.remove(&(i + 1));
                     }
                     if ui
                         .add_enabled(
@@ -3015,6 +3059,7 @@ impl Radio {
                     self.monitors.clear();
                     self.decoded.retain(|id, _| *id <= i);
                     self.preview.retain(|id, _| *id <= i);
+                    self.boards.retain(|id, _| *id <= i);
                 }
                 x.rig_meteor = x.rig_meteor.and_then(|id| {
                     if id == i + 1 {
@@ -3213,7 +3258,18 @@ impl Radio {
             if !grouped && only != Some(*id) {
                 continue;
             }
-            ui.label(text);
+            if let Some(display) = self.boards.get_mut(id) {
+                if ui.push_id(("tracking", id), |ui| display.compact(ui)).inner {
+                    self.full_board = Some(*id);
+                }
+                if display.board.mapped() {
+                    ui.collapsing(format!("Details for decoder {id}"), |ui| ui.label(text));
+                } else {
+                    ui.label(text);
+                }
+            } else {
+                ui.label(text);
+            }
             if let Some(image) = self.preview.get_mut(id) {
                 ui.push_id(id, |ui| image.show(ui, *id));
             }
@@ -3232,6 +3288,7 @@ impl Radio {
                 (Kind::Off, "Off"),
                 (Kind::Adsb, "ADS-B"),
                 (Kind::Ais, "AIS"),
+                (Kind::AisDual, "Dual AIS"),
                 (Kind::Aprs, "APRS"),
                 (Kind::Same, "Weather alerts (SAME)"),
                 (Kind::Sstv, "SSTV"),
@@ -3267,6 +3324,9 @@ impl Radio {
                 ui.small(
                     "1090 MHz, 2 MS/s or higher. Center the VFO. DF17 aircraft and position log.",
                 );
+            }
+            Kind::AisDual => {
+                ui.small("Tune to 161.975 or 162.025 MHz. Both channels must fit in the capture.");
             }
             Kind::Ais => {
                 ui.small("161.975 or 162.025 MHz. One AIS channel per VFO.");

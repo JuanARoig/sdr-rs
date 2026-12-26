@@ -1,5 +1,20 @@
 import Foundation
 
+enum TrackMenu {
+  static let history = [0, 4, 8, 12, 24]
+  static let predictions = Array(0...5)
+
+  static func historyTitle(_ count: Int) -> String {
+    let value = count == 0 ? "Off" : String(count)
+    return "History dots (\(value))"
+  }
+
+  static func predictionTitle(_ minutes: Int) -> String {
+    let value = minutes == 0 ? "Off" : "\(minutes) min"
+    return "Predicted track (\(value))"
+  }
+}
+
 enum ReplaySave: Equatable {
   case idle, writing(iq: Bool), saved(iq: Bool), failed(String)
 
@@ -27,11 +42,21 @@ enum ReplaySave: Equatable {
   }
 }
 
+// iPad derives the filter width from the mode and the live rate from the decoder.
+struct DecoderSettings: Codable, Equatable {
+  var decoder: UInt8
+  var gain: Int
+  var dcs: Int16
+  var rate: Int { decoder == 1 ? 2_000_000 : 1_024_000 }
+  var valid: Bool { decoder <= 6 && (-1...496).contains(gain) && (-511...511).contains(dcs) }
+}
+
 struct Preset: Codable, Equatable, Identifiable {
   var id = UUID()
   var name: String
   var hz: Int
   var mode: Int
+  var settings: DecoderSettings?
 }
 
 struct USBRecovery {
@@ -83,7 +108,7 @@ enum RadioLibrary {
   static let limits = 24_000_000...1_766_000_000
   static func presets(_ bytes: Data) -> [Preset] {
     ((try? JSONDecoder().decode([Preset].self, from: bytes)) ?? []).filter {
-      limits.contains($0.hz) && (0..<8).contains($0.mode)
+      limits.contains($0.hz) && (0..<8).contains($0.mode) && ($0.settings?.valid ?? true)
     }
   }
   static func drag(_ start: Int, _ delta: Double, _ width: Double, _ span: Int, _ step: Int) -> Int {
@@ -121,6 +146,7 @@ struct Bookmarks: View {
   @Environment(\.dismiss) var dismiss
   @AppStorage("radioBookmarks") private var stored = Data()
   @State private var name = ""
+  @State private var includeDecoder = false
   private var items: [Preset] { RadioLibrary.presets(stored) }
   private func save(_ values: [Preset]) {
     if let data = try? JSONEncoder().encode(values) { stored = data }
@@ -131,11 +157,14 @@ struct Bookmarks: View {
       List {
         Section("\(rx.mhz) MHz \(Receiver.modes[rx.mode])") {
           TextField("Station name", text: $name)
+          Toggle("Save decoder, gain and DCS", isOn: $includeDecoder)
           Button("Save channel") {
             let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
             var list = items
             list.removeAll { $0.hz == rx.hz && $0.mode == rx.mode }
-            list.append(Preset(name: label.isEmpty ? rx.station : label, hz: rx.hz, mode: rx.mode))
+            let options = DecoderSettings(decoder: rx.decoder, gain: rx.gain, dcs: rx.mode == 0 ? rx.dcs : 0)
+            list.append(Preset(name: label.isEmpty ? rx.station : label, hz: rx.hz, mode: rx.mode,
+                               settings: includeDecoder ? options : nil))
             save(list)
             name = ""
           }
@@ -155,17 +184,32 @@ struct Bookmarks: View {
         ForEach(items) { item in
           Button {
             guard rx.tunable else { return }
+            if let preset = item.settings {
+              guard !rx.active else { return }
+              rx.decoder = preset.decoder
+              rx.dcs = preset.dcs
+              rx.gain = preset.gain
+              rx.sampleRate = preset.rate
+              rx.plot = nil
+              rx.decoded = ""
+            }
             rx.mode = item.mode
             rx.tune(item.hz)
             dismiss()
           } label: {
             HStack {
-              Text(item.name)
+              VStack(alignment: .leading) {
+                Text(item.name)
+                if let preset = item.settings {
+                  Text("\(Receiver.decoders[Int(preset.decoder)])   \(preset.rate) S/s   \(Receiver.widths[item.mode]) Hz").font(.caption)
+                  if rx.active { Text("Stop to recall decoder settings").font(.caption) }
+                }
+              }
               Spacer()
               Text(String(format: "%.6f MHz  %@", Double(item.hz)/1e6, Receiver.modes[item.mode]))
                 .monospacedDigit()
             }
-          }
+          }.disabled(item.settings != nil && rx.active)
         }.onDelete { offsets in
           var list = items
           list.remove(atOffsets: offsets)

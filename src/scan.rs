@@ -79,6 +79,10 @@ impl ScanRange {
                 "Use at least 550 ms dwell for CTCSS squelch"
             );
         }
+        ensure!(
+            v.mode != crate::dsp::Mode::NFM || v.dcs.is_none() || self.dwell_ms >= 400,
+            "Use at least 400 ms dwell for DCS"
+        );
         let limits = v.dial_limits(rate).context("Channel is wider than input")?;
         if !tunable {
             ensure!(
@@ -130,7 +134,15 @@ struct Weather {
     best: Option<(u64, f64)>,
     done: bool,
 }
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Observation {
+    pub hz: u64,
+    pub end_ms: u64,
+    pub samples: u64,
+    pub busy: u64,
+}
 pub(crate) struct Scanner {
+    measured: Observation,
     held: bool,
     blocked: std::collections::BTreeSet<u64>,
     weather: Option<Weather>,
@@ -152,6 +164,10 @@ pub(crate) struct Scanner {
 pub(crate) fn leave_carrier(adaptive: bool, receiving: bool, elapsed: u64, limit: u64) -> bool {
     adaptive && receiving && elapsed >= limit
 }
+pub(crate) fn settled(n: u64, dwell: u64, elapsed: u64) -> u64 {
+    n.saturating_sub((dwell / 4).saturating_sub(elapsed))
+}
+
 impl Scanner {
     pub fn new(
         range: ScanRange,
@@ -164,6 +180,7 @@ impl Scanner {
         let samples = |ms: u32| (u64::from(ms) * u64::from(rate)).div_ceil(1000);
         let dwell = samples(range.dwell_ms);
         Ok(Self {
+            measured: Observation::default(),
             held: false,
             blocked: Default::default(),
             weather: None,
@@ -220,6 +237,7 @@ impl Scanner {
         let v = check.vfos.get_mut(index).context("Missing VFO")?;
         v.set_mode(crate::dsp::Mode::NFM);
         v.ctcss = None;
+        v.dcs = None;
         v.bandwidth = 12500;
         let mut s = Self::new(
             ScanRange {
@@ -258,6 +276,7 @@ impl Scanner {
             let v = &mut t.vfos[self.index];
             v.set_mode(crate::dsp::Mode::NFM);
             v.ctcss = None;
+            v.dcs = None;
             v.bandwidth = 12500;
         }
         if let Some((_, mode)) = self.bookmarks.get(self.position) {
@@ -392,6 +411,36 @@ impl Scanner {
         self.until = self.dwell;
         self.pending = true;
     }
+    // Count only the time actually sampled at this frequency after settling.
+    pub fn sample(
+        &mut self,
+        n: usize,
+        level: f32,
+        open: bool,
+        rate: u32,
+        total: u64,
+    ) -> Option<Observation> {
+        if self.weather.is_some() || self.held || self.pending || !level.is_finite() {
+            return None;
+        }
+        let take = settled(n as u64, self.dwell, self.elapsed);
+        let previous = (self.measured.samples > 0 && self.measured.hz != self.hz)
+            .then(|| std::mem::take(&mut self.measured));
+        let s = &mut self.measured;
+        s.hz = self.hz;
+        s.samples += take;
+        if open && level >= self.range.threshold {
+            s.busy += take;
+        }
+        s.end_ms = total.saturating_mul(1000) / u64::from(rate);
+        previous.or_else(|| {
+            (s.samples > 0
+                && (s.samples >= u64::from(rate) / 5
+                    || self.elapsed + n as u64 >= self.until
+                        && (!open || level < self.range.threshold)))
+                .then(|| std::mem::take(s))
+        })
+    }
     pub fn observe(&mut self, n: usize, level: f32, tone_open: bool) {
         if self.held {
             return;
@@ -493,6 +542,28 @@ mod tests {
         assert_eq!(s.hz, r.start);
         s.search(&bins, &t, 64000);
         assert_eq!(s.hz, t.center - 10000);
+    }
+    #[test]
+    fn occupancy_excludes_settling_and_closed_tone_gate() {
+        let mut t = Tuning::default();
+        let r = ScanRange {
+            start: t.center,
+            stop: t.center + 10000,
+            step: 10000,
+            dwell_ms: 100,
+            threshold: -40.,
+            ..Default::default()
+        };
+        let mut s = Scanner::new(r, 0, 48000, &t, false).unwrap();
+        assert!(s.sample(1000, -10., true, 48000, 1000).is_none());
+        s.tune(&mut t, 48000);
+        assert!(s.sample(2400, -10., true, 48000, 2400).is_none());
+        s.observe(2400, -10., true);
+        let o = s.sample(12000, -10., false, 48000, 14400).unwrap();
+        assert_eq!(
+            (o.hz, o.samples, o.busy, o.end_ms),
+            (t.center, 13200, 1200, 300)
+        );
     }
     #[test]
     fn signal_holds_then_releases_and_skip_wraps() {

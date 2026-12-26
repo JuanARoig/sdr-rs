@@ -26,7 +26,9 @@ final class Receiver: ObservableObject {
   @Published var automatic = false
   @Published var hysteresis = false
   @Published var soft = false
+  static let decoders = ["Off", "ADS-B (1090 MHz)", "Weather alerts (SAME)", "AIS", "APRS", "SSTV (Robot 36 FM)", "Dual AIS"]
   @Published var decoder: UInt8 = 0
+  @Published var dcs: Int16 = 0
   @Published var decoded = ""
   @Published var plot: CGImage?
   @Published var peakSnap = false
@@ -66,7 +68,8 @@ final class Receiver: ObservableObject {
   }
   @Published var retryUSB = false
   @Published var retry = USBRecovery()
-  @Published var scanning = false
+  @Published var hadScan = false
+  @Published var scanning = false { didSet { if scanning { hadScan = true } } }
   @Published var delay: UInt32 = 0
   @Published var paused = false
   @Published var preview: UInt32 = 0
@@ -101,7 +104,7 @@ final class Receiver: ObservableObject {
   var dial: Dial {
     Dial(hz: UInt32(hz), mode: UInt32(mode), replay_center: UInt32(center), volume: muted ? 0 : Float(volume), gain: Int32(gain),
          relative: Int32(secondaryOffset), secondary_mode: second ? UInt32(secondaryMode) : UInt32.max,
-         secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder)
+         secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder, dcs: dcs)
   }
   var status: String {
     if state == 1 { return "Opening" }
@@ -116,7 +119,7 @@ final class Receiver: ObservableObject {
     if !retrying { retry.cancel() }
     guard !active else { return }
     data = Readout()
-    decoded = ""; plot = nil; held = false; weather = false
+    decoded = ""; plot = nil; hadScan = false; held = false; weather = false
     center = replayCenter ?? Int(sdr_capture_center(UInt32(hz)))
     delay = 0
     paused = false
@@ -317,6 +320,9 @@ struct ReceiverView: View {
   @State private var input = ""
   @State private var step = 100000
   @State private var showHelp = false
+  @State private var showTraffic = false
+  @State private var showBand = false
+  @State private var tracking = TrafficOptions()
   @State private var showBookmarks = false
   @State private var showRecordings = false
   @State private var showReplay = false
@@ -401,7 +407,7 @@ struct ReceiverView: View {
         Button("Stop scan", systemImage: "stop.circle") { rx.endScan() }
       } else {
         Button("Scan", systemImage: "dot.radiowaves.right") { showScan = true }
-          .disabled(!rx.tunable || rx.state != 2 || rx.second || rx.recording != nil || rx.decoder == 1)
+          .disabled(!rx.tunable || rx.state != 2 || rx.second || rx.recording != nil || rx.decoder == 1 || rx.decoder == 6)
           .popover(isPresented: $showScan) { ScanPanel(rx: rx) }
       }
     }.buttonStyle(.bordered)
@@ -424,7 +430,7 @@ struct ReceiverView: View {
       Text("Receiver").font(.headline)
       LabeledContent("Decoder") {
         Picker("Decoder", selection: $rx.decoder) {
-          ForEach(Array(["Off", "ADS-B (1090 MHz)", "Weather alerts (SAME)", "AIS", "APRS", "SSTV (Robot 36 FM)"].enumerated()), id: \.offset) { i, name in
+          ForEach(Array(Receiver.decoders.enumerated()), id: \.offset) { i, name in
             Text(name).tag(UInt8(i))
           }
         }.labelsHidden().pickerStyle(.menu)
@@ -433,9 +439,20 @@ struct ReceiverView: View {
         rx.decoded = ""; rx.plot = nil
         if id != 0 { rx.mode = 0 }
         if id == 1 { rx.tune(1_090_000_000) }
-        if id == 3 { rx.tune(161_975_000) }
+        if id == 3 || id == 6 { rx.tune(161_975_000) }
       }
       if rx.decoder == 2 { Text("Experimental. Do not rely on this for warnings.").font(.caption) }
+      if rx.mode == 0 {
+        LabeledContent("DCS") {
+          Picker("DCS", selection: $rx.dcs) {
+            Text("Off").tag(Int16(0))
+            ForEach(TrafficOptions.codes, id: \.self) { code in
+              Text(String(format: "%03oN", Int(code))).tag(code)
+              Text(String(format: "%03oI", Int(code))).tag(-code)
+            }
+          }.labelsHidden().pickerStyle(.menu)
+        }.disabled(rx.scanning)
+      }
       Toggle("Snap to peak", isOn: $rx.peakSnap)
       Toggle("Squelch hysteresis (3 dB)", isOn: $rx.hysteresis).disabled(rx.scanning)
       Toggle("Fade squelch (5 ms)", isOn: $rx.soft).disabled(rx.scanning)
@@ -471,6 +488,13 @@ struct ReceiverView: View {
             if !rx.message.isEmpty {
               Text(rx.message).font(.callout).foregroundStyle(.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if [1, 2, 3, 4, 6].contains(rx.decoder) {
+              Button(rx.decoder == 2 ? "SAME areas and reports" : "Map, targets and reports",
+                     systemImage: rx.decoder == 2 ? "cloud.rain" : "map") { showTraffic = true }
+            }
+            if rx.hadScan {
+              Button("Scan occupancy", systemImage: "chart.bar") { showBand = true }
             }
             if let plot = rx.plot {
               Image(decorative: plot, scale: 1).resizable().scaledToFit().frame(height: 240)
@@ -516,6 +540,7 @@ struct ReceiverView: View {
     livePanel
       .onChange(of: rx.automatic) { rx.adjust() }
       .onChange(of: rx.hysteresis) { rx.adjust() }
+      .onChange(of: rx.dcs) { rx.adjust() }
       .onChange(of: rx.soft) { rx.adjust() }
       .onChange(of: rx.mode) { _, m in
         step = m == 1 ? 100000 : 1000
@@ -557,13 +582,19 @@ struct ReceiverView: View {
         }
         Button("Cancel", role: .cancel) {}
       }
+      .fullScreenCover(isPresented: $showTraffic) { TrafficPanel(options: $tracking, weather: rx.decoder == 2) }
+      .sheet(isPresented: $showBand) { OccupancyPanel() }
       .sheet(isPresented: $showHelp) { help }
       .sheet(isPresented: $showBookmarks) { Bookmarks(rx: rx) }
       .sheet(isPresented: $showRecordings) { Recordings(rx: rx) }
       .onChange(of: history) { rx.clipEnd = 0; rx.clipLength = 0; configureHistory() }
       .onChange(of: historyIQ) { configureHistory() }
       .onChange(of: rx.state) { _, state in
-        if state == 2 { configureHistory() }
+        if state == 2 {
+          tracking.pan = [0, 0]
+          tracking.selected = ""
+          configureHistory()
+        }
         if state == 0 && rx.source == 2 { rx.source = 0 }
       }
     #if targetEnvironment(simulator)

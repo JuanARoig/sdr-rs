@@ -635,6 +635,20 @@ impl Radio {
                     ));
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if response.clicked() && self.tools.field.unlocked() {
+                        if b.preset.is_some() {
+                            if self.session.is_some() {
+                                self.note = "Stop reception to load decoder settings".into();
+                                return;
+                            }
+                            match b.restore(&mut p.settings, self.active) {
+                                Ok(rate) => {
+                                    self.rate = rate;
+                                    self.note = "Loaded decoder settings".into()
+                                }
+                                Err(e) => self.note = e.to_string(),
+                            }
+                            return;
+                        }
                         let can = tunable(p.settings.source.kind)
                             || p.settings.extra.rig_if != 0
                             || self.session.is_none();

@@ -11,6 +11,7 @@ typedef struct {
     float secondary_level;
     bool automatic, hysteresis, soft;
     uint8_t decoder;
+    int16_t dcs;
 } Dial;
 
 typedef struct {
@@ -36,6 +37,7 @@ bool sdr_weather(void);
 bool sdr_hold(bool hold);
 bool sdr_exclude(const uint32_t *items, uint32_t count);
 int32_t sdr_peak(const Readout *readout, int32_t offset);
+const char *sdr_traffic(uint32_t action, const char *options, double width, double height);
 bool sdr_image(uint8_t *dest, uint32_t n);
 
 // Main thread only. Source 0 is USB, 1 demo, 2 a stereo I/Q WAV, 3 rtl_tcp, 4 SDR++ server.

@@ -3,12 +3,20 @@ import Foundation
 struct LibraryTests {
   static func compareLean(_ lines: String) {
     let now = Date(timeIntervalSince1970: 100)
-    var counts = [0, 0, 0]
+    var counts = [0, 0, 0, 0, 0]
     for row in lines.split(separator: "\n") {
       let v = row.split(separator: " ")
       func n(_ i: Int) -> Int { Int(v[i])! }
       func b(_ i: Int) -> Bool { Bool(String(v[i]))! }
       switch v[0] {
+      case "historyMenu":
+        precondition(TrackMenu.history[counts[3]] == n(1), String(row))
+        precondition(TrackMenu.historyTitle(n(1)) == v.dropFirst(2).joined(separator: " "), String(row))
+        counts[3] += 1
+      case "predictionMenu":
+        precondition(TrackMenu.predictions[counts[4]] == n(1), String(row))
+        precondition(TrackMenu.predictionTitle(n(1)) == v.dropFirst(2).joined(separator: " "), String(row))
+        counts[4] += 1
       case "lock":
         precondition(RadioLibrary.canTune(source: n(1), locked: b(2), scanning: b(3), reconnecting: b(4)) == b(5), String(row))
         counts[0] += 1
@@ -36,11 +44,24 @@ struct LibraryTests {
       default: preconditionFailure("Unexpected Lean case")
       }
     }
-    precondition(counts == [40, 72, 54])
-    print("Matched Lean against 166 Swift tuning, recovery and recording cases")
+    precondition(counts == [40, 72, 54, TrackMenu.history.count, TrackMenu.predictions.count])
+    print("Matched Lean against 177 Swift map, tuning, recovery and recording cases")
   }
 
   static func main() throws {
+    let titles = TrackMenu.history.map(TrackMenu.historyTitle) + TrackMenu.predictions.map(TrackMenu.predictionTitle)
+    precondition(Set(titles).count == 11)
+    precondition(TrackMenu.historyTitle(0) == "History dots (Off)")
+    precondition(TrackMenu.historyTitle(8) == "History dots (8)")
+    precondition(TrackMenu.predictionTitle(0) == "Predicted track (Off)")
+    precondition(TrackMenu.predictionTitle(3) == "Predicted track (3 min)")
+    let profile = DecoderSettings(decoder: 1, gain: 197, dcs: 0)
+    let channel = Preset(name: "ADS-B", hz: 1090000000, mode: 0, settings: profile)
+    var bad = channel
+    bad.settings?.decoder = 255
+    let profileData = try JSONEncoder().encode([channel, bad])
+    precondition(RadioLibrary.presets(profileData) == [channel] && profile.rate == 2_000_000)
+    precondition(DecoderSettings(decoder: 6, gain: -1, dcs: -19).rate == 1_024_000)
     let a = URL(fileURLWithPath: "/tmp/clip.wav")
     precondition(RadioLibrary.nextPart(a)?.lastPathComponent == "clip.part0002.wav")
     precondition(RadioLibrary.nextPart(RadioLibrary.nextPart(a)!)?.lastPathComponent == "clip.part0003.wav")
@@ -114,6 +135,6 @@ struct LibraryTests {
       precondition(!failure.busy && failure.message.contains("No replay samples yet"))
       precondition(failure.update(result: 1, error: "", stopped: false) == failure)
     }
-    print("iPad bookmark, drag, recording and replay status tests passed")
+    print("iPad map menu, bookmark, drag, recording and replay status tests passed")
   }
 }

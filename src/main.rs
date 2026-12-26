@@ -106,6 +106,9 @@ struct Args {
     /// NFM tone squelch in Hz, any to accept any detected tone, or 0 to monitor.
     #[arg(long, value_parser=parse_tone)]
     ctcss: Option<u16>,
+    /// NFM DCS squelch, e.g. 023N or 023I for inverted.
+    #[arg(long, value_parser= sdr_rs::dcs::parse, conflicts_with="ctcss")]
+    dcs: Option<i16>,
     /// Scan START_HZ STOP_HZ STEP_HZ on the first VFO.
     #[arg(long, num_args = 3)]
     scan: Option<Vec<u64>>,
@@ -377,6 +380,7 @@ fn main() -> Result<()> {
         auto_squelch: a.auto_squelch,
         squelch: a.squelch,
         ctcss: a.ctcss,
+        dcs: a.dcs,
         blanker_db: a.blanker_db,
         fm_nr: if a.fm_nr == 0 {
             a.nr_preset.strength()
@@ -562,8 +566,13 @@ fn main() -> Result<()> {
             Event::Started(rate) => eprintln!("Receiving {rate} samples/s"),
             Event::ReplaySaved(Ok(path)) => eprintln!("Saved {}", path.display()),
             Event::ReplaySaved(Err(msg)) | Event::Warning(msg) => eprintln!("{msg}"),
-            Event::Decoded(update) => eprintln!("{}", update.message),
+            Event::Decoded(update) => {
+                if !update.message.is_empty() {
+                    eprintln!("{}", update.message)
+                }
+            }
             Event::Menu(_) => {}
+            Event::Occupancy(_) => {}
             Event::ScanStopped => eprintln!("Scan stopped"),
             Event::Remote(t) => eprintln!(
                 "Tuned to {} Hz",

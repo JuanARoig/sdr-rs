@@ -184,6 +184,11 @@ impl Settings {
                     "Invalid step or audio passband"
                 );
                 ensure!(
+                    v.dcs
+                        .is_none_or(|c| crate::dcs::valid(c) && v.ctcss.is_none()),
+                    "Select a valid DCS code or CTCSS tone, one at a time"
+                );
+                ensure!(
                     v.ctcss
                         .is_none_or(|t| matches!(t, 0 | crate::filters::ANY_TONE)
                             || crate::filters::TONES.contains(&t)),
@@ -301,6 +306,7 @@ pub enum Event {
     Started(u32),
     Menu(Vec<crate::remote::Widget>),
     HardwareRestored(Box<SourceConfig>),
+    Occupancy(crate::scan::Observation),
     ScanStopped,
     Remote(Tuning),
     Recording(Paths),
@@ -564,6 +570,13 @@ fn run(
         events.send(Event::Panels(initial))?;
     }
 
+    let publish_report = |id: usize, i: usize, mut update: crate::decoder::Update| {
+        update.instance = id;
+        if id != 0 && !update.message.is_empty() {
+            update.message = format!("Decoder {id} · VFO {} · {}", i + 1, update.message);
+        }
+        let _ = events.send(Event::Decoded(update));
+    };
     let mut decoders = Vec::new();
     for (id, mut options) in std::iter::once((0, x.clone())).chain(
         x.decoders
@@ -1113,6 +1126,7 @@ fn run(
                             || t.vfos[scan.index].offset != tuning.vfos[scan.index].offset
                             || t.vfos[scan.index].mode != tuning.vfos[scan.index].mode
                             || t.vfos[scan.index].bandwidth != tuning.vfos[scan.index].bandwidth
+                            || t.vfos[scan.index].dcs != tuning.vfos[scan.index].dcs
                             || t.vfos[scan.index].ctcss != tuning.vfos[scan.index].ctcss)
                     {
                         scanner = None;
@@ -1836,15 +1850,10 @@ fn run(
                     d.doppler(delta);
                 }
                 if i == d.index
-                    && let Some(mut update) =
+                    && let Some(update) =
                         d.process(iq, &tuning.vfos[i], tuning.center, &mut scratch)?
                 {
-                    update.instance = *id;
-                    if *id != 0 {
-                        update.message =
-                            format!("Decoder {id} · VFO {} · {}", i + 1, update.message);
-                    }
-                    let _ = events.send(Event::Decoded(update));
+                    publish_report(*id, i, update);
                 }
             }
             if let Some(host) = &mut companion {
@@ -1968,8 +1977,11 @@ fn run(
             && let Some(ch) = &channels[scan.index]
         {
             let v = &tuning.vfos[scan.index];
-            let open =
-                v.mode != crate::dsp::Mode::NFM || crate::filters::tone_passes(v.ctcss, ch.tone());
+            let open = v.mode != crate::dsp::Mode::NFM
+                || (crate::filters::tone_passes(v.ctcss, ch.tone()) && ch.dcs_open());
+            if let Some(o) = scan.sample(n, ch.level(), open, rate, report.samples) {
+                let _ = events.send(Event::Occupancy(o));
+            }
             scan.observe(n, ch.level(), open);
             if scan.wants_fft()
                 && let Some(search_fft) = &mut search_fft
@@ -2265,6 +2277,11 @@ fn run(
     }
     for r in &mut recorders {
         r.set(Paths::default(), rate)?;
+    }
+    for (id, d) in &mut decoders {
+        if let Some(update) = d.finish_reports() {
+            publish_report(*id, d.index, update);
+        }
     }
     planner.finish(rate)?;
     if let Some(c) = capture {

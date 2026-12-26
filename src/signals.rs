@@ -6,8 +6,8 @@ pub(crate) mod same;
 use crate::decoder::{Kind, Update};
 use rustfft::num_complex::Complex32 as C;
 use std::{collections::VecDeque, fs::File, io::Write};
-type Position = (f64, f64);
-type Image = ([usize; 2], Vec<u8>);
+pub(crate) type Position = (f64, f64);
+
 fn bits(b: &[u8], i: usize, n: usize) -> u32 {
     (i..i + n).fold(0, |a, j| a << 1 | u32::from(b[j / 8] >> (7 - j % 8) & 1))
 }
@@ -44,14 +44,21 @@ impl Tones {
         hi > lo
     }
 }
-#[derive(Default)]
-struct Track {
-    id: String,
-    name: String,
-    alt: String,
-    motion: String,
-    pos: Option<Position>,
-    at: u64,
+#[derive(Default, Clone)]
+pub(crate) struct Track {
+    pub id: String,
+    pub name: String,
+    pub alt: String,
+    pub motion: String,
+    pub pos: Option<Position>,
+    pub feet: Option<i32>,
+    pub speed: Option<f64>,
+    pub course: Option<f64>,
+    pub vertical: Option<i32>,
+    pub at: u64,
+    pub fix: u64,
+    pub(crate) moving: u64,
+    pub trail: VecDeque<(u64, Position)>,
 }
 impl Track {
     fn new(id: String) -> Self {
@@ -60,18 +67,37 @@ impl Track {
             ..Self::default()
         }
     }
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let p = self
             .pos
             .map(|(y, x)| format!("{y:.5}, {x:.5}"))
             .unwrap_or_default();
-        [&self.id, &self.name, &self.alt, &self.motion, &p]
+        let climb = self
+            .vertical
+            .map(|v| format!("{v:+} ft/min"))
+            .unwrap_or_default();
+        [&self.id, &self.name, &self.alt, &self.motion, &climb, &p]
             .into_iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("  ")
     }
+    fn expire(&mut self, now: u64, air: bool) {
+        if !fresh(now, self.fix, if air { 30000 } else { 900000 }) {
+            self.pos = None;
+            self.trail.clear()
+        }
+        if !fresh(now, self.moving, if air { 10000 } else { 120000 }) {
+            self.course = None;
+            self.speed = None;
+            self.vertical = None;
+            self.motion.clear()
+        }
+    }
+}
+pub(crate) fn fresh(now: u64, stamp: u64, limit: u64) -> bool {
+    stamp <= now && now - stamp < limit
 }
 enum Reader {
     Air(ads::Air),
@@ -79,15 +105,48 @@ enum Reader {
     Weather(same::Same),
     Robot(robot::Robot),
 }
+struct Other {
+    tap: crate::dsp::Tap,
+    packet: packet::Packet,
+    prev: C,
+    buf: Vec<C>,
+}
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct Report {
+    pub utc: String,
+    pub message: String,
+}
+impl Report {
+    pub fn new(message: String) -> Self {
+        Self {
+            utc: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            message,
+        }
+    }
+}
+// Send a bounded snapshot to the UI. Never rasterize a map on the DSP thread.
+#[cfg_attr(not(any(feature = "gui", target_os = "ios", test)), allow(dead_code))]
+pub(crate) struct Batch {
+    pub kind: Kind,
+    pub tracks: VecDeque<Track>,
+    pub now: u64,
+    pub valid: u64,
+    pub rejected: u64,
+    pub unique: usize,
+    pub reports: VecDeque<Report>,
+}
 pub struct Signals {
     rx: Reader,
+    kind: Kind,
+    other: Option<Box<Other>>,
     prev: C,
     time: u64,
-    ttl: u64,
+    rate: u32,
     tracks: VecDeque<Track>,
-    origin: Option<Position>,
     last: u64,
-    dirty: bool,
+    valid: u64,
+    unique: std::collections::BTreeSet<String>,
+    pending: VecDeque<Report>,
 }
 impl Signals {
     pub fn new(kind: Kind, rate: u32) -> Self {
@@ -99,160 +158,242 @@ impl Signals {
         };
         Self {
             rx,
+            kind,
+            rate,
+            other: None,
             prev: C::ZERO,
             time: 0,
-            ttl: u64::from(rate) * if kind == Kind::Adsb { 60 } else { 900 },
             tracks: Default::default(),
-            origin: None,
             last: 0,
-            dirty: false,
+            valid: 0,
+            unique: Default::default(),
+            pending: Default::default(),
         }
     }
+    pub fn dual(&mut self, tap: crate::dsp::Tap) {
+        self.other = Some(Box::new(Other {
+            tap,
+            packet: packet::Packet::new(false),
+            prev: C::ZERO,
+            buf: vec![],
+        }))
+    }
+    fn now(&self) -> u64 {
+        self.time / (self.rate as u64 / 1000)
+    }
     fn record(&mut self, mut t: Track) {
+        let air = self.kind == Kind::Adsb;
+        let now = self.now();
+        if self.unique.len() < 4096 {
+            self.unique.insert(t.id.clone());
+        }
+        t.at = now;
+        t.fix = now;
+        t.moving = now;
         if let Some(i) = self.tracks.iter().position(|q| q.id == t.id) {
-            let old = self.tracks.remove(i).unwrap();
+            let mut old = self.tracks.remove(i).unwrap();
+            old.expire(now, air);
             if t.name.is_empty() {
                 t.name = old.name
             }
             if t.alt.is_empty() {
-                t.alt = old.alt
+                t.alt = old.alt;
+                t.feet = old.feet
             }
-            if t.motion.is_empty() {
-                t.motion = old.motion
+            if t.motion.is_empty() && t.vertical.is_none() {
+                t.motion = old.motion;
+                t.course = old.course;
+                t.speed = old.speed;
+                t.vertical = old.vertical;
+                t.moving = old.moving;
             }
-            t.pos = t.pos.or(old.pos);
+            t.trail = old.trail;
+            if t.pos.is_none() {
+                t.pos = old.pos;
+                t.fix = old.fix;
+            } else if let Some(p) = old.pos
+                && Some(p) != t.pos
+                && t.trail
+                    .back()
+                    .is_none_or(|v| old.fix.saturating_sub(v.0) >= if air { 2000 } else { 10000 })
+            {
+                if t.trail.len() >= 24 {
+                    t.trail.pop_front();
+                }
+                t.trail.push_back((old.fix, p));
+            }
         }
         if self.tracks.len() >= 128 {
             self.tracks.pop_back();
         }
-        t.at = self.time;
         self.tracks.push_front(t);
-        self.dirty = true;
     }
-    // Keep north at the top and anchor to the first position. This needs no map tiles or location access.
-    fn chart(&mut self) -> Option<Image> {
-        let (lat, lon) = self
-            .origin
-            .or_else(|| self.tracks.iter().find_map(|v| v.pos))?;
-        self.origin = Some((lat, lon));
-        let mut pixels = vec![8; 240 * 240];
-        for y in -120i32..120 {
-            for x in -120i32..120 {
-                let r = ((x * x + y * y) as f32).sqrt();
-                if x == 0 || y == 0 || (r.round() as i32 % 40 == 0 && r < 120.) {
-                    pixels[((y + 120) * 240 + x + 120) as usize] = 55
-                }
-            }
+    fn log(&mut self, message: String, file: &mut Option<File>) -> anyhow::Result<()> {
+        if let Some(f) = file {
+            writeln!(f, "{message}")?;
         }
-        for (i, t) in self.tracks.iter().enumerate().rev() {
-            if let Some((y, x)) = t.pos {
-                let dx = ((x - lon + 180.).rem_euclid(360.) - 180.) * 60. * lat.to_radians().cos();
-                let dy = (lat - y) * 60.;
-                for j in -2..=2 {
-                    for k in -2..=2 {
-                        let (x, y) = (120 + dx.round() as i32 + j, 120 + dy.round() as i32 + k);
-                        if (0..240).contains(&x) && (0..240).contains(&y) {
-                            pixels[(240 * y + x) as usize] = if i == 0 { 255 } else { 155 }
-                        }
-                    }
-                }
-            }
+        self.valid += 1;
+        if self.pending.len() == 256 {
+            self.pending.pop_front();
         }
-        Some(([240, 240], pixels))
+        self.pending.push_back(Report::new(message));
+        Ok(())
     }
-    pub fn push(&mut self, buf: &[C], file: &mut Option<File>) -> anyhow::Result<Option<Update>> {
+    pub fn receive(
+        &mut self,
+        iq: &[C],
+        buf: &[C],
+        file: &mut Option<File>,
+    ) -> anyhow::Result<Option<Update>> {
+        if let Some(other) = &mut self.other {
+            other.tap.process(iq, &mut other.buf);
+        }
         let mut update = None;
-        for &x in buf {
+        for (i, &x) in buf.iter().enumerate() {
             self.time += 1;
-            let t = if let Reader::Air(air) = &mut self.rx {
-                air.push(x.norm_sqr())
-            } else {
-                let audio = (x * self.prev.conj()).arg();
-                self.prev = x;
-                match &mut self.rx {
-                    Reader::Weather(w) => {
-                        if let Some(message) = w.push(audio) {
-                            if let Some(f) = file {
-                                writeln!(f, "{message}")?
+            let t = match &mut self.rx {
+                Reader::Air(air) => air.push(x.norm_sqr()),
+                rx => {
+                    let audio = (x * self.prev.conj()).arg();
+                    self.prev = x;
+                    match rx {
+                        Reader::Weather(w) => {
+                            if let Some(m) = w.push(audio) {
+                                self.log(m, file)?;
                             }
-                            update = Some(Update {
-                                instance: 0,
-                                message,
-                                image: None,
-                            });
+                            None
                         }
-                        None
-                    }
-                    Reader::Robot(r) => {
-                        if let Some(u) = r.push(audio, file)? {
-                            update = Some(u)
+                        Reader::Robot(r) => {
+                            if let Some(u) = r.push(audio, file)? {
+                                update = Some(u)
+                            }
+                            None
                         }
-                        None
+                        Reader::Packet(p) => p.push(audio),
+                        Reader::Air(_) => unreachable!(),
                     }
-                    Reader::Packet(p) => p.push(audio),
-                    Reader::Air(_) => unreachable!(),
                 }
             };
             if let Some(t) = t {
                 self.record(t);
-                if let Some(f) = file {
-                    writeln!(f, "{}", self.tracks[0].text())?
+                self.log(self.tracks[0].text(), file)?;
+            }
+            if let Some(other) = &mut self.other {
+                let y = other.buf[i];
+                let audio = (y * other.prev.conj()).arg();
+                other.prev = y;
+                if let Some(t) = other.packet.push(audio) {
+                    self.record(t);
+                    self.log(self.tracks[0].text(), file)?;
                 }
             }
         }
-        while self
-            .tracks
-            .back()
-            .is_some_and(|t| self.time - t.at > self.ttl)
-        {
-            self.tracks.pop_back();
-            self.dirty = true;
+        if self.kind == Kind::Sstv {
+            return Ok(update);
         }
-        if self.dirty
-            && (self.last == 0
-                || self.time - self.last
-                    >= if matches!(self.rx, Reader::Air(_)) {
-                        500000
-                    } else {
-                        12000
-                    })
+        let now = self.now();
+        if now - self.last
+            < if self.pending.is_empty() {
+                1000
+            } else if self.last == 0 {
+                0
+            } else {
+                250
+            }
         {
-            self.last = self.time;
-            self.dirty = false;
-            if self.tracks.is_empty() {
-                self.origin = None
-            }
-            let image = self.chart();
-            let mut message = format!("{} tracked", self.tracks.len());
-            if let Some((y, x)) = self.origin {
-                message += &format!("  North up, 40 NM rings from {y:.3}, {x:.3}")
-            }
-            for t in self.tracks.iter().take(12) {
-                message.push('\n');
-                message += &t.text()
-            }
-            update = Some(Update {
-                instance: 0,
-                message,
-                image,
-            });
+            return Ok(None);
         }
-        Ok(update)
+        Ok(Some(self.snapshot()))
+    }
+    pub fn finish(&mut self) -> Option<Update> {
+        (!self.pending.is_empty()).then(|| self.snapshot())
+    }
+    fn snapshot(&mut self) -> Update {
+        let now = self.now();
+        self.last = now;
+        let air = self.kind == Kind::Adsb;
+        self.tracks
+            .retain(|t| fresh(now, t.at, if air { 60000 } else { 900000 }));
+        for t in &mut self.tracks {
+            t.expire(now, air)
+        }
+        let mut message = if self.kind == Kind::Same {
+            self.pending
+                .back()
+                .map_or(String::new(), |r| r.message.clone())
+        } else {
+            format!("{} tracked", self.tracks.len())
+        };
+        for t in self.tracks.iter().take(12) {
+            message.push('\n');
+            message += &t.text()
+        }
+        let rejected = match &self.rx {
+            Reader::Air(a) => a.rejected,
+            Reader::Packet(p) => {
+                p.rejected() + self.other.as_ref().map_or(0, |s| s.packet.rejected())
+            }
+            _ => 0,
+        };
+        Update {
+            instance: 0,
+            message,
+            image: None,
+            traffic: if cfg!(any(feature = "gui", target_os = "ios", test)) {
+                Some(Box::new(Batch {
+                    kind: self.kind,
+                    tracks: self.tracks.clone(),
+                    now,
+                    valid: self.valid,
+                    rejected,
+                    unique: self.unique.len(),
+                    reports: std::mem::take(&mut self.pending),
+                }))
+            } else {
+                self.pending.clear();
+                None
+            },
+        }
     }
 }
 #[test]
-fn bounded_chart() {
-    let mut s = Signals::new(Kind::Ais, 48000);
+fn bounded_tracks() {
+    let mut s = Signals::new(Kind::Adsb, 2000000);
     for i in 0..200 {
         s.record(Track::new(i.to_string()))
     }
-    let mut name = Track::new("100".into());
-    name.name = "Ship".into();
-    s.record(name);
-    let mut pos = Track::new("100".into());
-    pos.pos = Some((44., -71.));
-    s.record(pos);
+    let mut t = Track::new("100".into());
+    t.name = "AAL12".into();
+    t.pos = Some((1., 2.));
+    t.speed = Some(200.);
+    t.motion = "moving".into();
+    s.record(t);
+    s.time = 20_000_000;
+    s.record(Track::new("100".into()));
     assert_eq!(s.tracks.len(), 128);
-    assert_eq!(s.tracks[0].name, "Ship");
-    assert_eq!(s.chart().unwrap().1[120 * 240 + 120], 255);
+    assert!(s.tracks[0].speed.is_none());
+    assert!(s.tracks[0].pos.is_some());
+    s.time = 60_000_000;
+    s.record(Track::new("100".into()));
+    assert_eq!(s.tracks[0].name, "AAL12");
+    assert!(s.tracks[0].pos.is_none());
+}
+
+#[test]
+fn final_short_batch_is_delivered_once() {
+    let mut d = Signals::new(Kind::Same, 48000);
+    d.log("first".into(), &mut None).unwrap();
+    assert!(
+        d.receive(&[], &[C::ZERO; 480], &mut None)
+            .unwrap()
+            .is_some()
+    );
+    d.log("last".into(), &mut None).unwrap();
+    assert!(
+        d.receive(&[], &[C::ZERO; 480], &mut None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(d.finish().unwrap().message, "last");
+    assert!(d.finish().is_none());
 }

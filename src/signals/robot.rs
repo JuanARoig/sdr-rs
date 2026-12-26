@@ -113,6 +113,7 @@ impl Robot {
             self.pixels.clear()
         }
         Ok(Some(Update {
+            traffic: None,
             instance: 0,
             message: format!("Robot 36  {rows}/240 lines"),
             image,

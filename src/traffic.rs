@@ -1,0 +1,954 @@
+//! Offline traffic display. The native UIs share projection, time limits,
+//! label placement and sorting. Positions and vectors never drive tuning.
+use crate::{
+    decoder::Kind,
+    scan::Observation,
+    signals::{Batch, Position, Report, fresh},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+pub const RINGS: [f64; 11] = [0.25, 0.5, 1., 2., 5., 10., 20., 40., 80., 160., 320.];
+#[cfg(any(feature = "gui", test))]
+pub const SECTORS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+#[cfg(any(feature = "gui", test))]
+pub const SORT: [&str; 5] = ["Callsign", "Altitude", "Speed", "Distance", "Last heard"];
+type Point = [f64; 2];
+#[derive(Deserialize, Clone)]
+#[serde(default)]
+pub struct View {
+    pub ring: usize,
+    pub pan: Point,
+    pub minutes: u8,
+    pub selected_only: bool,
+    pub trail: u8,
+    pub selected: String,
+    pub query: String,
+    pub sort: usize,
+    pub reverse: bool,
+    pub codes: String,
+    pub labels: bool,
+    pub lat: String,
+    pub lon: String,
+}
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            ring: 7,
+            pan: [0.; 2],
+            minutes: 1,
+            selected_only: false,
+            trail: 8,
+            selected: String::new(),
+            query: String::new(),
+            sort: 4,
+            reverse: false,
+            codes: String::new(),
+            labels: true,
+            lat: String::new(),
+            lon: String::new(),
+        }
+    }
+}
+impl View {
+    pub fn location(&self) -> Option<Position> {
+        let lat: f64 = self.lat.trim().parse().ok()?;
+        let lon: f64 = self.lon.trim().parse().ok()?;
+        (lat.abs() <= 90. && lon.abs() <= 180.).then_some((lat, lon))
+    }
+    pub fn radius(&self) -> f64 {
+        RINGS[self.ring.min(RINGS.len() - 1)] * 3.
+    }
+    #[cfg(any(feature = "gui", test))]
+    pub fn zoom(&mut self, steps: i32) {
+        self.ring =
+            (self.ring as i32 - steps.clamp(-10, 10)).clamp(0, RINGS.len() as i32 - 1) as usize;
+    }
+}
+#[derive(Serialize)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub alt: String,
+    pub motion: String,
+    pub age: u64,
+    pub distance: Option<f64>,
+    pub bearing: Option<f64>,
+    pub detail: String,
+    pub point: Option<Point>,
+}
+#[derive(Serialize)]
+pub struct Mark {
+    pub id: String,
+    pub pos: Point,
+    pub label: String,
+    pub corner: Option<Point>,
+    pub trail: Vec<Point>,
+    pub direction: Option<f64>,
+    pub vector: Option<Point>,
+    pub faded: bool,
+}
+#[derive(Default, Serialize)]
+pub struct Scene {
+    pub rows: Vec<Row>,
+    pub marks: Vec<Mark>,
+    pub origin: Point,
+    pub spacing: f64,
+    pub center: String,
+    pub summary: String,
+    pub range: [f64; 8],
+    pub highlight: bool,
+    pub mapped: bool,
+    pub receiver: bool,
+    pub air: bool,
+}
+#[derive(Default)]
+pub struct Board {
+    data: Option<Box<Batch>>,
+    anchor: Option<Position>,
+    estimate: Option<Position>,
+    station: Option<Position>,
+    sectors: [f64; 8],
+    history: VecDeque<Report>,
+    recent: VecDeque<(u64, u64)>,
+}
+fn course(from: Position, to: Position) -> (f64, f64) {
+    let (a, b) = (from.0.to_radians(), to.0.to_radians());
+    let d = (to.1 - from.1).to_radians();
+    let x = b.cos() * d.sin();
+    let y = a.cos() * b.sin() - a.sin() * b.cos() * d.cos();
+    let z = a.sin() * b.sin() + a.cos() * b.cos() * d.cos();
+    (
+        x.hypot(y).atan2(z).to_degrees() * 60.,
+        x.atan2(y).to_degrees().rem_euclid(360.),
+    )
+}
+// Use the first eight seconds to gather reports. Fix time, not callsign
+// reception time, determines whether an aircraft can influence the center.
+pub(crate) fn center_ready(now: u64, count: usize) -> bool {
+    now >= 8_000 && count >= 3
+}
+
+// Thousandths of a nautical mile. Keep a floor for clusters near an airport.
+pub(crate) fn near_center(distance: u64, median: u64) -> bool {
+    distance <= 10_000.max(3 * median)
+}
+
+pub(crate) fn ring_center(
+    manual: Option<Position>,
+    estimate: Option<Position>,
+    first: Option<Position>,
+) -> Option<Position> {
+    manual.or(estimate).or(first)
+}
+
+// Weiszfeld iteration on unit vectors avoids a discontinuity at ±180°.
+// Normalize the result back onto the globe. The iteration cap bounds the
+// work even with coincident points or a nearly collinear group.
+fn geographic_median(points: &[Position]) -> Option<Position> {
+    let unit: Vec<_> = points
+        .iter()
+        .map(|&(lat, lon)| {
+            let (s, c) = lat.to_radians().sin_cos();
+            let (u, v) = lon.to_radians().sin_cos();
+            [c * v, c * u, s]
+        })
+        .collect();
+    let distance = |a: [f64; 3], b: [f64; 3]| {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    let mut center = [0.; 3];
+    for _ in 0..48 {
+        let mut weight = 0.;
+        let mut sum = [0.; 3];
+        for &p in &unit {
+            let w = 1. / distance(p, center).max(1e-9);
+            weight += w;
+            for i in 0..3 {
+                sum[i] += w * p[i];
+            }
+        }
+        let next = sum.map(|s| s / weight);
+        let shift = distance(next, center);
+        center = next;
+        if shift < 1e-9 {
+            break;
+        }
+    }
+    let [x, y, z] = center;
+    (distance(center, [0.; 3]) > 1e-8)
+        .then(|| (z.atan2(x.hypot(y)).to_degrees(), y.atan2(x).to_degrees()))
+}
+
+fn estimate_traffic(b: &Batch) -> Option<Position> {
+    if !center_ready(b.now, b.tracks.len()) {
+        return None;
+    }
+    // The decoder maintains one current track per ICAO address. Neither
+    // report frequency nor display filters should weight the estimate.
+    let mut points: Vec<_> = b
+        .tracks
+        .iter()
+        .filter(|t| fresh(b.now, t.fix, 12_000))
+        .filter_map(|t| t.pos)
+        .filter(|&(a, b)| a.abs() <= 90. && b.abs() <= 180.)
+        .collect();
+    if !center_ready(b.now, points.len()) {
+        return None;
+    }
+    let pilot = geographic_median(&points)?;
+    let miles = |p| (course(pilot, p).0 * 1000.).round() as u64;
+    let mut radii: Vec<_> = points.iter().copied().map(miles).collect();
+    let middle = radii.len() / 2;
+    let median = *radii.select_nth_unstable(middle).1;
+    points.retain(|&p| near_center(miles(p), median));
+    if points.len() == radii.len() {
+        return Some(pilot);
+    }
+    if !center_ready(b.now, points.len()) {
+        return None;
+    }
+    geographic_median(&points)
+}
+
+fn polar(distance: f64, angle: f64) -> Point {
+    let (s, c) = angle.to_radians().sin_cos();
+    [s * distance, -c * distance]
+}
+fn add(a: Point, b: Point) -> Point {
+    [a[0] + b[0], a[1] + b[1]]
+}
+pub(crate) fn sector(degrees: u32) -> usize {
+    (((degrees % 360 + 22) / 45) % 8) as usize
+}
+pub(crate) fn vector_nm(knots: f64, minutes: u8) -> f64 {
+    knots * f64::from(minutes.min(5)) / 60.
+}
+fn area_codes(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|v| !v.is_empty())
+}
+pub fn valid_codes(s: &str) -> bool {
+    area_codes(s).all(|s| s.len() == 6 && s.bytes().all(|c| c.is_ascii_digit()))
+}
+pub(crate) fn area_match(area: u32, code: u32) -> bool {
+    area == 0
+        || area == code
+        || (area / 1000 % 100 == code / 1000 % 100
+            && (area.is_multiple_of(1000)
+                || (area % 1000 == code % 1000 && (area < 100000 || code < 100000))))
+}
+pub fn matches_area(codes: &str, message: &str) -> bool {
+    let Some((_, tail)) = message.split_once("  County codes ") else {
+        return false;
+    };
+    let areas = tail.split("  Expires ").next().unwrap_or_default();
+    !codes.trim().is_empty()
+        && valid_codes(codes)
+        && area_codes(areas).any(|area| {
+            area.len() == 6
+                && area.bytes().all(|x| x.is_ascii_digit())
+                && area_codes(codes)
+                    .any(|code| area_match(area.parse().unwrap(), code.parse().unwrap()))
+        })
+}
+impl Board {
+    pub fn mapped(&self) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|b| matches!(b.kind, Kind::Ais | Kind::AisDual | Kind::Adsb | Kind::Aprs))
+    }
+    pub fn weather(&self) -> bool {
+        self.data.as_ref().is_some_and(|b| b.kind == Kind::Same)
+    }
+    pub fn ingest(&mut self, mut b: Box<Batch>) {
+        if self
+            .data
+            .as_ref()
+            .is_some_and(|old| old.kind != b.kind || b.now < old.now || b.valid < old.valid)
+        {
+            *self = Self {
+                station: self.station,
+                ..Default::default()
+            }
+        }
+        self.recent.push_back((b.now, b.valid));
+        while self.recent.len() > 2 && self.recent[1].0 + 5000 <= b.now {
+            self.recent.pop_front();
+        }
+        while self.recent.len() > 32 {
+            self.recent.pop_front();
+        }
+        for r in b.reports.drain(..) {
+            self.history.push_front(r);
+            if self.history.len() > 2000 {
+                self.history.pop_back();
+            }
+        }
+        if b.tracks.is_empty() {
+            self.anchor = None
+        }
+        self.anchor = self.anchor.or_else(|| b.tracks.iter().find_map(|t| t.pos));
+        if b.kind == Kind::Adsb && self.estimate.is_none() {
+            self.estimate = estimate_traffic(&b);
+        }
+        if let Some(home) = self.station {
+            for t in &b.tracks {
+                if let Some(p) = t.pos
+                    && self.data.as_ref().is_none_or(|old| t.fix > old.now)
+                {
+                    let (dist, bearing) = course(home, p);
+                    let i = sector(bearing.round() as u32);
+                    self.sectors[i] = self.sectors[i].max(dist);
+                }
+            }
+        }
+        self.data = Some(b);
+    }
+    pub fn locate(&mut self, station: Option<Position>) {
+        if self.station != station {
+            self.station = station;
+            self.sectors = [0.; 8];
+        }
+    }
+    pub fn reset_range(&mut self) {
+        self.sectors = [0.; 8];
+    }
+    pub fn reports(&self, query: &str) -> Vec<&Report> {
+        let q = query.trim().to_ascii_lowercase();
+        self.history
+            .iter()
+            .filter(|e| {
+                q.is_empty() || e.message.to_ascii_lowercase().contains(&q) || e.utc.contains(&q)
+            })
+            .collect()
+    }
+    pub fn export(&self, q: &str, csv: bool) -> Vec<u8> {
+        let rows = self.reports(q);
+        if !csv {
+            return serde_json::to_vec(&rows).unwrap_or_default();
+        }
+        let mut s = String::from("utc,message\r\n");
+        for r in rows {
+            let value = r.message.replace('"', "\"\"");
+            let guard = if value.trim_start().starts_with(['=', '+', '-', '@']) {
+                "'"
+            } else {
+                ""
+            };
+            s += &format!("{},\"{guard}{value}\"\r\n", r.utc);
+        }
+        s.into_bytes()
+    }
+    pub fn scene(&self, v: &View, w: f64, h: f64) -> Scene {
+        let mut out = Scene::default();
+        let home = v.location();
+        out.receiver = home.is_some();
+        let anchor = ring_center(home, self.estimate, self.anchor);
+        out.center = match anchor {
+            Some((a, b)) => {
+                let label = if out.receiver {
+                    "Manual receiver location"
+                } else if self.estimate.is_some() {
+                    "Estimated traffic center"
+                } else if self.data.as_ref().is_some_and(|b| b.kind == Kind::Adsb) {
+                    "First aircraft position"
+                } else {
+                    "First reported position"
+                };
+                format!("{label}  {a:.3}, {b:.3}")
+            }
+            None => "Waiting for a position".into(),
+        };
+        let Some(b) = &self.data else { return out };
+        let (then, n) = self.recent.front().copied().unwrap_or_default();
+        let rate = (b.valid - n) as f64 * 1000. / (b.now - then).max(1000) as f64;
+        out.mapped = self.mapped();
+        out.air = b.kind == Kind::Adsb;
+        out.highlight = self.weather()
+            && self
+                .history
+                .front()
+                .is_some_and(|e| matches_area(&v.codes, &e.message));
+        let attempts = b.valid.saturating_add(b.rejected);
+        let yield_rate = if attempts > 0 {
+            format!("   {:.1}% decoded", 100. * b.valid as f64 / attempts as f64)
+        } else {
+            String::new()
+        };
+        out.summary = if out.mapped {
+            format!(
+                "{} tracked   {:.1}/s   {} reports   {} rejected candidates   {}{} IDs{yield_rate}",
+                b.tracks.len(),
+                rate,
+                b.valid,
+                b.rejected,
+                b.unique,
+                if b.unique >= 4096 { "+" } else { "" }
+            )
+        } else {
+            format!("{} confirmed alerts", b.valid)
+        };
+        if self.station == home {
+            out.range = self.sectors;
+        }
+        let scale = w.min(h).max(1.) / (2. * v.radius());
+        out.spacing = v.radius() / 3. * scale;
+        let origin = [w / 2. + v.pan[0] * scale, h / 2. + v.pan[1] * scale];
+        out.origin = origin;
+        let project = |p: Position| {
+            let (r, a) = course(anchor.unwrap_or(p), p);
+            add(origin, polar(r * scale, a))
+        };
+        let q = v.query.trim().to_ascii_lowercase();
+        let mut tracks: Vec<_> = b
+            .tracks
+            .iter()
+            .filter(|t| q.is_empty() || t.text().to_ascii_lowercase().contains(&q))
+            .collect();
+        let name = |t: &&crate::signals::Track| {
+            if t.name.is_empty() || b.kind == Kind::Aprs {
+                t.id.clone()
+            } else {
+                t.name.clone()
+            }
+        };
+        let distance = |t: &&crate::signals::Track| home.zip(t.pos).map(|(a, p)| course(a, p).0);
+        tracks.sort_by(|a, c| {
+            let ord = match v.sort {
+                0 => name(a).cmp(&name(c)),
+                1 => c.feet.cmp(&a.feet),
+                2 => c
+                    .speed
+                    .partial_cmp(&a.speed)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                3 => distance(a)
+                    .unwrap_or(f64::INFINITY)
+                    .total_cmp(&distance(c).unwrap_or(f64::INFINITY)),
+                _ => c.at.cmp(&a.at),
+            };
+            if v.reverse { ord.reverse() } else { ord }
+        });
+        let mut occupied = vec![];
+        for t in &tracks {
+            let range = home.zip(t.pos).map(|(a, p)| course(a, p));
+            let age = (b.now - t.at) / 1000;
+            let fix = if t.pos.is_some() {
+                format!("   fix {} s ago", (b.now - t.fix) / 1000)
+            } else {
+                "   No current position".into()
+            };
+            let range_label = range
+                .map(|(d, a)| format!("   {d:.1} NM  {:03}°T", a.round() as u32 % 360))
+                .unwrap_or_default();
+            out.rows.push(Row {
+                id: t.id.clone(),
+                name: name(t),
+                alt: t.alt.clone(),
+                motion: t.motion.clone(),
+                age,
+                distance: range.map(|r| r.0),
+                bearing: range.map(|r| r.1),
+                detail: format!("{}{}   Heard {age} s ago{fix}", t.text(), range_label),
+                point: t.pos.map(project),
+            });
+            if let Some(p) = t.pos {
+                let [x, y] = project(p);
+                occupied.push([x - 5., y - 5., x + 5., y + 5.]);
+            }
+        }
+        // Reserve space for visible symbols first, then the selected label.
+        tracks.sort_by_key(|t| t.id != v.selected);
+        for t in tracks {
+            let Some(p) = t.pos else { continue };
+            let pos = project(p);
+            let [x, y] = pos;
+            if x < 0. || y < 0. || x > w || y > h {
+                continue;
+            }
+            let selected = t.id == v.selected;
+            let direction = t.course.filter(|_| t.speed.is_some_and(|k| k > 0.));
+            let vector = direction
+                .zip(t.speed)
+                .filter(|_| v.minutes > 0 && (!v.selected_only || selected))
+                .map(|(a, k)| add(pos, polar(vector_nm(k, v.minutes) * scale, a)));
+            let mut label = name(&t);
+            if out.air {
+                let alt = t
+                    .feet
+                    .map(|ft| format!("{:03}", (ft as f64 / 100.).round() as i32))
+                    .unwrap_or_else(|| "---".into());
+                let trend = match t.vertical {
+                    Some(n) if n > 0 => "+",
+                    Some(n) if n < 0 => "-",
+                    _ => " ",
+                };
+                let speed = t
+                    .speed
+                    .map(|k| format!("{k:03.0}"))
+                    .unwrap_or_else(|| "---".into());
+                label += &format!("\n{alt}{trend} {speed}");
+            }
+            let trail = t
+                .trail
+                .iter()
+                .rev()
+                .filter(|(time, _)| fresh(b.now, *time, if out.air { 90000 } else { 900000 }))
+                .take(v.trail.min(24) as usize)
+                .map(|(_, p)| project(*p))
+                .collect();
+            out.marks.push(Mark {
+                id: t.id.clone(),
+                pos,
+                label,
+                corner: None,
+                trail,
+                direction,
+                vector,
+                faded: !fresh(b.now, t.fix, if out.air { 12000 } else { 300000 }),
+            });
+        }
+        // Place the selected label first, after every visible prediction is known.
+        for i in 0..out.marks.len() {
+            let mark = &out.marks[i];
+            if !v.labels && mark.id != v.selected {
+                continue;
+            }
+            let width = (mark.label.lines().map(str::len).max().unwrap_or(0) * 8 + 8) as f64;
+            let height = if out.air { 34. } else { 19. };
+            out.marks[i].corner =
+                place(mark.pos, [width, height], [w, h], &mut occupied, &out.marks);
+        }
+        out.marks.reverse();
+        out
+    }
+}
+// Separating axes of a rectangle and a finite line segment. A gap on x,
+// y or the segment normal is sufficient. Touching the padded edge counts
+// as a collision. No slopes or special cases for vertical tracks.
+pub(crate) fn clear_of_track(
+    [left, top, right, bottom]: [f64; 4],
+    [x, y]: Point,
+    [u, v]: Point,
+) -> bool {
+    if x.max(u) < left || x.min(u) > right || y.max(v) < top || y.min(v) > bottom {
+        return true;
+    }
+    let (nx, ny) = (y - v, u - x);
+    let line = nx * x + ny * y;
+    let (a, b) = (nx * left, nx * right);
+    let (c, d) = (ny * top, ny * bottom);
+    line < a.min(b) + c.min(d) || line > a.max(b) + c.max(d)
+}
+
+fn place(
+    [x, y]: Point,
+    [width, height]: Point,
+    [w, h]: Point,
+    used: &mut Vec<[f64; 4]>,
+    marks: &[Mark],
+) -> Option<Point> {
+    for offset in [14., 48., 84.] {
+        for a in [x + 16., x - width - 16.] {
+            for b in [y - height - offset, y + offset] {
+                if a >= 14.
+                    && b >= 14.
+                    && a + width < w - 14.
+                    && b + height < h - 14.
+                    && used
+                        .iter()
+                        .all(|r| a >= r[2] || a + width <= r[0] || b >= r[3] || b + height <= r[1])
+                    && marks.iter().all(|m| {
+                        m.vector.is_none_or(|end| {
+                            clear_of_track(
+                                [a - 3., b - 3., a + width + 3., b + height + 3.],
+                                m.pos,
+                                end,
+                            )
+                        })
+                    })
+                {
+                    used.push([a, b, a + width, b + height]);
+                    return Some([a, b]);
+                }
+            }
+        }
+    }
+    None
+}
+#[derive(Default)]
+pub struct Band(pub VecDeque<Observation>);
+impl Band {
+    pub fn add(&mut self, s: Observation) {
+        if self.0.back().is_some_and(|o| o.end_ms > s.end_ms) {
+            self.0.clear()
+        }
+        self.0.push_back(s);
+        while self.0.len() > 16384 || self.0.front().is_some_and(|o| o.end_ms + 900000 < s.end_ms) {
+            self.0.pop_front();
+        }
+    }
+    pub fn rows(&self, minutes: u32) -> Vec<(u64, f64)> {
+        let end = self.0.back().map_or(0, |o| o.end_ms);
+        let mut bins = BTreeMap::new();
+        for o in self
+            .0
+            .iter()
+            .rev()
+            .take_while(|o| end - o.end_ms < 60000 * u64::from(minutes.clamp(1, 15)))
+        {
+            let (active, total) = bins.entry(o.hz).or_insert((0u64, 0u64));
+            *active += o.busy;
+            *total += o.samples;
+        }
+        bins.into_iter()
+            .filter(|(_, (_, n))| *n > 0)
+            .map(|(hz, (a, n))| (hz, 100. * a as f64 / n as f64))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signals::Track;
+
+    fn batch(now: u64, tracks: Vec<Track>) -> Box<Batch> {
+        Box::new(Batch {
+            now,
+            kind: Kind::Adsb,
+            valid: 1,
+            rejected: 1,
+            unique: tracks.len(),
+            tracks: tracks.into(),
+            reports: Default::default(),
+        })
+    }
+    fn flight(id: &str, loc: Position) -> Track {
+        Track {
+            id: id.into(),
+            pos: Some(loc),
+            speed: Some(300.),
+            course: Some(90.),
+            vertical: Some(-640),
+            feet: Some(34800),
+            alt: "34800 ft".into(),
+            at: 1000,
+            fix: 1000,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn north_up_true_bearing_date_line_and_range_reset() {
+        let mut v = View {
+            lat: "0".into(),
+            lon: "179.9".into(),
+            ..View::default()
+        };
+        let mut board = Board::default();
+        board.locate(v.location());
+        let t = flight("ABCDEF", (0., -179.9));
+        board.ingest(batch(1000, vec![t.clone()]));
+        let out = board.scene(&v, 600., 600.);
+        assert!((out.rows[0].distance.unwrap() - 12.).abs() < 1e-6);
+        assert_eq!(out.rows[0].bearing.unwrap().round(), 90.);
+        assert!((out.range[2] - 12.).abs() < 1e-6);
+        assert!(out.marks[0].pos[0] > 300.);
+        assert!(out.summary.contains("50.0%"));
+        board.reset_range();
+        board.ingest(batch(2000, vec![t]));
+        assert_eq!(board.scene(&v, 600., 600.).range, [0.; 8]);
+        v.lat = "NaN".into();
+        assert!(v.location().is_none());
+        v.lat = "91".into();
+        assert!(v.location().is_none());
+        v.lat = "0".into();
+        v.lon = "181".into();
+        assert!(v.location().is_none());
+        assert_eq!(SECTORS[sector(359)], "N");
+        assert_eq!(SORT[0], "Callsign");
+    }
+    #[test]
+    fn labels_tracks_selection_zoom_and_search() {
+        let mut v = View {
+            selected: "000001".into(),
+            selected_only: true,
+            minutes: 2,
+            trail: 1,
+            ..View::default()
+        };
+        let mut board = Board::default();
+        let mut a = flight("000001", (0., 0.));
+        a.name = "AAL123".into();
+        a.trail = VecDeque::from([(100, (0., -0.1)), (200, (0., -0.05))]);
+        let mut b = flight("000002", (0., 0.));
+        b.feet = Some(35100);
+        b.speed = Some(220.);
+        board.ingest(batch(13000, vec![a, b]));
+        let scene = board.scene(&v, 600., 600.);
+        let m = &scene.marks[1];
+        assert_eq!(m.label, "AAL123\n348- 300");
+        assert_eq!(m.trail.len(), 1);
+        assert!(m.faded && m.corner.is_some());
+        assert!(scene.marks[0].label.starts_with("000002"));
+        assert!(scene.marks[0].vector.is_none());
+        assert_ne!(m.corner, scene.marks[0].corner);
+        let end = m.vector.unwrap();
+        assert!((end[0] - m.pos[0] - 25.).abs() < 1e-6);
+        assert_eq!(end[1], m.pos[1]);
+        v.sort = 1;
+        assert_eq!(board.scene(&v, 600., 600.).rows[0].id, "000002");
+        v.sort = 2;
+        assert_eq!(board.scene(&v, 600., 600.).rows[0].id, "000001");
+        v.pan = [2., -3.];
+        v.zoom(1);
+        v.query = "aaL".into();
+        v.minutes = 0;
+        let filtered = board.scene(&v, 600., 600.);
+        assert_eq!(filtered.marks.len(), 1);
+        assert!(filtered.marks[0].vector.is_none());
+        assert_eq!(filtered.origin, [310., 285.]);
+        v.zoom(100);
+        assert_eq!(v.ring, 0);
+        v.zoom(-100);
+        assert_eq!(v.ring, RINGS.len() - 1);
+    }
+    #[test]
+    fn prediction_clearance_handles_edges_and_finite_segments() {
+        let label = [10., 10., 30., 20.];
+        for (start, end, clear) in [
+            ([0., 10.], [35., 10.], false),
+            ([20., 0.], [20., 30.], false),
+            ([0., 0.], [10., 10.], false),
+            ([25., 15.], [25., 15.], false),
+            ([0., 0.], [9., 9.], true),
+            ([0., 20.], [15., 0.], true),
+            ([24., 19.], [40., 27.], false),
+            ([0., 25.], [40., 21.], true),
+        ] {
+            assert_eq!(clear_of_track(label, start, end), clear);
+            assert_eq!(clear_of_track(label, end, start), clear);
+        }
+    }
+
+    #[test]
+    fn predicted_tracks_miss_own_and_neighboring_labels() {
+        let mut board = Board::default();
+        let mut view = View {
+            lat: "0".into(),
+            lon: "0".into(),
+            selected: "AC5B43".into(),
+            minutes: 3,
+            ring: 5,
+            ..View::default()
+        };
+        let mut plane = flight("AC5B43", (0., 0.));
+        plane.name = "SWA4774".into();
+        plane.speed = Some(508.);
+        plane.course = Some(142.);
+        // At 10 NM per ring this projected line went through the second line
+        // of the label when the position above the aircraft was occupied.
+        let other = flight("000002", (0.05, 0.05));
+        board.ingest(batch(1000, vec![plane.clone(), other]));
+        let scene = board.scene(&view, 600., 600.);
+        let selected = scene.marks.last().unwrap();
+        let [x, y] = selected.vector.unwrap();
+        assert!(((x - 300.).hypot(y - 300.) - 254.).abs() < 1e-6);
+        assert!(x > 300. && y > 300.);
+        assert_readable(&scene);
+
+        // A later, unselected eastbound track cuts across the first candidate.
+        let crossing = flight("000003", (0.05, -0.25));
+        board.ingest(batch(1000, vec![plane, crossing]));
+        assert_readable(&board.scene(&view, 600., 600.));
+        view.selected_only = true;
+        let scene = board.scene(&view, 600., 600.);
+        assert_eq!(scene.marks.last().unwrap().corner, Some([316., 252.]));
+        assert_eq!(scene.marks.iter().filter(|m| m.vector.is_some()).count(), 1);
+        assert_readable(&scene);
+    }
+
+    fn assert_readable(scene: &Scene) {
+        for label in &scene.marks {
+            let [left, top] = label.corner.expect("room for both labels");
+            let width = label.label.lines().map(str::len).max().unwrap() as f64 * 8. + 8.;
+            for track in &scene.marks {
+                let Some(end) = track.vector else { continue };
+                // Independent pixel sampling of the drawn segment, including endpoints.
+                for step in 0..=512 {
+                    let t = f64::from(step) / 512.;
+                    let [x, y] = add(
+                        track.pos,
+                        [(end[0] - track.pos[0]) * t, (end[1] - track.pos[1]) * t],
+                    );
+                    assert!(
+                        x < left - 2. || x > left + width + 2. || y < top - 2. || y > top + 36.,
+                        "{} projection crossed {} at {x},{y}",
+                        track.id,
+                        label.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn traffic_center_excludes_outliers_and_stays_put_until_restart() {
+        let mut board = Board::default();
+        let mut view = View::default();
+        let first = flight("AA0001", (15., 40.));
+        board.ingest(batch(1000, vec![first.clone()]));
+        assert!(
+            board
+                .scene(&view, 600., 600.)
+                .center
+                .starts_with("First aircraft position")
+        );
+        let mut tracks = vec![
+            first,
+            flight("AA0002", (15., 40.1)),
+            flight("AA0003", (15., 40.2)),
+        ];
+        board.ingest(batch(2000, tracks.clone()));
+        assert!(
+            board
+                .scene(&view, 600., 600.)
+                .center
+                .starts_with("First aircraft position")
+        );
+        tracks.push(flight("REMOTE", (68., -120.)));
+        board.ingest(batch(9000, tracks));
+        let auto = board.scene(&view, 600., 600.);
+        assert_eq!(auto.center, "Estimated traffic center  15.000, 40.100");
+        assert!(
+            !auto.receiver
+                && auto
+                    .rows
+                    .iter()
+                    .all(|r| r.distance.is_none() && r.bearing.is_none())
+        );
+        assert_eq!(auto.rows.len(), 4); // Removing an outlier from the estimate keeps its report.
+        board.ingest(batch(15000, vec![]));
+        let mut next = vec![
+            flight("B1", (20., 40.)),
+            flight("B2", (20., 41.)),
+            flight("B3", (20., 42.)),
+        ];
+        for t in &mut next {
+            t.fix = 16000;
+        }
+        board.ingest(batch(16000, next));
+        view.pan = [2., 3.];
+        view.query = "B2".into();
+        assert_eq!(board.scene(&view, 600., 600.).center, auto.center);
+        view.lat = "20".into();
+        assert!(!board.scene(&view, 600., 600.).receiver);
+        view.lon = "41".into();
+        let manual = board.scene(&view, 600., 600.);
+        assert!(manual.receiver);
+        assert_eq!(manual.center, "Manual receiver location  20.000, 41.000");
+        assert_eq!(manual.rows[0].distance, Some(0.));
+        view.lon.clear();
+        assert_eq!(board.scene(&view, 600., 600.).center, auto.center);
+        board.ingest(batch(1000, vec![]));
+        assert_eq!(
+            board.scene(&view, 600., 600.).center,
+            "Waiting for a position"
+        );
+    }
+
+    #[test]
+    fn traffic_center_requires_fresh_fixes_and_handles_the_date_line() {
+        let mut board = Board::default();
+        let view = View::default();
+        let mut tracks = vec![
+            flight("1", (0., 179.8)),
+            flight("2", (0., -179.9)),
+            flight("3", (0., 179.9)),
+        ];
+        tracks[0].fix = 13000;
+        tracks[1].fix = 13000;
+        tracks[2].at = 13000; // Callsign heard now, but the position is exactly 12 seconds old.
+        board.ingest(batch(13000, tracks.clone()));
+        assert!(
+            board
+                .scene(&view, 600., 600.)
+                .center
+                .starts_with("First aircraft position")
+        );
+        tracks[2].fix = 13000;
+        board.ingest(batch(13001, tracks));
+        assert_eq!(
+            board.scene(&view, 600., 600.).center,
+            "Estimated traffic center  0.000, 179.900"
+        );
+        let mut other = batch(14000, vec![flight("4", (10., 20.))]);
+        other.kind = Kind::Ais;
+        board.ingest(other);
+        assert_eq!(
+            board.scene(&view, 600., 600.).center,
+            "First reported position  10.000, 20.000"
+        );
+    }
+
+    #[test]
+    fn estimate_waits_for_three_inliers_and_accepts_coincident_fixes() {
+        let mut board = Board::default();
+        let mut positions = vec![
+            flight("1", (30., 10.)),
+            flight("2", (30., 10.)),
+            flight("3", (39., 30.)),
+        ];
+        board.ingest(batch(8000, positions.clone()));
+        assert_eq!(board.estimate, None);
+        positions.push(flight("4", (30., 10.)));
+        board.ingest(batch(8100, positions));
+        assert!(course(board.estimate.unwrap(), (30., 10.)).0 < 0.001);
+    }
+
+    #[test]
+    fn area_matches_and_report_export() {
+        let mut b = Board::default();
+        let mut data = batch(1000, vec![]);
+        data.kind = Kind::Same;
+        let message =
+            "WXR Weekly test (RWT)  County codes 112086, 012011  Expires May 10 10:00 UTC";
+        data.reports
+            .extend((0..2001).map(|i| Report::new(i.to_string())));
+        data.reports.push_back(Report::new("=cmd,\"alarm\"".into()));
+        data.reports.push_back(Report::new(message.into()));
+        b.ingest(data);
+        assert_eq!(b.history.len(), 2000);
+        assert!(matches_area("012086", message));
+        assert!(matches_area("112011,012001", message));
+        for code in ["212086", "", "1120", "abcdef", "012011,012x"] {
+            assert!(!matches_area(code, message))
+        }
+        assert!(matches_area("012086", &message.replace("112086", "012000")));
+        assert!(matches_area("012086", &message.replace("112086", "000000")));
+        let csv = String::from_utf8(b.export("Alarm", true)).unwrap();
+        assert!(csv.ends_with("\"'=cmd,\"\"alarm\"\"\"\r\n"));
+        let json: serde_json::Value = serde_json::from_slice(&b.export("wxr", false)).unwrap();
+        assert_eq!(json[0]["message"], message);
+    }
+    #[test]
+    fn occupancy_uses_observed_samples_and_sliding_windows() {
+        let mut band = Band::default();
+        for (end_ms, samples, busy) in [(0, 100, 50), (60000, 300, 0), (120000, 100, 100)] {
+            band.add(Observation {
+                hz: 42,
+                end_ms,
+                samples,
+                busy,
+            });
+        }
+        assert_eq!(band.rows(1), vec![(42, 100.)]);
+        assert_eq!(band.rows(5), vec![(42, 30.)]);
+        band.add(Observation {
+            hz: 123,
+            end_ms: 1,
+            samples: 10,
+            busy: 0,
+        });
+        assert_eq!(band.rows(15), vec![(123, 0.)]);
+    }
+}

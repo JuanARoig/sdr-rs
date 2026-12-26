@@ -130,6 +130,8 @@ pub struct Vfo {
     pub rds_region: crate::rds::Region,
     /// None disables, zero monitors, positive selects a tone in 0.1 Hz.
     pub ctcss: Option<u16>,
+    #[serde(default)]
+    pub dcs: Option<i16>,
     pub route: Route,
     pub output: String,
     #[serde(default)]
@@ -156,6 +158,8 @@ pub struct ModeSettings {
     pub snap_hz: u32,
     pub rds_region: crate::rds::Region,
     pub ctcss: Option<u16>,
+    #[serde(default)]
+    pub dcs: Option<i16>,
 }
 impl ModeSettings {
     pub fn capture(v: &Vfo) -> Self {
@@ -179,6 +183,7 @@ impl ModeSettings {
             snap_hz: v.snap_hz,
             rds_region: v.rds_region,
             ctcss: v.ctcss,
+            dcs: v.dcs,
         }
     }
     fn apply(&self, v: &mut Vfo) {
@@ -201,6 +206,7 @@ impl ModeSettings {
         v.snap_hz = self.snap_hz;
         v.rds_region = self.rds_region;
         v.ctcss = self.ctcss;
+        v.dcs = self.dcs;
     }
 }
 impl Default for Vfo {
@@ -240,6 +246,7 @@ impl Default for Vfo {
             snap_hz: 0,
             rds_region: Default::default(),
             ctcss: None,
+            dcs: None,
             route: Route::Stereo,
             name: String::new(),
             output: String::new(),
@@ -469,6 +476,7 @@ struct Detector {
     previous: C,
     nr: FmFilter,
     ctcss: Option<Box<Ctcss>>,
+    dcs: Option<Box<crate::dcs::Gate>>,
     dc: C,
     level: f32,
     envelope: f32,
@@ -499,7 +507,15 @@ impl Detector {
                 };
                 let audio = (x * self.previous.conj()).arg() * (rate / (TAU * dev));
                 self.previous = x;
-                if let Some(ctcss) = &mut self.ctcss {
+                if let Some(gate) = &mut self.dcs {
+                    if rate == AUDIO_RATE as f32 {
+                        gate.push(audio)
+                    } else if let Some(last) = self.tone_half.take() {
+                        gate.push((last + audio) * 0.5)
+                    } else {
+                        self.tone_half = Some(audio)
+                    }
+                } else if let Some(ctcss) = &mut self.ctcss {
                     if rate == AUDIO_RATE as f32 {
                         ctcss.push(audio);
                     } else if let Some(last) = self.tone_half.take() {
@@ -566,8 +582,12 @@ impl Detector {
                 x *= 0.65 / self.envelope.max(0.0065);
             }
         }
-        let tone_closed = config.mode == Mode::NFM
-            && !crate::filters::tone_passes(config.ctcss, self.ctcss.as_ref().and_then(|c| c.tone));
+        let tone_closed = self.dcs.as_ref().is_some_and(|d| !d.open())
+            || config.mode == Mode::NFM
+                && !crate::filters::tone_passes(
+                    config.ctcss,
+                    self.ctcss.as_ref().and_then(|c| c.tone),
+                );
         let threshold = config.squelch
             - if self.open && config.hysteresis {
                 3.
@@ -674,6 +694,10 @@ impl Channel {
             coarse,
             channel,
             detector: Detector {
+                dcs: config
+                    .dcs
+                    .filter(|_| config.mode == Mode::NFM)
+                    .map(|c| Box::new(crate::dcs::Gate::new(c))),
                 ctcss: (config.mode == Mode::NFM && config.ctcss.is_some()).then(Box::default),
                 nr: FmFilter::new(config.nr_preset, rate),
                 rds: (config.mode == Mode::WFM && config.decode_rds)
@@ -693,6 +717,7 @@ impl Channel {
             *self = Self::new(config, rate);
         } else if (config.offset, config.mode, config.bandwidth, config.pitch)
             != (c.offset, c.mode, c.bandwidth, c.pitch)
+            || config.dcs != c.dcs
             || config.ctcss != c.ctcss
         {
             *self = Self::with_phase(config, rate, self.frame_phase)
@@ -741,6 +766,9 @@ impl Channel {
     }
     pub fn details(&self) -> Option<crate::rds::Details> {
         self.detector.rds.as_ref()?.details()
+    }
+    pub fn dcs_open(&self) -> bool {
+        self.detector.dcs.as_ref().is_none_or(|gate| gate.open())
     }
     pub fn tone(&self) -> Option<u16> {
         self.detector.ctcss.as_ref()?.tone

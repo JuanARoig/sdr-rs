@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 pub(super) struct Air {
     power: VecDeque<f32>,
     time: u64,
+    pub rejected: u64,
     pairs: VecDeque<(u32, bool, u64, u32, u32)>,
 }
 pub(crate) fn crc(data: &[u8]) -> u32 {
@@ -68,7 +69,11 @@ impl Air {
             }
         }
         self.power.pop_front();
-        if !valid || msg[0] >> 3 != 17 || crc(&msg) != 0 {
+        if !valid || msg[0] >> 3 != 17 {
+            return None;
+        }
+        if crc(&msg) != 0 {
+            self.rejected += 1;
             return None;
         }
         self.power.clear();
@@ -89,8 +94,10 @@ impl Air {
             9..=18 | 20..=22 => {
                 let alt = f(40, 12);
                 if f(32, 5) >= 20 {
+                    t.feet = Some((alt as f64 / 0.3048).round() as i32);
                     t.alt = format!("{alt} m GNSS")
                 } else if alt & 16 != 0 {
+                    t.feet = Some((((alt >> 1) & 0x7f0) | (alt & 15)) as i32 * 25 - 1000);
                     t.alt = format!(
                         "{} ft",
                         (((alt >> 1) & 0x7f0) | (alt & 15)) as i32 * 25 - 1000
@@ -115,6 +122,12 @@ impl Air {
             }
             19 => {
                 let sub = f(37, 3);
+                if !(1..=4).contains(&sub) {
+                    return None;
+                }
+                if let Some(v) = f(69, 9).checked_sub(1) {
+                    t.vertical = Some((v as i32) * if f(68, 1) == 0 { 64 } else { -64 });
+                }
                 let factor = if sub.is_multiple_of(2) { 4. } else { 1. };
                 if sub == 1 || sub == 2 {
                     let component = |i| {
@@ -125,11 +138,19 @@ impl Air {
                         )
                     };
                     let (e, n) = (component(45)?, component(56)?);
-                    t.motion = format!(
-                        "{:.0} kt {:03.0}° track",
-                        e.hypot(n),
-                        e.atan2(n).to_degrees().rem_euclid(360.)
-                    );
+                    t.speed = Some(e.hypot(n));
+                    if e != 0. || n != 0. {
+                        t.course = Some(e.atan2(n).to_degrees().rem_euclid(360.));
+                    }
+                    t.motion = if let Some(track) = t.course {
+                        format!(
+                            "{:.0} kt {:03}° track",
+                            e.hypot(n),
+                            track.round() as u32 % 360
+                        )
+                    } else {
+                        "0 kt".to_owned()
+                    };
                 } else if sub == 3 || sub == 4 {
                     if f(45, 1) != 0 {
                         t.motion = format!("{:03.0}° heading", f(46, 10) as f64 * 360. / 1024.)
@@ -188,11 +209,10 @@ mod tests {
                 .pos
                 .is_none()
         );
-        assert!(
-            send(&mut a, "8D485020994409940838175B284F")
-                .unwrap()
-                .motion
-                .contains("159 kt")
-        );
+        let t = send(&mut a, "8D485020994409940838175B284F").unwrap();
+        assert!(t.motion.contains("159 kt"));
+        assert_eq!(t.vertical, Some(-832));
+        assert_eq!(t.course.unwrap().round(), 183.);
+        assert!(a.rejected > 0);
     }
 }

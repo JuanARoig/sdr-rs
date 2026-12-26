@@ -19,6 +19,7 @@ mod scope;
 #[cfg(any(feature = "soapy", not(any(target_os = "android", target_os = "ios"))))]
 mod soapy;
 mod tools;
+mod traffic;
 use crate::{
     dsp::{Mode, Vfo},
     engine::{Control, Event, RunOptions, Session, Settings, select_frequency, tunable},
@@ -114,6 +115,8 @@ pub fn launch(options: eframe::NativeOptions, dir: PathBuf) -> eframe::Result {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Bookmark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset: Option<DecoderPreset>,
     name: String,
     hz: u64,
     mode: Mode,
@@ -274,6 +277,10 @@ struct Radio {
     #[cfg(all(target_os = "android", feature = "rtl"))]
     usb: crate::android_usb::Access,
     layout_epoch: u64,
+    boards: std::collections::BTreeMap<usize, traffic::Display>,
+    full_board: Option<usize>,
+    band: crate::traffic::Band,
+    band_minutes: u32,
     decoded: std::collections::BTreeMap<usize, String>,
     preview: std::collections::BTreeMap<usize, preview::Preview>,
     profile_path: String,
@@ -431,7 +438,79 @@ fn tune_bookmark(
     t.center = old_center;
     false
 }
+#[derive(Clone, Serialize, Deserialize)]
+struct DecoderPreset {
+    decoder: crate::decoder::Kind,
+    rate: u32,
+    gain: Option<f32>,
+    decimate: u32,
+    dcs: Option<i16>,
+    ctcss: Option<u16>,
+}
+impl DecoderPreset {
+    fn capture(s: &Settings, index: usize) -> Self {
+        let x = &s.extra;
+        let decoder = if !x.decoder_disabled && x.decoder_vfo == index + 1 {
+            x.decoder
+        } else {
+            crate::decoder::Kind::Off
+        };
+        let v = &s.tuning.vfos[index];
+        Self {
+            decoder,
+            rate: s.source.rate,
+            gain: s.source.gain,
+            decimate: x.decimate,
+            dcs: v.dcs,
+            ctcss: v.ctcss,
+        }
+    }
+}
 impl Bookmark {
+    fn restore(&self, s: &mut Settings, index: usize) -> anyhow::Result<u32> {
+        let d = self
+            .preset
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Missing preset"))?;
+        let mut next = s.clone();
+        let x = &mut next.extra;
+        crate::source::validate_rate(d.rate)?;
+        anyhow::ensure!(d.gain.is_none_or(f32::is_finite), "Invalid receiver gain");
+        if d.decoder == crate::decoder::Kind::AisDual {
+            anyhow::ensure!(
+                crate::decoder::ais_shift(self.hz).is_some(),
+                "Dual AIS requires 161.975 or 162.025 MHz"
+            );
+        }
+        anyhow::ensure!(
+            d.decimate.is_power_of_two() && d.decimate <= 64,
+            "Invalid decimation"
+        );
+        let rate = d.rate / d.decimate;
+        let ads = d.decoder == crate::decoder::Kind::Adsb;
+        anyhow::ensure!(!ads || rate >= 2000000, "ADS-B needs 2 MS/s");
+        anyhow::ensure!(
+            tune_bookmark(&mut next.tuning, index, self, rate, true, ads),
+            "Invalid bookmark"
+        );
+        next.source.rate = d.rate;
+        next.source.center = next.tuning.center;
+        next.source.gain = d.gain;
+        let v = &mut next.tuning.vfos[index];
+        v.dcs = d.dcs;
+        v.ctcss = d.ctcss;
+        x.decimate = d.decimate;
+        if x.decoder != d.decoder {
+            x.decoder_out.clear();
+        }
+        x.decoder = d.decoder;
+        x.decoder_vfo = index + 1;
+        x.decoder_disabled = false;
+        next.validate()?;
+        *s = next;
+        Ok(rate)
+    }
+
     fn tune_error(&self) -> String {
         if (self.mode.min_bandwidth()..=self.mode.max_bandwidth()).contains(&self.bw) {
             "Bookmark is outside this input's passband".into()
@@ -499,6 +578,10 @@ impl Radio {
             #[cfg(all(target_os = "android", feature = "rtl"))]
             usb: crate::android_usb::Access::new(activity),
             layout_epoch: 0,
+            boards: Default::default(),
+            full_board: None,
+            band: Default::default(),
+            band_minutes: 5,
             decoded: Default::default(),
             preview: Default::default(),
             profile_path: String::new(),
@@ -647,6 +730,11 @@ impl Radio {
             self.scope = Default::default();
             self.samples = 0;
             self.decoded.clear();
+            for d in self.boards.values_mut() {
+                d.restart();
+            }
+            self.full_board = None;
+            self.band.0.clear();
             self.preview.clear();
             self.levels.clear();
             self.details.clear();
@@ -825,9 +913,21 @@ impl Radio {
         let mut ended = false;
         for e in s.events.try_iter() {
             match e {
+                Event::Occupancy(o) => self.band.add(o),
                 Event::Decoded(u) => {
+                    if let Some(data) = u.traffic {
+                        self.boards
+                            .entry(u.instance)
+                            .or_default()
+                            .board
+                            .ingest(data);
+                    } else {
+                        self.boards.remove(&u.instance);
+                    }
                     let id = u.instance;
-                    self.decoded.insert(id, u.message);
+                    if !u.message.is_empty() || !self.decoded.contains_key(&id) {
+                        self.decoded.insert(id, u.message);
+                    }
                     if let Some((size, data)) = u.image {
                         self.preview
                             .entry(id)
@@ -1026,6 +1126,20 @@ impl Radio {
         }
         let p = &mut self.prefs;
         let b = &p.library.current().items[i];
+        if b.preset.is_some() && self.scan.is_none() && !self.scanning_range {
+            if self.session.is_some() {
+                self.note = "Stop reception to load decoder settings".into();
+                return;
+            }
+            match b.restore(&mut p.settings, self.active) {
+                Ok(rate) => {
+                    self.rate = rate;
+                    self.note = "Loaded decoder settings".into()
+                }
+                Err(e) => self.note = e.to_string(),
+            }
+            return;
+        }
         let can = tunable(p.settings.source.kind)
             || p.settings.extra.rig_if != 0
             || self.session.is_none();
@@ -1101,7 +1215,10 @@ impl Radio {
 }
 impl eframe::App for Radio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !ctx.wants_keyboard_input() && ctx.memory(|m| m.top_modal_layer().is_none()) {
+        if self.full_board.is_none()
+            && !ctx.wants_keyboard_input()
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+        {
             if ctx.input(|i| i.key_pressed(egui::Key::End)) && !self.stopping {
                 if self.session.is_some() || self.waiting_usb() {
                     self.stop();
@@ -1143,6 +1260,7 @@ impl eframe::App for Radio {
             self.weather = false
         }
         if manual
+            && self.full_board.is_none()
             && !ctx.wants_keyboard_input()
             && ctx.memory(|m| m.top_modal_layer().is_none())
             && ctx.input(|i| i.key_pressed(egui::Key::Backspace))
@@ -1152,6 +1270,21 @@ impl eframe::App for Radio {
         self.tools_tick(ctx);
         self.orbit_tick();
         self.scanner();
+        if let Some(id) = self.full_board {
+            if let Some(d) = self.boards.get_mut(&id) {
+                let close = egui::CentralPanel::default()
+                    .show(ctx, |ui| {
+                        d.full(ui, std::path::Path::new(&self.prefs.record_dir))
+                    })
+                    .inner;
+                if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.full_board = None;
+                }
+                // The scanner, schedules and orbit tracking still run behind the chart.
+                return self.finish_tuning(ctx, old, manual);
+            }
+            self.full_board = None;
+        }
         let screen = ctx.screen_rect();
         let compact =
             screen.width() < 540. || (cfg!(target_os = "android") && screen.width() < 700.);
@@ -1392,6 +1525,15 @@ impl eframe::App for Radio {
             }
             self.show_controls = true;
         }
+        self.finish_tuning(ctx, old, manual);
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.stop();
+        self.store();
+    }
+}
+impl Radio {
+    fn finish_tuning(&mut self, ctx: &egui::Context, old: crate::engine::Tuning, manual: bool) {
         // Recheck edits to a single channel, including mode and filter drags.
         // A rate change by itself must never change the saved dial.
         let s = &mut self.prefs.settings;
@@ -1460,10 +1602,6 @@ impl eframe::App for Radio {
             self.send(Control::Tune(self.prefs.settings.tuning.clone()));
         }
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.stop();
-        self.store();
-    }
 }
 
 #[cfg(test)]
@@ -1476,6 +1614,7 @@ mod recall_tests {
             let mut s = Settings::default();
             let max = mode.max_bandwidth();
             let mut b = Bookmark {
+                preset: None,
                 name: "Station".into(),
                 mode,
                 bw: max,
@@ -1866,11 +2005,35 @@ mod interaction_tests {
         assert_eq!(s.app.prefs.settings.tuning.center, 99900000);
     }
     #[test]
+    fn full_screen_reports_do_not_swallow_scan_retunes() {
+        let mut s = Screen::new("reports-scan");
+        s.app.prefs.library.current_mut().items = vec![Bookmark {
+            name: "Distant station".into(),
+            hz: 109_000_000,
+            mode: Mode::AM,
+            bw: 10000,
+            preset: None,
+        }];
+        s.app.tools.channel_hz = vec![Some(99_900_000)];
+        s.app.levels = vec![-130.];
+        s.app.scan = Some((0, Instant::now() - Duration::from_secs(1)));
+        s.app.boards.insert(0, Default::default());
+        s.app.full_board = Some(0);
+        assert_eq!(s.frame(vec![]), 109_000_000);
+        assert_eq!(
+            s.app.prefs.settings.source.center,
+            s.app.prefs.settings.tuning.center
+        );
+        assert_ne!(s.app.prefs.settings.source.center, 99_900_000);
+    }
+
+    #[test]
     fn locked_bookmarks_cannot_change_dial_or_mode() {
         let mut s = Screen::new("locked_bookmark");
         s.app.prefs.library.current_mut().items.insert(
             0,
             Bookmark {
+                preset: None,
                 name: "test".into(),
                 hz: 100_100_000,
                 mode: Mode::AM,

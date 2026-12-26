@@ -23,6 +23,7 @@ mod program;
 pub enum Kind {
     Adsb,
     Ais,
+    AisDual,
     Aprs,
     Sstv,
     Same,
@@ -39,12 +40,15 @@ pub enum Kind {
     M17,
 }
 pub struct Update {
+    #[cfg_attr(not(any(feature = "gui", target_os = "ios", test)), allow(dead_code))]
+    pub(crate) traffic: Option<Box<crate::signals::Batch>>,
     pub instance: usize,
     pub message: String,
     pub image: Option<([usize; 2], Vec<u8>)>,
 }
 fn decoded_message(s: String) -> Update {
     Update {
+        traffic: None,
         instance: 0,
         message: s,
         image: None,
@@ -254,6 +258,13 @@ pub(crate) struct Decoder {
     input: u32,
     center: u64,
 }
+pub(crate) fn ais_shift(hz: u64) -> Option<i32> {
+    match hz {
+        161_975_000 => Some(50_000),
+        162_025_000 => Some(-50_000),
+        _ => None,
+    }
+}
 impl Decoder {
     pub(crate) fn doppler(&mut self, delta: i32) {
         self.tap.doppler(delta, self.input);
@@ -267,7 +278,7 @@ impl Decoder {
             .checked_sub(1)
             .context("Decoder VFO starts at 1")?;
         let offset = t.vfos.get(index).context("Missing decoder VFO")?.offset;
-        let (tap, receiver) = Self::setup(opt, input, offset)?;
+        let (tap, receiver) = Self::setup(opt, input, offset, t.center)?;
         ensure!(
             opt.decoder != Kind::M17 || opt.decoder_out.is_empty(),
             "Use audio recording for M17"
@@ -306,13 +317,18 @@ impl Decoder {
             center: t.center,
         }))
     }
-    fn setup(opt: &Options, input: u32, off: i32) -> Result<(Tap, Receiver)> {
+    fn setup(opt: &Options, input: u32, off: i32, center: u64) -> Result<(Tap, Receiver)> {
         let (rate, rx) = match opt.decoder {
             Kind::Vor | Kind::Dab | Kind::Hrpt | Kind::Falcon9 | Kind::Ryfi | Kind::KgStv => {
                 let (rate, d) = digital::Digital::new(opt.decoder);
                 (rate, Receiver::Digital(Box::new(d)))
             }
-            kind @ (Kind::Adsb | Kind::Ais | Kind::Aprs | Kind::Same | Kind::Sstv) => {
+            kind @ (Kind::Adsb
+            | Kind::Ais
+            | Kind::AisDual
+            | Kind::Aprs
+            | Kind::Same
+            | Kind::Sstv) => {
                 if kind == Kind::Adsb {
                     ensure!(
                         input >= 2000000 && off.unsigned_abs() <= (input - 2000000) / 2,
@@ -324,10 +340,18 @@ impl Decoder {
                 } else {
                     48_000
                 };
-                (
-                    rate,
-                    Receiver::Signals(Box::new(crate::signals::Signals::new(kind, rate))),
-                )
+                let mut signals = crate::signals::Signals::new(kind, rate);
+                if kind == Kind::AisDual {
+                    let hz = center.saturating_add_signed(off.into());
+                    let shift = ais_shift(hz).context("Tune dual AIS to 161.975 or 162.025 MHz")?;
+                    let other = off.checked_add(shift).context("Invalid AIS offset")?;
+                    ensure!(
+                        off.unsigned_abs().max(other.unsigned_abs()) + 12_500 <= input / 2,
+                        "Both AIS channels must fit in the capture"
+                    );
+                    signals.dual(Tap::channel(input, rate, other, Some(10000))?);
+                }
+                (rate, Receiver::Signals(Box::new(signals)))
             }
             Kind::Off => unreachable!(),
             Kind::M17 => (48000, Receiver::Speech(Box::new(Speech::new()))),
@@ -390,7 +414,7 @@ impl Decoder {
         // Reject adjacent carriers before the nonlinear FM discriminator.
         // Reuse the resampler, including for already channelized 48 kHz input.
         let cutoff = match opt.decoder {
-            Kind::Ais => Some(10000),
+            Kind::Ais | Kind::AisDual => Some(10000),
             Kind::Aprs => Some(7500),
             _ => None,
         };
@@ -457,6 +481,12 @@ impl Decoder {
         }
         Ok(())
     }
+    pub(crate) fn finish_reports(&mut self) -> Option<Update> {
+        match &mut self.receiver {
+            Receiver::Signals(s) => s.finish(),
+            _ => None,
+        }
+    }
     pub fn process(
         &mut self,
         iq: &[C],
@@ -466,7 +496,7 @@ impl Decoder {
     ) -> Result<Option<Update>> {
         if self.tap.offset != v.offset || center != self.center {
             self.program = program::Program::start(&self.opt)?;
-            (self.tap, self.receiver) = Self::setup(&self.opt, self.input, v.offset)?;
+            (self.tap, self.receiver) = Self::setup(&self.opt, self.input, v.offset, center)?;
             if let Receiver::Tv(tv) = &mut self.receiver {
                 tv.fast = self.fast_lock;
             }
@@ -477,8 +507,11 @@ impl Decoder {
         let mut update = None;
         match &mut self.receiver {
             Receiver::Signals(d) => {
-                update = d.push(&self.buffer, &mut self.file)?;
-                if matches!(self.opt.decoder, Kind::Adsb | Kind::Ais | Kind::Aprs) {
+                update = d.receive(iq, &self.buffer, &mut self.file)?;
+                if matches!(
+                    self.opt.decoder,
+                    Kind::Adsb | Kind::Ais | Kind::AisDual | Kind::Aprs
+                ) {
                     frames.fill([0.; 2])
                 }
             }
@@ -501,6 +534,7 @@ impl Decoder {
                     m.count = 0;
                     let carrier = (m.freq + m.coarse) * 4. * self.opt.meteor_baud as f32 / TAU;
                     update = Some(Update {
+                        traffic: None,
                         instance: 0,
                         message: format!(
                             "Meteor {} kBd, {} soft symbols, carrier {carrier:+.0} Hz",
@@ -521,6 +555,7 @@ impl Decoder {
                         }
                         if self.opt.atv_interlace || tv.fields.is_multiple_of(4) {
                             update = Some(Update {
+                                traffic: None,
                                 instance: 0,
                                 message: format!(
                                     "ATV {w}×{h}, field {}, sync {:.0}%",

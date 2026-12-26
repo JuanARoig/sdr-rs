@@ -315,3 +315,38 @@ fn widest_fm_filters_recover_audio_and_reject_adjacent_carriers() {
         );
     }
 }
+
+#[test]
+fn dcs_rejects_unmatched_nfm_and_recovers_audio() {
+    // ETSI example 065, independent of the receiver's code generator.
+    let mut phase = 0f32;
+    let samples = (0..240000u64)
+        .map(|i| {
+            let bit = (i * 1344 / 2400000) % 23;
+            let deviation = if (0b10111010001100000110101 >> bit) & 1 == 0 {
+                -550.
+            } else {
+                550.
+            };
+            phase += TAU * (deviation + 1300. * (TAU * i as f32 / 240.).sin()) / 240000.;
+            C::from_polar(0.5, phase)
+        })
+        .collect::<Vec<_>>();
+    for bw in [12500, 36000] {
+        for dcs in [None, Some(0o065), Some(-0o065), Some(0o023)] {
+            let v = Vfo {
+                mode: Mode::NFM,
+                bandwidth: bw,
+                dcs,
+                offset: 0,
+                ..Default::default()
+            };
+            let mut rx = Channel::new(&v, 240000);
+            let mut frames = vec![];
+            rx.process(&samples, &mut frames);
+            let pass = dcs.is_none() || dcs == Some(0o065);
+            assert_eq!(rx.dcs_open(), pass, "{dcs:?} {bw}");
+            assert_eq!(tone(&frames, 1000.) > 0.05, pass, "{dcs:?} {bw}");
+        }
+    }
+}

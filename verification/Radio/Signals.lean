@@ -113,9 +113,6 @@ theorem packetBound (n : Nat) (h : n ≤ 4096) : n / 8 ≤ 512 := by omega
 theorem rgbPair (y x row : Nat) (hy : y ≤ 238) (hx : x < 320) (hr : row < 2) :
     ((y + row) * 320 + x) * 3 + 2 < 230400 := by omega
 
-theorem chartBound (x y : Nat) (hx : x < 240) (hy : y < 240) :
-    y * 240 + x < 57600 := by omega
-
 theorem splitAdvances (n : Nat) (h : n < 4294967295) :
     n < n + 1 ∧ n+1 ≤ 4294967295 := by omega
 

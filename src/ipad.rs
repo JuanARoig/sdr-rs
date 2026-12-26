@@ -267,6 +267,7 @@ mod model_comparison {
         let mut receiver_tools = 0;
         let mut signals = 0;
         let mut mobile = 0;
+        let mut tracking = [0; 11];
         let mut transitions = [0; 6];
         let (mut rates, mut returns) = (0, 0);
         for row in std::fs::read_to_string(path).unwrap().lines() {
@@ -282,6 +283,94 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "freshFix" => {
+                    assert_eq!(
+                        crate::signals::fresh(n(1), n(2), n(3)),
+                        v[4] == "true",
+                        "{row}"
+                    );
+                    tracking[0] += 1;
+                }
+                "centerReady" => {
+                    assert_eq!(
+                        crate::traffic::center_ready(n(1), n(2) as usize),
+                        v[3] == "true",
+                        "{row}"
+                    );
+                    tracking[8] += 1;
+                }
+                "centerGate" => {
+                    assert_eq!(
+                        crate::traffic::near_center(n(1), n(2)),
+                        v[3] == "true",
+                        "{row}"
+                    );
+                    tracking[9] += 1;
+                }
+                "ringCenter" => {
+                    let position = |i| (n(i) != 0).then_some((n(i) as f64, 0.));
+                    assert_eq!(
+                        crate::traffic::ring_center(position(1), position(2), position(3)),
+                        position(4),
+                        "{row}"
+                    );
+                    tracking[10] += 1;
+                }
+                "sector" => {
+                    assert_eq!(crate::traffic::sector(n(1) as u32), n(2) as usize, "{row}");
+                    tracking[1] += 1;
+                }
+                "projection" => {
+                    assert_eq!(
+                        crate::traffic::vector_nm(n(1) as f64, n(2) as u8),
+                        n(3) as f64 / 60.,
+                        "{row}"
+                    );
+                    tracking[2] += 1;
+                }
+                "trackGap" => {
+                    let coord = |i: usize| v[i].parse::<f64>().unwrap();
+                    assert_eq!(
+                        crate::traffic::clear_of_track(
+                            [coord(1), coord(2), coord(3), coord(4)],
+                            [coord(5), coord(6)],
+                            [coord(7), coord(8)]
+                        ),
+                        v[9] == "true",
+                        "{row}"
+                    );
+                    tracking[7] += 1;
+                }
+                "otherShip" => {
+                    assert_eq!(
+                        crate::decoder::ais_shift(n(1))
+                            .map_or(0, |shift| n(1).saturating_add_signed(shift.into())),
+                        n(2),
+                        "{row}"
+                    );
+                    tracking[3] += 1;
+                }
+                "settled" => {
+                    assert_eq!(crate::scan::settled(n(1), n(2), n(3)), n(4), "{row}");
+                    tracking[4] += 1;
+                }
+                "county" => {
+                    assert_eq!(
+                        crate::traffic::area_match(n(1) as u32, n(2) as u32),
+                        v[3] == "true",
+                        "{row}"
+                    );
+                    tracking[5] += 1;
+                }
+                "dcsWord" => {
+                    let c = n(1) as i16;
+                    assert_eq!(
+                        (crate::dcs::codeword(c), crate::dcs::codeword(-c)),
+                        (n(2) as u32, n(3) as u32),
+                        "{row}"
+                    );
+                    tracking[6] += 1;
+                }
                 "textPrefix" => {
                     let mask = ((1_u32 << n(4)) - 1) as u16;
                     let prefix = crate::rds::text_prefix(
@@ -417,7 +506,7 @@ mod model_comparison {
                     signals += 1;
                 }
                 // The iPad suite checks these against Swift using the same vector file.
-                "lock" | "usb" => continue,
+                "lock" | "usb" | "historyMenu" | "predictionMenu" => continue,
                 "sweep" => {
                     let mut t = Tuning::default();
                     t.vfos[0].bandwidth = 2000;
@@ -673,6 +762,11 @@ mod model_comparison {
         assert_eq!(receiver_tools, 356);
         assert_eq!(signals, 271);
         assert_eq!(mobile, 188);
+        assert_eq!(tracking, [35, 721, 56, 6, 120, 35, 511, 625, 25, 40, 8]);
+        println!(
+            "matched Lean: {} tracking, DCS, SAME, dual AIS and scan cases",
+            tracking.iter().sum::<usize>()
+        );
         println!("matched Lean: {mobile} RDS, gain and USB cases");
         println!("matched Lean: {signals} signal, scan and replay cases");
         println!("matched Lean: {receiver_tools} receiver, scanning and file boundary cases");
