@@ -599,7 +599,7 @@ struct ReceiverView: View {
       .onChange(of: phase) { _, value in if value == .background { rx.stop() } }
   }
 
-  private var adjustablePanel: some View {
+  private var signalProcessingPanel: some View {
     livePanel
       .onChange(of: rx.automatic) { rx.adjust() }
       .onChange(of: rx.hysteresis) { rx.adjust() }
@@ -608,6 +608,10 @@ struct ReceiverView: View {
       .onChange(of: rx.afc) { rx.adjust() }
       .onChange(of: rx.autoReduction) { rx.adjust() }
       .onChange(of: rx.reduction) { rx.adjust() }
+  }
+
+  private var channelPanel: some View {
+    signalProcessingPanel
       .onChange(of: rx.dcs) { rx.adjust() }
       .onChange(of: rx.soft) { rx.adjust() }
       .onChange(of: rx.mode) { _, m in
@@ -618,6 +622,10 @@ struct ReceiverView: View {
       .onChange(of: rx.secondaryMode) { rx.adjust() }
       .onChange(of: rx.secondaryOffset) { rx.adjust() }
       .onChange(of: rx.secondaryVolume) { rx.adjust() }
+  }
+
+  private var adjustablePanel: some View {
+    channelPanel
       .onChange(of: rx.gain) { rx.adjust(gainChanged: true) }
       .onChange(of: rx.volume) { rx.adjust() }
       .onChange(of: rx.muted) { rx.adjust() }
