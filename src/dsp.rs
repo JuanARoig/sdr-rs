@@ -1,4 +1,5 @@
 //! Streaming receiver. A VFO retains its filter, oscillator and clock state across input blocks.
+pub(crate) mod quality;
 use crate::filters::{Blanker, Ctcss, FmFilter};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32 as C};
 use serde::{Deserialize, Serialize};
@@ -85,7 +86,11 @@ impl Route {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vfo {
+    /// Retain the manual percentage when automatic reduction is selected.
     pub adaptive: u8,
+    /// Older saved channels retain their manual setting, including Off.
+    #[serde(default)]
+    pub auto_nr: bool,
     pub afc: bool,
     pub morse_wpm: u8,
     pub disabled: bool,
@@ -121,6 +126,10 @@ pub struct Vfo {
     pub attack_ms: f32,
     pub decay_ms: f32,
     pub carrier_agc: bool,
+    #[serde(default)]
+    pub sync_am: bool,
+    #[serde(default)]
+    pub auto_notch: bool,
     pub decode_rds: bool,
     pub incremental_rds: bool,
     pub high_pass: u32,
@@ -151,6 +160,10 @@ pub struct ModeSettings {
     pub attack_ms: f32,
     pub decay_ms: f32,
     pub carrier_agc: bool,
+    #[serde(default)]
+    pub sync_am: bool,
+    #[serde(default)]
+    pub auto_notch: bool,
     pub decode_rds: bool,
     pub incremental_rds: bool,
     pub high_pass: u32,
@@ -176,6 +189,8 @@ impl ModeSettings {
             attack_ms: v.attack_ms,
             decay_ms: v.decay_ms,
             carrier_agc: v.carrier_agc,
+            sync_am: v.sync_am,
+            auto_notch: v.auto_notch,
             decode_rds: v.decode_rds,
             incremental_rds: v.incremental_rds,
             high_pass: v.high_pass,
@@ -199,6 +214,8 @@ impl ModeSettings {
         v.attack_ms = self.attack_ms;
         v.decay_ms = self.decay_ms;
         v.carrier_agc = self.carrier_agc;
+        v.sync_am = self.sync_am;
+        v.auto_notch = self.auto_notch;
         v.decode_rds = self.decode_rds;
         v.incremental_rds = self.incremental_rds;
         v.high_pass = self.high_pass;
@@ -213,6 +230,7 @@ impl Default for Vfo {
     fn default() -> Self {
         Self {
             adaptive: 0,
+            auto_nr: true,
             afc: false,
             morse_wpm: 0,
             fm_follow_bandwidth: false,
@@ -238,7 +256,9 @@ impl Default for Vfo {
             nr_preset: Default::default(),
             attack_ms: 25. / 48.,
             decay_ms: 10000. / 48.,
-            carrier_agc: false,
+            carrier_agc: true,
+            sync_am: false,
+            auto_notch: false,
             decode_rds: true,
             incremental_rds: true,
             high_pass: 0,
@@ -288,6 +308,14 @@ impl Vfo {
         self.dial_limits(rate)
             .is_some_and(|(lo, hi)| (lo..=hi).contains(&i64::from(self.offset)))
     }
+    pub fn for_mode(mode: Mode) -> Self {
+        Self {
+            mode,
+            bandwidth: mode.bandwidth(),
+            agc: mode != Mode::WFM,
+            ..Default::default()
+        }
+    }
     pub fn set_mode(&mut self, mode: Mode) {
         if self.mode == mode {
             return;
@@ -295,13 +323,10 @@ impl Vfo {
         self.modes
             .insert(format!("{:?}", self.mode), ModeSettings::capture(self));
         self.mode = mode;
-        let saved = self.modes.remove(&format!("{mode:?}")).unwrap_or_else(|| {
-            ModeSettings::capture(&Vfo {
-                mode,
-                bandwidth: mode.bandwidth(),
-                ..Default::default()
-            })
-        });
+        let saved = self
+            .modes
+            .remove(&format!("{mode:?}"))
+            .unwrap_or_else(|| ModeSettings::capture(&Self::for_mode(mode)));
         saved.apply(self);
         self.sync_raw_width();
     }
@@ -335,28 +360,26 @@ impl Vfo {
     }
 }
 
+use rustfft::num_complex::Complex64;
 struct Osc {
-    value: C,
-    step: C,
-    count: u16,
+    value: Complex64,
+    step: Complex64,
 }
 impl Osc {
     fn new(hz: f32, rate: f32) -> Self {
         Self {
-            value: C::ONE,
-            step: C::from_polar(1., TAU * hz / rate),
-            count: 0,
+            value: Complex64::ONE,
+            step: Self::rotation(hz, rate),
         }
     }
+    fn rotation(hz: f32, rate: f32) -> Complex64 {
+        Complex64::from_polar(1., std::f64::consts::TAU * hz as f64 / rate as f64)
+    }
+    #[inline]
     fn tick(&mut self) -> C {
         let v = self.value;
         self.value *= self.step;
-        self.count += 1;
-        if self.count == 1024 {
-            self.value /= self.value.norm();
-            self.count = 0;
-        }
-        v
+        C::new(v.re as f32, v.im as f32)
     }
 }
 
@@ -407,8 +430,15 @@ impl Resampler {
         let fc = (cutoff / input_rate)
             .min(0.475)
             .min(0.475 * output as f32 / input_rate);
-        let phases = if input == output * divider { 1 } else { 64 };
-        let bank = (0..phases)
+        // Exact rational phases when possible. Otherwise interpolate between
+        // neighboring fractional delays instead of truncating the clock.
+        let den = output as u64 * divider as u64;
+        let (mut a, mut b) = (input as u64, den);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let phases = (den / a).min(64) as usize;
+        let bank = (0..=phases)
             .map(|p| {
                 let mut coeff: Vec<_> = (0..taps)
                     .map(|i| {
@@ -418,7 +448,8 @@ impl Resampler {
                         } else {
                             (TAU * fc * t).sin() / (PI * t)
                         };
-                        sinc * (0.54 - 0.46 * (TAU * i as f32 / (taps - 1) as f32).cos())
+                        let w = TAU * t / (taps - 1) as f32;
+                        sinc * (0.42 + 0.5 * w.cos() + 0.08 * (2. * w).cos())
                     })
                     .collect();
                 let sum = coeff.iter().sum::<f32>();
@@ -446,13 +477,18 @@ impl Resampler {
         self.clock += self.output;
         while self.clock >= self.input {
             self.clock -= self.input;
-            let p = (self.clock * self.bank.len() as u64 / self.output) as usize;
-            let mut y = C::ZERO;
-            for (&s, &w) in self.history[self.cursor..self.cursor + n]
-                .iter()
-                .zip(&self.bank[p])
-            {
-                y += s * w;
+            let (p, rem) = quality::phase_index(self.clock, self.output, self.bank.len() - 1);
+            let samples = &self.history[self.cursor..self.cursor + n];
+            let dot = |weights: &[f32]| {
+                let mut sum = [C::ZERO; 4];
+                for (i, (&s, &w)) in samples.iter().zip(weights).enumerate() {
+                    sum[i & 3] += s * w;
+                }
+                (sum[0] + sum[1]) + (sum[2] + sum[3])
+            };
+            let mut y = dot(&self.bank[p]);
+            if rem != 0 {
+                y += (dot(&self.bank[p + 1]) - y) * (rem as f32 / self.output as f32);
             }
             emit(y);
         }
@@ -480,10 +516,15 @@ struct Detector {
     dc: C,
     level: f32,
     envelope: f32,
-    deemph: C,
-    pilot: C,
-    phase: f32,
-    blend: f32,
+    applied_level: f32,
+    cw_average: quality::CwAverage,
+    deemph: quality::Deemphasis,
+    stereo: quality::Stereo,
+    am: quality::SyncAm,
+    gate: quality::Gate,
+    carrier_start: u8,
+    sense: f32,
+    power: f32,
     rds: Option<Box<crate::rds::Decoder>>,
     tone_half: Option<f32>,
 }
@@ -492,11 +533,22 @@ fn pole(hz: u32) -> f32 {
     a / (1. + a)
 }
 impl Detector {
-    fn detect(&mut self, x: C, config: &Vfo, bfo: &mut Osc, rate: f32) -> C {
-        self.level += (x.norm_sqr() - self.level) * (60. / rate);
+    fn detect(&mut self, x: C, config: &Vfo, bfo: &mut Osc, rate: f32, strength: u8) -> C {
+        let power = x.norm_sqr();
+        self.level += (power - self.level) * (60. / rate);
+        // A faster power estimate gates audio independently of the meter.
+        if config.squelch > -120. {
+            self.sense += (power - self.sense) * (600. / rate);
+            self.power += (self.sense - self.power) * (600. / rate);
+        }
         match config.mode {
             Mode::RAW => x,
+            Mode::AM if config.sync_am => C::new(self.am.step(x, rate), 0.),
             Mode::AM => C::new(x.norm(), 0.),
+            Mode::CW if strength != 0 => {
+                let y = self.cw_average.push(x, strength, config.morse_wpm);
+                C::new((y * bfo.tick()).re, 0.)
+            }
             Mode::CW | Mode::USB | Mode::LSB | Mode::DSB => C::new((x * bfo.tick()).re, 0.),
             Mode::WFM | Mode::NFM => {
                 let dev = config.fm_deviation();
@@ -528,32 +580,40 @@ impl Detector {
                     rds.push(audio);
                 }
                 if config.mode == Mode::WFM && config.stereo {
-                    // Quadrature lock-in tracks the 19 kHz pilot. Recreate the 38 kHz
-                    // suppressed carrier from twice the pilot phase and blend on lock.
-                    let reference = C::from_polar(1., self.phase);
-                    self.phase = (self.phase + TAU * 19000. / rate) % TAU;
-                    self.pilot += (reference.conj() * audio - self.pilot) * (TAU * 30. / rate);
-                    let power = self.pilot.norm_sqr();
-                    let target = ((power - 0.0001) * 1500.).clamp(0., 1.);
-                    self.blend += (target - self.blend) * (25. / rate);
-                    let p = self.pilot * reference;
-                    // The pilot is a sine. Its analytic phase is delayed by π/2,
-                    // so doubling its phase also flips the subcarrier sign.
-                    let carrier = -2. * p.re * p.im / power.max(1e-8);
-                    C::new(audio, audio * carrier * 2. * self.blend)
+                    self.stereo
+                        .step(audio, rate, if config.auto_nr { strength } else { 0 })
                 } else {
                     C::new(audio, 0.)
                 }
             }
         }
     }
-    fn finish(&mut self, mut x: C, config: &Vfo) -> Frame {
+    fn finish(&mut self, mut x: C, config: &Vfo, strength: u8) -> Frame {
         if config.mode != Mode::RAW {
-            self.dc += (x - self.dc) * 0.0039;
+            // Keep bass in broadcast audio. Voice channels reject sub-audio
+            // drift faster, including AM keying and residual DSB carrier leakage.
+            let dc_rate = match config.mode {
+                Mode::WFM => 0.001,
+                Mode::AM | Mode::DSB => 0.006,
+                _ => 0.0039,
+            };
+            // On a newly keyed AM carrier the DC step is much larger than
+            // the voice. Prime the blocker and gain through the filter edge
+            // (one third of a millisecond) to avoid a full-scale click.
+            if config.mode == Mode::AM && config.agc && config.carrier_agc {
+                if x.re > 2.5 * self.dc.re.max(0.0001) {
+                    self.carrier_start = 16;
+                }
+                if self.carrier_start > 0 {
+                    self.dc = x;
+                    self.envelope = self.envelope.max(x.re);
+                    self.carrier_start -= 1;
+                }
+            }
+            self.dc += (x - self.dc) * dc_rate;
             x -= self.dc;
-            if matches!(config.mode, Mode::WFM | Mode::NFM) && config.deemphasis > 0 {
-                self.deemph += (x - self.deemph) / (1. + 0.048 * config.deemphasis as f32);
-                x = self.deemph;
+            if matches!(config.mode, Mode::WFM | Mode::NFM) {
+                x = self.deemph.step(x, config.deemphasis);
             }
             x = C::new(x.re + x.im, x.re - x.im);
             if config.high_pass > 0 {
@@ -579,7 +639,21 @@ impl Detector {
                                 config.decay_ms
                             }))
                     .clamp(0., 1.);
-                x *= 0.65 / self.envelope.max(0.0065);
+                // Cap gain on a quiet discriminator so opening FM squelch
+                // does not amplify receiver noise by 40 dB.
+                let floor = if matches!(config.mode, Mode::WFM | Mode::NFM) {
+                    0.04
+                } else {
+                    0.0065
+                };
+                self.applied_level = if matches!(config.mode, Mode::DSB | Mode::NFM)
+                    || (config.mode == Mode::CW && strength != 0)
+                {
+                    quality::stable_level(self.applied_level, self.envelope, floor)
+                } else {
+                    self.envelope.max(floor)
+                };
+                x *= 0.65 / self.applied_level;
             }
         }
         let tone_closed = self.dcs.as_ref().is_some_and(|d| !d.open())
@@ -594,29 +668,41 @@ impl Detector {
             } else {
                 0.
             };
-        self.open = !config.muted
-            && !tone_closed
-            && (config.squelch <= -120. || self.level >= 10_f32.powf(threshold / 10.));
+        let gated = config.squelch > -120. && config.mode != Mode::RAW;
+        let above = config.squelch <= -120.
+            || (if gated { self.power } else { self.level }) >= 10_f32.powf(threshold / 10.);
+        self.open = above && !tone_closed && !config.muted;
+        if gated && !config.muted && !tone_closed {
+            (x, self.open) = self.gate.step(x, above);
+        } else if !self.gate.history_empty() {
+            self.gate = Default::default();
+        }
         self.ramp = gate_gain(self.ramp, self.open, config.soft_gate && !config.muted);
         let g = if self.ramp == 240 {
             config.volume
         } else {
             config.volume * (self.ramp as f32 / 240.)
         };
-        [(x.re * g).clamp(-1., 1.), (x.im * g).clamp(-1., 1.)]
+        if config.mode == Mode::RAW {
+            [(x.re * g).clamp(-1., 1.), (x.im * g).clamp(-1., 1.)]
+        } else {
+            [quality::limit(x.re * g), quality::limit(x.im * g)]
+        }
     }
 }
 
 pub struct Channel {
     tracker: crate::listen::Tracker,
+    doppler_hz: i32,
     listener: crate::listen::Listen,
+    noise: Option<Box<crate::spectral::AutoNoise>>,
     config: Vfo,
     blanker: Blanker,
     mixer: Osc,
     bfo: Osc,
     coarse: Vec<HalfBand>,
     channel: Resampler,
-    narrow_cw: Option<(f32, [C; 4])>,
+    narrow_cw: Option<Box<quality::MorseFilter>>,
     detector: Detector,
     audio: Option<Resampler>,
     rate: u32,
@@ -651,21 +737,28 @@ impl Channel {
             coarse.push(HalfBand::default());
             div *= 2;
         }
-        let taps = match config.mode {
-            Mode::CW => 385,
-            Mode::USB | Mode::LSB => 255,
-            Mode::WFM => 79,
-            _ => 127,
-        };
+        let (cutoff, taps) = quality::design(config.mode, bw, sample_rate / div, rate);
         // A newly added or retuned VFO must join the session's audio clock.
         // FM has an integral number of intermediate samples per frame. Split the fractional
         // frame between the channel and audio stages without rounding.
-        let mut channel = Resampler::new(sample_rate, div, rate, bw as f32 * 0.5, taps);
+        let mut channel = Resampler::new(sample_rate, div, rate, cutoff, taps);
         let intermediate = frame_phase * (rate / AUDIO_RATE) as u64;
         channel.clock = intermediate % channel.input;
         let mut audio = match config.mode {
-            Mode::WFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 15000., 161)),
-            Mode::NFM => Some(Resampler::new(rate, 1, AUDIO_RATE, 3600., 63)),
+            Mode::WFM => Some(Resampler::new(
+                rate,
+                1,
+                AUDIO_RATE,
+                16600.,
+                quality::taps(rate, 4400),
+            )),
+            Mode::NFM => Some(Resampler::new(
+                rate,
+                1,
+                AUDIO_RATE,
+                3650.,
+                quality::taps(rate, 2700),
+            )),
             _ => None,
         };
         if let Some(filter) = &mut audio {
@@ -674,12 +767,9 @@ impl Channel {
         Self {
             tracker: Default::default(),
             listener: Default::default(),
-            // At 48 kHz the FIR alone cannot resolve a 50 Hz channel.
-            // Four cascaded poles give approximately -3 dB at half-width.
-            narrow_cw: (config.mode == Mode::CW && bw < 100).then(|| {
-                let corner = bw as f32 * 0.5 / (2_f32.powf(0.25) - 1.).sqrt();
-                (1. - (-TAU * corner / rate as f32).exp(), [C::default(); 4])
-            }),
+            noise: None,
+            doppler_hz: 0,
+            narrow_cw: (config.mode == Mode::CW).then(|| Box::new(quality::MorseFilter::new(bw))),
             config: config.clone(),
             blanker: Blanker::default(),
             mixer: Osc::new(-(config.offset as f32 + shift), sample_rate as f32),
@@ -724,8 +814,35 @@ impl Channel {
         } else {
             if config.afc != c.afc {
                 self.tracker = Default::default();
+                self.mixer.step = Osc::rotation(
+                    -(config.offset as f32
+                        + config.mode.shift(config.bandwidth)
+                        + self.doppler_hz as f32),
+                    rate as f32,
+                );
             }
-            if config.morse_wpm != c.morse_wpm || config.adaptive != c.adaptive {
+            if config.agc != c.agc {
+                self.detector.applied_level = 0.;
+            }
+            if config.auto_nr != c.auto_nr
+                || config.adaptive != c.adaptive
+                || config.muted != c.muted
+            {
+                self.noise = None;
+                self.detector.cw_average = Default::default();
+            }
+            if config.sync_am != c.sync_am {
+                self.detector.am = Default::default();
+            }
+            if config.stereo != c.stereo {
+                self.detector.stereo = Default::default();
+            }
+            if config.muted != c.muted
+                || config.auto_notch != c.auto_notch
+                || config.auto_nr != c.auto_nr
+                || config.morse_wpm != c.morse_wpm
+                || config.adaptive != c.adaptive
+            {
                 self.listener = Default::default();
             }
             if config.blanker_db != c.blanker_db {
@@ -745,9 +862,10 @@ impl Channel {
         }
     }
     pub(crate) fn doppler(&mut self, delta: i32) {
+        self.doppler_hz = delta;
         let v = &self.config;
-        let shift = v.offset as f32 + v.mode.shift(v.bandwidth) + delta as f32;
-        self.mixer.step = C::from_polar(1., -TAU * shift / self.channel.input as f32);
+        let shift = v.offset as f32 + v.mode.shift(v.bandwidth) + delta as f32 + self.tracker.hz;
+        self.mixer.step = Osc::rotation(-shift, self.channel.input as f32);
     }
     pub fn assistance(&self) -> (f32, String) {
         (
@@ -799,6 +917,16 @@ impl Channel {
         self.monitor_level
             .unwrap_or_else(|| 10. * self.detector.level.max(1e-15).log10())
     }
+    /// Current audio noise reduction in percent, including automatic changes.
+    pub fn noise_reduction(&self) -> u8 {
+        if self.config.mode == Mode::RAW {
+            0
+        } else if self.config.auto_nr {
+            self.noise.as_ref().map_or(0, |n| n.strength)
+        } else {
+            self.config.adaptive.min(100)
+        }
+    }
     pub fn process(&mut self, input: &[C], out: &mut Vec<Frame>) {
         self.monitor_level = None;
         out.clear();
@@ -811,7 +939,29 @@ impl Channel {
             return;
         }
         out.extend(self.pending.take());
+        let input_rate = self.channel.input as f32;
+        let center = self.config.offset.saturating_add(self.doppler_hz);
+        let base = center as f32;
+        let room =
+            quality::correction_limit(self.channel.input as u32, self.config.bandwidth, center)
+                as f32;
+        if self.config.auto_nr && self.config.mode != Mode::RAW && !self.config.muted {
+            self.noise.get_or_insert_with(|| {
+                let rate = input_rate / (1u32 << self.coarse.len()) as f32;
+                Box::new(crate::spectral::AutoNoise::new(
+                    rate,
+                    self.config.bandwidth,
+                    self.config.mode == Mode::WFM,
+                ))
+            });
+        } else {
+            self.noise = None;
+        }
+        let mut strength = self.noise_reduction();
+        let mut processed = 0;
         let Self {
+            noise,
+            listener,
             blanker,
             mixer,
             coarse,
@@ -840,21 +990,36 @@ impl Channel {
                 };
                 x = y;
             }
+            // Split at observation boundaries, not host buffer boundaries.
+            if let Some(n) = noise
+                && n.push(x)
+            {
+                listener.process(&mut out[processed..], config, strength);
+                processed = out.len();
+                strength = n.strength;
+            }
             channel.push(x, |mut iq| {
-                if let Some((alpha, stages)) = narrow_cw {
-                    for stage in stages {
-                        *stage += (iq - *stage) * *alpha;
-                        iq = *stage;
-                    }
+                if let Some(filter) = narrow_cw {
+                    iq = filter.step(iq);
                 }
-                if config.afc && matches!(config.mode, Mode::NFM | Mode::WFM | Mode::AM) {
-                    iq = tracker.apply(iq, *rate, config.bandwidth);
+                let detected = detector.detect(iq, config, bfo, *rate as f32, strength);
+                if config.afc
+                    && matches!(config.mode, Mode::NFM | Mode::WFM | Mode::AM)
+                    && tracker.observe(
+                        iq,
+                        *rate,
+                        config.bandwidth,
+                        room,
+                        (config.mode != Mode::AM).then(|| detected.re * config.fm_deviation()),
+                    )
+                {
+                    mixer.step = Osc::rotation(-(base + tracker.hz), input_rate);
                 }
-                let detected = detector.detect(iq, config, bfo, *rate as f32);
+
                 if let Some(filter) = audio {
-                    filter.push(detected, |s| out.push(detector.finish(s, config)));
+                    filter.push(detected, |s| out.push(detector.finish(s, config, strength)));
                 } else {
-                    out.push(detector.finish(detected, config));
+                    out.push(detector.finish(detected, config, strength));
                 }
             });
         }
@@ -864,17 +1029,11 @@ impl Channel {
             self.pending = out.pop();
         }
         debug_assert_eq!(out.len(), due);
-        if config.mode != Mode::RAW && (config.adaptive != 0 || config.morse_wpm != 0) {
-            self.listener.process(
-                out,
-                config.adaptive,
-                if config.mode == Mode::CW {
-                    config.morse_wpm
-                } else {
-                    0
-                },
-                config.pitch,
-            );
+        if config.muted {
+            self.listener = Default::default();
+        } else {
+            self.listener
+                .process(&mut out[processed..], config, strength);
         }
     }
 }
@@ -1016,8 +1175,7 @@ pub(crate) struct Tap {
 }
 impl Tap {
     pub(crate) fn doppler(&mut self, delta: i32, rate: u32) {
-        self.mixer.step =
-            C::from_polar(1., -TAU * (self.offset as f32 + delta as f32) / rate as f32);
+        self.mixer.step = Osc::rotation(-(self.offset as f32 + delta as f32), rate as f32);
     }
     /// Real ADC inputs can tune up to Nyquist. Only the positive-frequency
     /// part of the output passband is independent near DC or the band edge.
@@ -1070,12 +1228,14 @@ impl Tap {
     pub(crate) fn process(&mut self, input: &[C], out: &mut Vec<C>) {
         out.clear();
         'sample: for &s in input {
-            let mut x =
-                if self.offset == 0 && self.mixer.step == C::ONE && self.mixer.value == C::ONE {
-                    s
-                } else {
-                    s * self.mixer.tick()
-                };
+            let mut x = if self.offset == 0
+                && self.mixer.step == Complex64::ONE
+                && self.mixer.value == Complex64::ONE
+            {
+                s
+            } else {
+                s * self.mixer.tick()
+            };
             for stage in &mut self.stages {
                 // Emit on the second tick to preserve floor(n / divider).
                 let Some(y) = stage.push(x) else {
@@ -1351,7 +1511,10 @@ fn squelch_latch_and_fade() {
     };
     let mut check = |db: f32, v: &Vfo| {
         d.level = 10f32.powf(db / 10.);
-        d.finish(C::ONE, v);
+        d.power = d.level;
+        // Exercise the latch separately from the audio lookback.
+        d.gate = Default::default();
+        d.finish(C::ONE, v, v.adaptive);
         d.ramp
     };
     assert_eq!(check(-41., &v), 0);

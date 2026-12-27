@@ -124,6 +124,7 @@ def files():
         "tools/macos.py",
         "tools/adapters.py",
         "tools/receiver_check.py",
+        "tools/fidelity.py",
         "drivers/panel.cpp",
         "drivers/bridge.cpp",
         "drivers/rtsa.cpp",

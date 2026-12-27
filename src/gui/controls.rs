@@ -1885,7 +1885,25 @@ impl Radio {
             ui.checkbox(&mut v.fm_follow_bandwidth, "FM deviation follows bandwidth");
         }
         if v.mode != Mode::RAW {
-            ui.add(Slider::new(&mut v.adaptive, 0..=100).text("Adaptive noise reduction"));
+            ui.checkbox(&mut v.auto_nr, "Automatic noise reduction")
+                .on_hover_text("Adjusts from 0 to 65% using the noise around this channel.");
+            if !v.auto_nr {
+                ui.add(
+                    Slider::new(&mut v.adaptive, 0..=100)
+                        .suffix("%")
+                        .text("Noise reduction"),
+                );
+            }
+            if v.mode == Mode::AM {
+                ui.checkbox(&mut v.sync_am, "Synchronous AM");
+            }
+            if matches!(
+                v.mode,
+                Mode::AM | Mode::NFM | Mode::USB | Mode::LSB | Mode::DSB
+            ) {
+                ui.checkbox(&mut v.auto_notch, "Automatic notch")
+                    .on_hover_text("Suppress sustained whistles");
+            }
         }
         if matches!(v.mode, Mode::WFM | Mode::NFM | Mode::AM) {
             ui.checkbox(&mut v.afc, "Automatic frequency correction");

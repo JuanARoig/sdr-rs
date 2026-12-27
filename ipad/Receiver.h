@@ -12,6 +12,9 @@ typedef struct {
     bool automatic, hysteresis, soft;
     uint8_t decoder;
     int16_t dcs;
+    bool sync_am, notch, afc;
+    uint8_t reduction;
+    bool auto_nr;
 } Dial;
 
 typedef struct {

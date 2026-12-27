@@ -1,6 +1,6 @@
 //! SwiftUI calls these functions on the main thread. The engine owns USB,
 //! DSP, recording and playback on its worker. No mapped pointers reach Swift.
-use super::{FFT, receiver};
+use super::{FFT, Mode, receiver};
 use crate::{
     engine::{Control, Event, RunOptions, Session},
     sink::Paths,
@@ -61,6 +61,11 @@ pub struct Dial {
     soft: bool,
     decoder: u8,
     dcs: i16,
+    sync_am: bool,
+    notch: bool,
+    afc: bool,
+    reduction: u8,
+    auto_nr: bool,
 }
 
 impl Dial {
@@ -72,6 +77,12 @@ impl Dial {
         s.tuning.vfos[0].auto_squelch = self.automatic;
         s.tuning.vfos[0].hysteresis = self.hysteresis;
         s.tuning.vfos[0].soft_gate = self.soft;
+        let v = &mut s.tuning.vfos[0];
+        v.sync_am = self.sync_am && self.mode == 2;
+        v.auto_notch = self.notch && matches!(self.mode, 0 | 2..=5);
+        v.afc = self.afc && self.mode <= 2;
+        v.adaptive = self.reduction.min(100);
+        v.auto_nr = self.auto_nr && self.decoder == 0 && v.mode != Mode::RAW;
         use crate::decoder::Kind;
         s.extra.decoder = match self.decoder {
             0 => Kind::Off,
@@ -104,6 +115,9 @@ impl Dial {
             self.secondary_level,
             rate,
         )?;
+        if let Some(second) = s.tuning.vfos.get_mut(1) {
+            second.auto_nr = self.auto_nr && self.decoder == 0 && second.mode != Mode::RAW;
+        }
         Ok(s)
     }
 }
@@ -558,8 +572,38 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
             soft: false,
             decoder: 0,
             dcs: 0,
+            sync_am: false,
+            notch: false,
+            afc: false,
+            reduction: 0,
+            auto_nr: false,
         }
     }
+    let mut automatic = dial(0.5);
+    automatic.auto_nr = true;
+    automatic.reduction = 35;
+    let configured = automatic.settings(Input::Demo, super::RATE).unwrap();
+    let main = &configured.tuning.vfos[0];
+    assert!(main.auto_nr && main.adaptive == 35);
+    automatic.decoder = 2;
+    assert!(
+        !automatic
+            .settings(Input::Demo, super::RATE)
+            .unwrap()
+            .tuning
+            .vfos[0]
+            .auto_nr
+    );
+    automatic.decoder = 0;
+    automatic.mode = 7;
+    assert!(
+        !automatic
+            .settings(Input::Demo, super::RATE)
+            .unwrap()
+            .tuning
+            .vfos[0]
+            .auto_nr
+    );
     fn until(out: &mut Readout, ready: impl Fn(&Readout) -> bool) {
         let start = Instant::now();
         loop {
@@ -641,6 +685,11 @@ fn saved_scan_replays_the_actual_offset_even_after_adjustment() -> Result<()> {
         soft: false,
         decoder: 0,
         dcs: 0,
+        sync_am: false,
+        notch: false,
+        afc: false,
+        reduction: 0,
+        auto_nr: false,
     };
     let rate = super::RATE;
     let mut capture = receiver(99_900_000, 1, 0.4, -1, Input::Demo)?;
@@ -767,6 +816,11 @@ fn aircraft_rate_is_opt_in() {
         soft: false,
         decoder: 1,
         dcs: 0,
+        sync_am: false,
+        notch: false,
+        afc: false,
+        reduction: 0,
+        auto_nr: false,
     };
     let s = d.settings(Input::Rtl, 2000000).unwrap();
     assert_eq!(s.source.rate, 2000000);

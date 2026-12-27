@@ -8,79 +8,91 @@ pub(crate) struct Tracker {
     previous: C,
     residual: C,
     power: f32,
+    deviation: f64,
     n: u32,
     pub hz: f32,
-    phase: f32,
-    rot: C,
 }
 impl Tracker {
-    pub fn apply(&mut self, x: C, rate: u32, bw: u32) -> C {
-        if self.rot == C::ZERO {
-            self.rot = C::ONE;
-        }
-        let z = x * self.rot;
-        self.phase = (self.phase - self.hz * TAU / rate as f32) % TAU;
-        self.rot = C::from_polar(1., self.phase);
-        self.residual += z * self.previous.conj();
-        self.previous = z;
-        self.power += z.norm_sqr();
+    // Estimate residual rotation after filtering. Apply corrections at
+    // the upstream mixer, preserving phase, once per observation window.
+    pub fn observe(&mut self, x: C, rate: u32, bw: u32, room: f32, fm_hz: Option<f32>) -> bool {
+        self.residual += x * self.previous.conj();
+        self.previous = x;
+        self.power += x.norm_sqr();
         self.n += 1;
-        if self.n >= rate / 10 {
-            if self.power > 1e-7 && self.residual.norm() > 0.45 * self.power {
-                let error = self.residual.arg() * rate as f32 / TAU;
-                let bound = (bw as f32 * 0.3).min(18000.);
-                self.hz = (self.hz + error * 0.24).clamp(-bound, bound);
-            }
-            self.residual = C::ZERO;
-            self.power = 0.;
-            self.n = 0;
+        if let Some(f) = fm_hz {
+            self.deviation += f as f64;
         }
-        z
+        if self.n < rate / if fm_hz.is_some() { 5 } else { 20 } {
+            return false;
+        }
+        let corr = self.residual.norm() / self.power.max(1e-15);
+        // FM carries programme information in the phase. Averaging phasors
+        // biases the estimate toward loud excursions and multipath fades.
+        let error = if fm_hz.is_some() {
+            (self.deviation / self.n as f64) as f32
+        } else {
+            self.residual.arg() * rate as f32 / TAU
+        };
+        self.deviation = 0.;
+        let strong = self.power > self.n as f32 * 1e-12;
+        self.residual = C::ZERO;
+        self.power = 0.;
+        self.n = 0;
+        let width = std::f32::consts::PI * bw as f32 / rate as f32;
+        let background = width.sin() / width.max(1e-6);
+        // At high broadcast modulation the one-sample correlation drops
+        // even on a clean signal. Keep a margin over band-limited noise.
+        let margin = if fm_hz.is_some() && rate >= 240000 {
+            0.16
+        } else {
+            0.45
+        };
+        // Reject uncorrelated samples, filtered noise and carriers outside
+        // the acquisition range instead of walking to the edge of a channel.
+        if !strong
+            || corr < margin + (1. - margin) * background.max(0.)
+            || (self.hz + error).abs() > room + 1.
+        {
+            return false;
+        }
+        if error.abs() < (bw as f32 * 0.0003).max(0.5) {
+            return false;
+        }
+        self.hz = (self.hz + error * 0.35).clamp(-room, room);
+        true
     }
 }
 
-// Normalized least-mean-squares predictor. A short delay decorrelates broadband noise.
-#[derive(Default)]
-struct Predictor {
-    history: [f32; 32],
-    weights: [f32; 24],
-    pos: usize,
-}
-impl Predictor {
-    fn sample(&mut self, x: f32, blend: f32) -> f32 {
-        self.history[self.pos] = x;
-        let mut y = 0.;
-        let mut energy = 0.00001;
-        for (i, w) in self.weights.iter().enumerate() {
-            let a = self.history[(self.pos + 32 - 5 - i) % 32];
-            energy += a * a;
-            y += a * w;
-        }
-        let step = 0.12 * (x - y) / energy;
-        for (i, w) in self.weights.iter_mut().enumerate() {
-            *w = (*w * 0.99999 + step * self.history[(self.pos + 32 - 5 - i) % 32]).clamp(-2., 2.);
-        }
-        self.pos = (self.pos + 1) % 32;
-        (x + (y - x) * blend).clamp(-1., 1.)
-    }
-}
 #[derive(Default)]
 pub(crate) struct Listen {
-    filters: [Predictor; 2],
     decoder: Morse,
+    spectral: Option<Box<crate::spectral::Enhancer>>,
 }
 impl Listen {
-    pub fn process(&mut self, out: &mut [Frame], strength: u8, cw: u8, pitch: u32) {
-        for f in out {
-            if cw != 0 {
-                self.decoder
-                    .sample((f[0] + f[1]) * 0.5, pitch, cw.clamp(5, 50));
-            }
-            if strength > 0 {
-                for (x, p) in f.iter_mut().zip(&mut self.filters) {
-                    *x = p.sample(*x, strength.min(100) as f32 * 0.01);
+    pub fn process(&mut self, out: &mut [Frame], v: &crate::dsp::Vfo, strength: u8) {
+        use crate::dsp::Mode;
+        let voice_top = match v.mode {
+            Mode::RAW => return,
+            Mode::CW => {
+                if v.morse_wpm != 0 {
+                    for f in out {
+                        self.decoder
+                            .sample((f[0] + f[1]) * 0.5, v.pitch, v.morse_wpm.clamp(5, 50));
+                    }
                 }
+                return;
             }
+            Mode::WFM => None,
+            Mode::DSB => Some(crate::spectral::dsb_top(v.bandwidth)),
+            _ => Some(crate::spectral::VOICE_TOP),
+        };
+        let notch = v.auto_notch && voice_top.is_some();
+        if v.auto_nr || strength != 0 || notch {
+            let e = self
+                .spectral
+                .get_or_insert_with(|| Box::new(crate::spectral::Enhancer::new(v.auto_nr)));
+            e.process(out, strength, notch, voice_top, v.mode == Mode::WFM);
         }
     }
     pub fn text(&self) -> &str {
@@ -140,10 +152,16 @@ impl Morse {
     }
 }
 #[test]
-fn tone_lock_morse_and_adaptation() {
+fn tone_lock_and_morse() {
     let mut t = Tracker::default();
     for i in 0..144000 {
-        t.apply(C::from_polar(1., TAU * i as f32 / 96.), 48000, 12000);
+        t.observe(
+            C::from_polar(1., TAU * (500. - t.hz) * (i % 2400) as f32 / 48000.),
+            48000,
+            12000,
+            6000.,
+            None,
+        );
     }
     assert!((t.hz - 500.).abs() < 4.);
     let mut m = Morse::default();
@@ -161,14 +179,4 @@ fn tone_lock_morse_and_adaptation() {
         }
     }
     assert_eq!(m.text, "SOS");
-    let mut p = Predictor::default();
-    let mut err = 0.;
-    let mut seed = 1u32;
-    for i in 0..48000 {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let a = 0.4 * (i as f32 * 0.12).sin();
-        let x = a + (seed as i32 as f32) * 1e-10;
-        err += (p.sample(x, 0.8) - a).powi(2) - (x - a).powi(2);
-    }
-    assert!(err < -100.);
 }

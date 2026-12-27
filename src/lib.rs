@@ -32,6 +32,7 @@ pub mod schedule;
 mod signals;
 pub mod sink;
 pub mod source;
+mod spectral;
 mod spyserver;
 pub mod stream;
 #[cfg(any(feature = "gui", target_os = "ios", test))]

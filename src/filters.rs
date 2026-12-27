@@ -9,6 +9,8 @@ const IF_WEIGHT: u32 = 24;
 pub(crate) struct Blanker {
     mean: f32,
     run: u8,
+    last: C,
+    rotation: C,
 }
 impl Blanker {
     /// Exclude impulses from the running reference. Reacquire a sustained
@@ -17,13 +19,21 @@ impl Blanker {
         let p = sample.norm_sqr();
         if self.mean > 0. && p > ratio * self.mean && self.run < BLANK_LIMIT {
             self.run += 1;
-            return C::ZERO;
+            // Continue the local phase through very short impulses. Taper
+            // longer gaps to silence instead of inventing a sustained tone.
+            self.last *= self.rotation;
+            return self.last * (1. - self.run as f32 / BLANK_LIMIT as f32);
         }
         if self.mean == 0. || self.run == BLANK_LIMIT {
             self.mean = p;
         } else {
             self.mean += (p - self.mean) / 1024.;
         }
+        let d = sample * self.last.conj();
+        if self.run == 0 && d.norm_sqr() > 1e-24 {
+            self.rotation = d / d.norm();
+        }
+        self.last = sample;
         self.run = 0;
         sample
     }
@@ -221,10 +231,11 @@ mod tests {
     fn blanker_ignores_an_impulse_and_recovers_after_a_level_step() {
         let mut b = Blanker::default();
         assert_eq!(b.push(C::ONE, 10.), C::ONE);
-        assert_eq!(b.push(C::ONE * 50., 10.), C::ZERO);
+        assert_eq!(b.push(C::ONE, 10.), C::ONE);
+        assert!(b.push(C::ONE * 50., 10.).re > 0.9);
         assert_eq!(b.push(C::ONE, 10.), C::ONE);
         for _ in 0..16 {
-            assert_eq!(b.push(C::ONE * 4., 10.), C::ZERO);
+            assert!(b.push(C::ONE * 4., 10.).norm() < 1.);
         }
         assert_eq!(b.push(C::ONE * 4., 10.), C::ONE * 4.);
     }

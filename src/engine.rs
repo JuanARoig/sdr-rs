@@ -47,6 +47,7 @@ impl Tuning {
             offset,
             route: crate::dsp::Route::Silent,
             auxiliary: true,
+            auto_nr: false,
             ..Default::default()
         });
         self.vfos.len()

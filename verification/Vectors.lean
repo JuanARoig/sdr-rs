@@ -1,3 +1,4 @@
+import Radio.Fidelity
 import Radio.Field
 import Radio.Mobile
 import Radio.Signals
@@ -14,6 +15,36 @@ open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 open Radio.ReceiverTools
 open Radio.ReceiverState
 def main : IO Unit := do
+  for rate in [0,48000,96000,240000,512000,1024000,2048000,61440000] do
+    for bw in [0,50,100,760,2700,10000,12500,180000,250000] do
+      for off in [0,1024,245000,1000000] do
+        IO.println s!"design {rate} {bw} {off} {Radio.Fidelity.taps rate bw} {Radio.Fidelity.bound rate bw off}"
+  for n in [1,3,15,64] do
+    for output in [1,3,64,48000,240000] do
+      for c in [0,output/2,output-1] do
+        let p := Radio.Fidelity.phase c output n
+        IO.println s!"phaseBank {c} {output} {n} {p.1} {p.2}"
+  for old in [0:386] do
+    for rising in [true,false] do
+      let level := min old 120
+      IO.println s!"dspHold {old} {rising} {Radio.Fidelity.hold old rising} {level} {Radio.Fidelity.age level rising}"
+  for q in [0:65] do
+    for m in [0, 8*q-1, 8*q, 8*q+1, 1024] do
+      IO.println s!"fmBackground {m} {q} {Radio.Fidelity.fmBackground m q}"
+  for old in [0:66] do
+    for db in [0:61] do
+      IO.println s!"autoStrength {old} {db} {Radio.Fidelity.autoStrength old db}"
+  for w in [0:256] do
+    IO.println s!"pilotScale {w} {Radio.Fidelity.pilotScale w}"
+    IO.println s!"cwSpan {w} {Radio.Fidelity.cwSpan w}"
+  for e in [0,1,6,40,100,512,1000] do
+    for f in [0,1,6,40] do
+      let t := max e f
+      let lo := max (100*f) (97*t)
+      for old in [0,lo-1,lo,lo+1,100*t,103*t,103*t+1,200000] do
+        IO.println s!"stableLevel {old} {e} {f} {Radio.Fidelity.stableLevel old e f}"
+  for width in [0,1,100,374,375,376,5399,5400,5437,5438,7200,46000,2^32-1] do
+    IO.println s!"dsbTop {width} {Radio.Fidelity.dsbTop width}"
   for v in [0:8192] do
     IO.println s!"squawk {v} {Radio.Field.identityCode v}"
   for x in [0:256] do

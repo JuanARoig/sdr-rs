@@ -12,7 +12,7 @@ A software-defined radio receiver written in Rust, based on [SDR++](https://gith
 
 ## Features
 
-Listen to AM, FM, sideband and CW. Scan a frequency range or your bookmarks, hold a channel or skip it. Record audio or raw I/Q and save clips from instant replay.
+Listen to AM, FM, sideband and CW. [Automatic noise reduction](docs/v0.24.0.md) adjusts to changing reception. Scan a frequency range or your bookmarks, hold a channel or skip it. Record audio or raw I/Q and save clips from instant replay.
 
 Scan all seven NOAA Weather Radio channels and tune to the strongest signal. The experimental SAME decoder reads weather alert headers. Use official sources for warnings.
 
@@ -29,7 +29,7 @@ On iPad, follow the [RTLBridge setup](ipad/README.md). For desktop and Android f
 
 Leave **Bias tee** off unless your equipment accepts DC power through the antenna cable.
 
-We tested v0.23.0 with a Nooelec NESDR SMArt v5 over USB on a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) and an [11-inch M4 iPad Pro](ipad/README.md#tests). Both played 99.9 FM clearly and tracked aircraft via ADS-B at 1090 MHz. We also tested spectrum measurements, waterfall timestamps, watchlists and altitude filters.
+We tested v0.24.0 with a Nooelec NESDR SMArt v5 over USB on a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) and an [11-inch M4 iPad Pro](ipad/README.md#tests). Both played KISS99.9 clearly with automatic noise reduction on. On the iPad, switching it on reduced hiss without muffling the sound.
 
 ## Build from source
 
@@ -46,6 +46,8 @@ Install stable Rust and the [desktop dependencies](docs/v0.10.0.md#desktop-build
 [Tracking, reports and DCS](docs/v0.22.0.md)
 
 [Spectrum measurements, antenna comparison and recording markers](docs/v0.23.0.md)
+
+[Signal processing and receiver tests](docs/v0.24.0.md)
 
 [Plugins](docs/plugins.md)
 

@@ -350,3 +350,6 @@ fn dcs_rejects_unmatched_nfm_and_recovers_audio() {
         }
     }
 }
+
+#[path = "dsp/fidelity.rs"]
+mod fidelity;

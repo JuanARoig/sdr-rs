@@ -29,6 +29,11 @@ final class Receiver: ObservableObject {
   static let decoders = ["Off", "ADS-B (1090 MHz)", "Weather alerts (SAME)", "AIS", "APRS", "SSTV (Robot 36 FM)", "Dual AIS"]
   @Published var decoder: UInt8 = 0
   @Published var dcs: Int16 = 0
+  @Published var synchronousAM = false
+  @Published var notch = false
+  @Published var afc = false
+  @Published var autoReduction = true
+  @Published var reduction = 0.0
   @Published var decoded = ""
   @Published var plot: CGImage?
   @Published var peakSnap = false
@@ -111,7 +116,9 @@ final class Receiver: ObservableObject {
   var dial: Dial {
     Dial(hz: UInt32(hz), mode: UInt32(mode), replay_center: UInt32(center), volume: muted ? 0 : Float(volume), gain: Int32(gain),
          relative: Int32(secondaryOffset), secondary_mode: second ? UInt32(secondaryMode) : UInt32.max,
-         secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder, dcs: dcs)
+         secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder, dcs: dcs,
+         sync_am: synchronousAM, notch: notch, afc: afc, reduction: UInt8(reduction),
+         auto_nr: autoReduction)
   }
   var status: String {
     if state == 1 { return "Opening" }
@@ -469,6 +476,20 @@ struct ReceiverView: View {
           }.labelsHidden().pickerStyle(.menu)
         }.disabled(rx.scanning)
       }
+      if rx.mode != 7 && rx.decoder == 0 {
+        DisclosureGroup("Signal processing") {
+          if rx.mode == 2 { Toggle("Synchronous AM", isOn: $rx.synchronousAM) }
+          if rx.mode <= 2 { Toggle("Automatic frequency correction", isOn: $rx.afc) }
+          if rx.mode == 0 || (2...5).contains(rx.mode) {
+            Toggle("Automatic notch", isOn: $rx.notch)
+          }
+          Toggle("Automatic noise reduction", isOn: $rx.autoReduction)
+          if !rx.autoReduction {
+            LabeledContent("Noise reduction", value: "\(Int(rx.reduction))%")
+            Slider(value: $rx.reduction, in: 0...100, step: 5)
+          }
+        }.disabled(rx.scanning)
+      }
       Toggle("Snap to peak", isOn: $rx.peakSnap)
       Toggle("Squelch hysteresis (3 dB)", isOn: $rx.hysteresis).disabled(rx.scanning)
       Toggle("Fade squelch (5 ms)", isOn: $rx.soft).disabled(rx.scanning)
@@ -582,6 +603,11 @@ struct ReceiverView: View {
     livePanel
       .onChange(of: rx.automatic) { rx.adjust() }
       .onChange(of: rx.hysteresis) { rx.adjust() }
+      .onChange(of: rx.synchronousAM) { rx.adjust() }
+      .onChange(of: rx.notch) { rx.adjust() }
+      .onChange(of: rx.afc) { rx.adjust() }
+      .onChange(of: rx.autoReduction) { rx.adjust() }
+      .onChange(of: rx.reduction) { rx.adjust() }
       .onChange(of: rx.dcs) { rx.adjust() }
       .onChange(of: rx.soft) { rx.adjust() }
       .onChange(of: rx.mode) { _, m in

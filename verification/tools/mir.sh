@@ -20,6 +20,7 @@ extract_mir default --lib --crate-type rlib
 extract_mir cli --bin sdr-rs
 extract_mir headless --bin sdr-rs --no-default-features
 extract_mir dsp --test dsp
+extract_mir fidelity --example fidelity
 extract_mir io --test io
 extract_mir plugin --example attenuate
 extract_mir audio_plugin --example channel_gain

@@ -138,6 +138,27 @@ struct Args {
     /// Use the AM carrier for automatic gain.
     #[arg(long)]
     carrier_agc: bool,
+    /// Enable automatic audio leveling for broadcast FM.
+    #[arg(long, conflicts_with = "no_audio_agc")]
+    wfm_agc: bool,
+    /// Disable automatic audio leveling.
+    #[arg(long)]
+    no_audio_agc: bool,
+    /// AM audio leveling instead of carrier tracking.
+    #[arg(long, conflicts_with = "carrier_agc")]
+    am_audio_agc: bool,
+    /// Track the carrier for synchronous AM, falling back on the envelope.
+    #[arg(long)]
+    sync_am: bool,
+    /// Suppress sustained whistles on voice channels.
+    #[arg(long)]
+    auto_notch: bool,
+    /// Correct small carrier offsets before channel filtering.
+    #[arg(long)]
+    afc: bool,
+    /// Audio noise reduction. Use auto, off or a percentage from 0 to 100.
+    #[arg(long, default_value="auto", value_parser=parse_reduction)]
+    audio_nr: Reduction,
     #[arg(long, default_value = "north-america")]
     region: sdr_rs::rds::Region,
     #[arg(long,default_value_t=25./48.)]
@@ -237,6 +258,25 @@ struct Args {
     #[arg(long)]
     config: Option<PathBuf>,
 }
+#[derive(Clone, Copy)]
+enum Reduction {
+    Auto,
+    Manual(u8),
+}
+
+fn parse_reduction(value: &str) -> Result<Reduction, String> {
+    if value.eq_ignore_ascii_case("auto") {
+        return Ok(Reduction::Auto);
+    }
+    if value.eq_ignore_ascii_case("off") {
+        return Ok(Reduction::Manual(0));
+    }
+    match value.parse::<u8>() {
+        Ok(n @ 0..=100) => Ok(Reduction::Manual(n)),
+        _ => Err("Use auto, off or a percentage from 0 to 100".into()),
+    }
+}
+
 fn parse_tone(s: &str) -> Result<u16, String> {
     if s.eq_ignore_ascii_case("any") {
         return Ok(sdr_rs::filters::ANY_TONE);
@@ -393,7 +433,16 @@ fn main() -> Result<()> {
         decay_ms: a.decay_ms,
         rds_region: a.region,
         decode_rds: !a.no_rds,
-        carrier_agc: a.carrier_agc,
+        carrier_agc: a.carrier_agc || !a.am_audio_agc,
+        agc: !a.no_audio_agc && (a.mode != Mode::WFM || a.wfm_agc),
+        sync_am: a.sync_am,
+        auto_notch: a.auto_notch,
+        afc: a.afc,
+        auto_nr: matches!(a.audio_nr, Reduction::Auto),
+        adaptive: match a.audio_nr {
+            Reduction::Auto => 0,
+            Reduction::Manual(n) => n,
+        },
         route: a.route,
         output: a.output,
         ..Default::default()
@@ -407,7 +456,9 @@ fn main() -> Result<()> {
             mode,
             bandwidth: mode.bandwidth(),
             offset: offset.parse()?,
-            ..Default::default()
+            auto_nr: vfos[0].auto_nr,
+            adaptive: vfos[0].adaptive,
+            ..Vfo::for_mode(mode)
         });
     }
     let tuning = Tuning {
@@ -624,4 +675,21 @@ fn main() -> Result<()> {
             }
         }
     }
+}
+
+#[test]
+fn audio_reduction_accepts_auto_off_and_legacy_percentages() {
+    assert!(matches!(
+        Args::try_parse_from(["sdr-rs"]).unwrap().audio_nr,
+        Reduction::Auto
+    ));
+    let parse =
+        |value| Args::try_parse_from(["sdr-rs", "--audio-nr", value]).map(|args| args.audio_nr);
+    assert!(matches!(parse("Auto"), Ok(Reduction::Auto)));
+    assert!(matches!(parse("off"), Ok(Reduction::Manual(0))));
+    assert!(matches!(parse("0"), Ok(Reduction::Manual(0))));
+    assert!(matches!(parse("65"), Ok(Reduction::Manual(65))));
+    assert!(matches!(parse("100"), Ok(Reduction::Manual(100))));
+    assert!(parse("101").is_err());
+    assert!(parse("-1").is_err());
 }

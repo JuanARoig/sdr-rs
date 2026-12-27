@@ -88,7 +88,7 @@ fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<
         bandwidth: mode.bandwidth(),
         volume,
         muted: volume == 0.,
-        ..Default::default()
+        ..Vfo::for_mode(mode)
     };
     settings.validate()?;
     Ok(settings)
@@ -149,7 +149,7 @@ fn secondary(
         bandwidth: mode.bandwidth(),
         volume: level,
         muted: level == 0.,
-        ..Default::default()
+        ..Vfo::for_mode(mode)
     };
     ensure!(
         channel.in_capture(rate),
@@ -268,6 +268,7 @@ mod model_comparison {
         let mut signals = 0;
         let mut mobile = 0;
         let mut field = [0; 7];
+        let mut fidelity = [0; 9];
         let mut tracking = [0; 11];
         let mut transitions = [0; 6];
         let (mut rates, mut returns) = (0, 0);
@@ -284,6 +285,74 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "design" => {
+                    use crate::dsp::quality;
+                    assert_eq!(quality::taps(n(1) as u32, n(2) as u32), n(4) as usize);
+                    assert_eq!(
+                        quality::correction_limit(n(1) as u32, n(2) as u32, n(3) as i32),
+                        n(5) as u32
+                    );
+                    fidelity[0] += 1;
+                }
+                "phaseBank" => {
+                    assert_eq!(
+                        crate::dsp::quality::phase_index(n(1), n(2), n(3) as usize),
+                        (n(4) as usize, n(5))
+                    );
+                    fidelity[1] += 1;
+                }
+                "dspHold" => {
+                    assert_eq!(
+                        crate::dsp::quality::gate_hold(n(1) as usize, v[2] == "true"),
+                        n(3) as usize
+                    );
+                    assert_eq!(
+                        crate::spectral::notch_age(n(4) as u16, v[2] == "true"),
+                        n(5) as u16
+                    );
+                    fidelity[2] += 1;
+                }
+                "fmBackground" => {
+                    assert_eq!(
+                        crate::spectral::fm_background(n(1) as f32, n(2) as f32),
+                        n(3) as f32,
+                        "{row}"
+                    );
+                    fidelity[8] += 1;
+                }
+                "pilotScale" => {
+                    assert_eq!(
+                        crate::dsp::quality::pilot_scale(n(1) as u8),
+                        n(2) as u16,
+                        "{row}"
+                    );
+                    fidelity[7] += 1;
+                }
+                "autoStrength" => {
+                    assert_eq!(
+                        crate::spectral::auto_strength(n(1) as u8, n(2) as u8),
+                        n(3) as u8,
+                        "{row}"
+                    );
+                    fidelity[6] += 1;
+                }
+                "dsbTop" => {
+                    assert_eq!(crate::spectral::dsb_top(n(1) as u32), n(2) as usize);
+                    fidelity[5] += 1;
+                }
+                "cwSpan" => {
+                    assert_eq!(crate::dsp::quality::cw_span(n(1) as u8), n(2) as u16);
+                    fidelity[3] += 1;
+                }
+                "stableLevel" => {
+                    let level = crate::dsp::quality::stable_level(
+                        n(1) as f32 / 100.,
+                        n(2) as f32,
+                        n(3) as f32,
+                    );
+                    assert_eq!((level * 100.).round() as u64, n(4), "{row}");
+                    fidelity[4] += 1;
+                }
                 "squawk" => {
                     assert_eq!(
                         crate::signals::ads::squawk(n(1) as u32),
@@ -829,6 +898,8 @@ mod model_comparison {
         assert_eq!(receiver_tools, 356);
         assert_eq!(signals, 271);
         assert_eq!(mobile, 188);
+        assert_eq!(fidelity, [288, 60, 772, 256, 224, 13, 4026, 256, 325]);
+        println!("matched Lean: {} DSP cases", fidelity.iter().sum::<usize>());
         assert_eq!(field, [8192, 768, 80, 150, 49, 50, 160]);
         println!(
             "matched Lean: {} field and recording cases",
