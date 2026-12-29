@@ -166,7 +166,10 @@ fn restart_reuses_queue_and_discards_every_old_submission() {
     rx.start().wait().unwrap();
     rx.next_block(None).wait().unwrap().unwrap();
     assert_eq!(control.state.bulk_in_count.load(Ordering::SeqCst), 1);
-    assert_eq!(rx.current_stats().buffers_discarded_on_restart, 8);
+    assert_eq!(
+        rx.current_stats().buffers_discarded_on_restart,
+        crate::protocol::TRANSFER_COUNT as u64
+    );
 }
 
 #[test]
@@ -287,4 +290,16 @@ fn canceled_configuration_invalidates_reads_and_full_retry_recovers() {
     rx.stop().wait().unwrap();
     rx.start().wait().unwrap();
     assert!(rx.next_block(None).wait().unwrap().is_some());
+}
+
+#[test]
+fn receive_queue_keeps_capacity_and_whole_usb_packets() {
+    let count = crate::protocol::TRANSFER_COUNT;
+    assert_eq!(DEFAULT_BUFFER_SIZE * count, 1 << 20);
+    assert_eq!(DEFAULT_BUFFER_SIZE % 512, 0);
+    let milliseconds = DEFAULT_BUFFER_SIZE / 2 / 1024;
+    assert_eq!(
+        milliseconds,
+        if cfg!(target_os = "android") { 64 } else { 16 }
+    );
 }

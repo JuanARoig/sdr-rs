@@ -1,7 +1,7 @@
 //! Keep the real-time audio callbacks allocation-free and independent of the UI.
 use crate::{
-    dsp::{AUDIO_RATE, Frame},
-    source::Source,
+    dsp::{AUDIO_RATE, Frame, quality::rtl_reserve},
+    source::{Input, Source, SourceConfig},
 };
 use anyhow::{Context, Result, bail, ensure};
 use cpal::{
@@ -168,11 +168,16 @@ pub fn output_rates(name: &str) -> Result<Vec<u32>> {
     }
     Ok(rates.into_iter().collect())
 }
+
 impl Speaker {
     pub fn open() -> Result<Self> {
-        Self::open_for_source(false, "", None)
+        Self::open_for_source(None, "", None)
     }
-    pub(crate) fn open_for_source(live: bool, name: &str, preferred: Option<u32>) -> Result<Self> {
+    pub(crate) fn open_for_source(
+        source: Option<&SourceConfig>,
+        name: &str,
+        preferred: Option<u32>,
+    ) -> Result<Self> {
         let device = output_device(name)?;
         let default = device.default_output_config()?;
         // Prefer the DSP's native rate where supported by Android's mixer.
@@ -217,9 +222,12 @@ impl Speaker {
         // Mobile mixers can request several output blocks in quick succession.
         // Reserve 250 ms at startup and leave the same space for USB bursts.
         let rate = cfg.sample_rate.0 as usize;
-        let (capacity, prefill) = if cfg!(any(target_os = "android", target_os = "ios")) {
+        let mobile = cfg!(any(target_os = "android", target_os = "ios"));
+        let (capacity, prefill) = if mobile {
             let reserve = rate / 4;
             (2 * reserve, reserve)
+        } else if let Some(s) = source.filter(|s| s.kind == Input::Rtl) {
+            (rate / 4, rtl_reserve(rate, s.rate))
         } else {
             (rate / 4, 0)
         };
@@ -235,7 +243,7 @@ impl Speaker {
         };
         stream.play()?;
         Ok(Self {
-            clock: (live && prefill > 0).then(|| ClockMatch::new(prefill)),
+            clock: (mobile && source.is_some()).then(|| ClockMatch::new(prefill)),
             _stream: stream,
             queue,
             rate: cfg.sample_rate.0,
@@ -534,5 +542,62 @@ mod tests {
         assert_eq!(out, [45056, 32768]);
         assert_eq!(tx.occupied_len(), 0);
         assert_eq!(state.missing.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_rtl_reserve_survives_a_late_transfer() {
+    for rate in [44100, 48000, 96000] {
+        let target = rtl_reserve(rate, 1_024_000);
+        assert_eq!(target, rate * 3 / 50);
+        let (mut tx, rx) = HeapRb::new(rate / 4).split();
+        let mut playback = Playback::new(rx, target);
+        let state = PlaybackState::default();
+        let incoming = vec![[0.125; 2]; rate * 16 / 1000];
+        let mut buf = vec![0f32; rate * 16 / 1000 * 2];
+        for i in 0..100 {
+            let count = match i {
+                // Three 16 ms deliveries arrive late, then catch up together.
+                30..=32 => 0,
+                33 => 4,
+                _ => 1,
+            };
+            for _ in 0..count {
+                assert_eq!(tx.push_slice(&incoming), incoming.len());
+            }
+            playback.render(&mut buf, 2, &state);
+            assert!(buf.iter().all(|x| *x == if i < 3 { 0. } else { 0.125 }));
+        }
+        assert_eq!(state.missing.load(Ordering::Relaxed), 0);
+        assert_eq!(state.played.load(Ordering::Relaxed), 97 * incoming.len());
+    }
+    assert_eq!(rtl_reserve(48000, 240000), 6000);
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_rtl_prefill_covers_delayed_usb_with_fractional_callbacks() {
+    // Replay a 53 ms gap on a 44.1 kHz device requesting 512 frames
+    // every 11.6 ms. Sweep the phase of the audio clock against USB.
+    let rate = 44100;
+    for phase in (0..512).step_by(16) {
+        let (mut tx, rx) = HeapRb::new(rate / 4).split();
+        let mut playback = Playback::new(rx, rtl_reserve(rate, 1_024_000));
+        let state = PlaybackState::default();
+        let mut delivered = 0;
+        let mut buf = [0.; 1024];
+        for tick in (phase..rate * 2).step_by(512) {
+            let ms = tick * 1000 / rate;
+            let arrivals = if (960..1013).contains(&ms) { 960 } else { ms };
+            let samples = (arrivals / 16) * 16 * rate / 1000;
+            while delivered < samples {
+                tx.try_push([0.25; 2]).unwrap();
+                delivered += 1;
+            }
+            playback.render(&mut buf, 2, &state);
+        }
+        assert!(state.played.load(Ordering::Relaxed) > rate);
+        assert_eq!(state.missing.load(Ordering::Relaxed), 0, "phase {phase}");
     }
 }

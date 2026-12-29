@@ -708,7 +708,9 @@ impl Radio {
                 "Near full scale {} I/Q pairs   reported lost {}",
                 h.clipped, h.lost_iq
             ));
-            if h.clipped > self.samples / 1000 {
+            if let Some(db) = h.auto_gain {
+                ui.small(format!("Auto tuner gain {db:.1} dB"));
+            } else if h.clipped > self.samples / 1000 {
                 ui.small("Possible clipping. Reduce tuner gain.");
             }
             ui.label(format!(

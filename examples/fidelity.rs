@@ -61,12 +61,14 @@ fn score(
     limit: usize,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(data.len() >= 48000, "Need 1 s of audio");
-    let mut fft = FftPlanner::new();
+    // Keep the measurement floor below the receiver residual. The input
+    // and output samples are still f32, only the meter uses f64.
+    let mut fft = FftPlanner::<f64>::new();
     let plan = fft.plan_fft_forward(48000);
     let spectrum = |ch: usize| {
         let mut buf = data[data.len() - 48000..]
             .iter()
-            .map(|frame| C::new(frame[ch], 0.))
+            .map(|frame| rustfft::num_complex::Complex64::new(f64::from(frame[ch]), 0.))
             .collect::<Vec<_>>();
         plan.process(&mut buf);
         buf
@@ -83,14 +85,14 @@ fn score(
         .enumerate()
         .filter(|(i, _)| i + 50 != hz)
         .map(|(_, v)| v.norm_sqr())
-        .sum::<f32>();
+        .sum::<f64>();
     let outside = a[50..=limit]
         .iter()
         .enumerate()
         .filter(|(i, _)| (i + 50).abs_diff(hz) > 5)
         .map(|(_, v)| v.norm_sqr())
-        .sum::<f32>();
-    let db = |x: f32| 10. * (target / x.max(1e-20)).log10();
+        .sum::<f64>();
+    let db = |x: f64| 10. * (target / x.max(1e-20)).log10();
     println!(
         "{name:21} tone/residual {:6.1} dB  outside 5 Hz {:6.1} dB{}",
         db(other),

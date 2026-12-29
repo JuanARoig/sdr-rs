@@ -64,6 +64,16 @@ def bindings(root):
     )
     bins = int(one(root / "ipad/Receiver.h", r"^\s*float bins\[(\d+)\];\s*$"))
 
+    # A 19 kHz pilot repeats after 48 frames at 48 kHz. Quantize
+    # each tap before grouping to match the Rust cross-check exactly.
+    fir = root / "src/dsp/broadcast.rs"
+    body = one(fir, r"^pub\(crate\) const TAPS: \[f64; LENGTH\] = \[([^]]+)\];")
+    coeff = [float(x) for x in body.strip().removesuffix(",").split(",")]
+    if len(coeff) != 257:
+        raise ValueError("Unexpected FM audio filter length")
+    fixed = [round(x * 10**12) for x in coeff]
+    groups = [sum(fixed[i::48]) for i in range(48)]
+
     # Each proposition has independent sides. Do not copy the expected values
     # from the declaration being checked, or weaken the bounds to fit new inputs.
     return (
@@ -73,6 +83,8 @@ import Radio.Ipad
 
 namespace Radio.Bindings
 open Radio.Tables
+
+def pilotGroups : List Int := {groups}
 
 def receiverModes : List Mode := {rust}
 def ipadModes : List Mode := {names}

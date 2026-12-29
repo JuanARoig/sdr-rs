@@ -57,7 +57,7 @@
   [
     "desktopScanAttribution",
     "desktop",
-    "fn tools::<impl at src/gui/tools.rs:755:1: 755:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:757:1: 757:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -68,7 +68,7 @@
   [
     "desktopBookmarkAttribution",
     "desktop",
-    "fn tools::<impl at src/gui/tools.rs:755:1: 755:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:757:1: 757:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -145,7 +145,7 @@
   [
     "androidScanAttribution",
     "android",
-    "fn tools::<impl at src/gui/tools.rs:755:1: 755:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:757:1: 757:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -156,7 +156,7 @@
   [
     "androidBookmarkAttribution",
     "android",
-    "fn tools::<impl at src/gui/tools.rs:755:1: 755:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:757:1: 757:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -211,7 +211,7 @@
   [
     "desktopCaptureBeforeMix",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:716:1: 716:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:768:1: 768:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -244,7 +244,7 @@
   [
     "androidCaptureBeforeMix",
     "android",
-    "fn dsp::<impl at src/dsp.rs:716:1: 716:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:768:1: 768:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -322,7 +322,7 @@
   [
     "modeSaveBeforeRecall",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:277:1: 277:9>::set_mode(_1: &mut dsp::Vfo, _2: dsp::Mode) -> () {",
+    "fn dsp::<impl at src/dsp.rs:285:1: 285:9>::set_mode(_1: &mut dsp::Vfo, _2: dsp::Mode) -> () {",
     [
       6
     ],
@@ -500,12 +500,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1559
+      1558
     ],
     [
-      1605,
-      1618,
-      1719
+      1604,
+      1617,
+      1718
     ]
   ],
   [
@@ -570,7 +570,7 @@
   [
     "offsetBeforeRetune",
     "desktop",
-    "fn frontend::<impl at src/frontend.rs:50:1: 50:22>::tune(_1: &mut Front, _2: u64) -> std::result::Result<(), anyhow::Error> {",
+    "fn frontend::<impl at src/frontend.rs:84:1: 84:22>::tune(_1: &mut Front, _2: u64) -> std::result::Result<(), anyhow::Error> {",
     [
       0
     ],
@@ -583,11 +583,11 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1354,
-      2019
+      1356,
+      2018
     ],
     [
-      1362
+      1364
     ]
   ],
   [
@@ -613,7 +613,7 @@
       79,
       180,
       187,
-      1227
+      1228
     ]
   ],
   [
@@ -621,14 +621,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1704,
-      1811,
-      1983,
-      2036
+      1703,
+      1810,
+      1982,
+      2035
     ],
     [
-      2150,
-      2169
+      2149,
+      2168
     ]
   ],
   [
@@ -636,11 +636,11 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1620,
-      1968
+      1619,
+      1967
     ],
     [
-      1972
+      1971
     ]
   ],
   [
@@ -749,12 +749,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1761,
-      1958,
-      1963
+      1760,
+      1957,
+      1962
     ],
     [
-      1964
+      1963
     ]
   ],
   [
@@ -823,13 +823,13 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1719,
-      1826,
-      1998,
-      2051
+      1714,
+      1821,
+      1993,
+      2046
     ],
     [
-      2218
+      2213
     ]
   ],
   [
@@ -989,11 +989,11 @@
       294,
       459,
       682,
-      1466,
-      1704,
-      1811,
-      1983,
-      2036
+      1469,
+      1703,
+      1810,
+      1982,
+      2035
     ]
   ],
   [
@@ -1021,7 +1021,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:425:1: 425:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:427:1: 427:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -1098,14 +1098,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1479
+      1489
     ],
     [
-      1704,
-      1811,
-      1983,
-      2036,
-      2203
+      1703,
+      1810,
+      1982,
+      2035,
+      2202
     ]
   ],
   [
@@ -1117,7 +1117,82 @@
       682
     ],
     [
-      1479
+      1489
+    ]
+  ],
+  [
+    "desktopReadBeforeObservation",
+    "desktop",
+    "fn frontend::<impl at src/frontend.rs:32:1: 32:11>::read_observed(_1: &mut Front, _2: &mut [rustfft::num_complex::Complex<f32>], _3: impl FnMut(&[C])) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      9,
+      15
+    ],
+    [
+      6,
+      33
+    ]
+  ],
+  [
+    "desktopObserveBeforeDecimation",
+    "desktop",
+    "fn frontend::<impl at src/frontend.rs:32:1: 32:11>::read_observed(_1: &mut Front, _2: &mut [rustfft::num_complex::Complex<f32>], _3: impl FnMut(&[C])) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      6,
+      33
+    ],
+    [
+      35
+    ]
+  ],
+  [
+    "androidReadBeforeObservation",
+    "android",
+    "fn frontend::<impl at src/frontend.rs:32:1: 32:11>::read_observed(_1: &mut Front, _2: &mut [rustfft::num_complex::Complex<f32>], _3: impl FnMut(&[C])) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      9,
+      15
+    ],
+    [
+      6,
+      33
+    ]
+  ],
+  [
+    "androidObserveBeforeDecimation",
+    "android",
+    "fn frontend::<impl at src/frontend.rs:32:1: 32:11>::read_observed(_1: &mut Front, _2: &mut [rustfft::num_complex::Complex<f32>], _3: impl FnMut(&[C])) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      6,
+      33
+    ],
+    [
+      35
+    ]
+  ],
+  [
+    "ipadReadBeforeObservation",
+    "ipad",
+    "fn frontend::<impl at src/frontend.rs:32:1: 32:11>::read_observed(_1: &mut Front, _2: &mut [rustfft::num_complex::Complex<f32>], _3: impl FnMut(&[C])) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      9,
+      15
+    ],
+    [
+      6,
+      33
+    ]
+  ],
+  [
+    "ipadObserveBeforeDecimation",
+    "ipad",
+    "fn frontend::<impl at src/frontend.rs:32:1: 32:11>::read_observed(_1: &mut Front, _2: &mut [rustfft::num_complex::Complex<f32>], _3: impl FnMut(&[C])) -> std::result::Result<usize, anyhow::Error> {",
+    [
+      6,
+      33
+    ],
+    [
+      35
     ]
   ],
   [
@@ -1137,10 +1212,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1818
+      1817
     ],
     [
-      1830
+      1829
     ]
   ],
   [
@@ -1226,10 +1301,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1833
+      1828
     ],
     [
-      1845
+      1840
     ]
   ],
   [
@@ -1951,7 +2026,7 @@
   [
     "speakerRate",
     "desktop",
-    "fn audio::<impl at src/audio.rs:171:1: 171:13>::open_for_source(_1: bool, _2: &str, _3: std::option::Option<u32>) -> std::result::Result<Speaker, anyhow::Error> {",
+    "fn audio::<impl at src/audio.rs:172:1: 172:13>::open_for_source(_1: std::option::Option<&source::SourceConfig>, _2: &str, _3: std::option::Option<u32>) -> std::result::Result<Speaker, anyhow::Error> {",
     [
       10,
       34
@@ -1986,7 +2061,7 @@
   [
     "desktopCwSpan",
     "desktop",
-    "fn quality::<impl at src/dsp/quality.rs:51:1: 51:15>::push(_1: &mut CwAverage, _2: rustfft::num_complex::Complex<f32>, _3: u8, _4: u8) -> rustfft::num_complex::Complex<f32> {",
+    "fn quality::<impl at src/dsp/quality.rs:218:1: 218:15>::push(_1: &mut CwAverage, _2: rustfft::num_complex::Complex<f32>, _3: u8, _4: u8) -> rustfft::num_complex::Complex<f32> {",
     [
       0
     ],
@@ -2042,7 +2117,7 @@
   [
     "desktopCorrectionBeforeMix",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:716:1: 716:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:768:1: 768:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       11
     ],
@@ -2053,7 +2128,7 @@
   [
     "desktopFractionalBank",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:427:1: 427:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
+    "fn dsp::<impl at src/dsp.rs:440:1: 440:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
     [
       13
     ],
@@ -2065,7 +2140,7 @@
   [
     "desktopLookbackWrite",
     "desktop",
-    "fn quality::<impl at src/dsp/quality.rs:243:1: 243:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
+    "fn quality::<impl at src/dsp/quality.rs:410:1: 410:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
     [
       3
     ],
@@ -2315,7 +2390,7 @@
   [
     "androidCwSpan",
     "android",
-    "fn quality::<impl at src/dsp/quality.rs:51:1: 51:15>::push(_1: &mut CwAverage, _2: rustfft::num_complex::Complex<f32>, _3: u8, _4: u8) -> rustfft::num_complex::Complex<f32> {",
+    "fn quality::<impl at src/dsp/quality.rs:218:1: 218:15>::push(_1: &mut CwAverage, _2: rustfft::num_complex::Complex<f32>, _3: u8, _4: u8) -> rustfft::num_complex::Complex<f32> {",
     [
       0
     ],
@@ -2371,7 +2446,7 @@
   [
     "androidCorrectionBeforeMix",
     "android",
-    "fn dsp::<impl at src/dsp.rs:716:1: 716:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:768:1: 768:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       11
     ],
@@ -2382,7 +2457,7 @@
   [
     "androidFractionalBank",
     "android",
-    "fn dsp::<impl at src/dsp.rs:427:1: 427:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
+    "fn dsp::<impl at src/dsp.rs:440:1: 440:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
     [
       13
     ],
@@ -2394,7 +2469,7 @@
   [
     "androidLookbackWrite",
     "android",
-    "fn quality::<impl at src/dsp/quality.rs:243:1: 243:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
+    "fn quality::<impl at src/dsp/quality.rs:410:1: 410:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
     [
       3
     ],
@@ -2644,7 +2719,7 @@
   [
     "ipadCwSpan",
     "ipad",
-    "fn quality::<impl at src/dsp/quality.rs:51:1: 51:15>::push(_1: &mut CwAverage, _2: rustfft::num_complex::Complex<f32>, _3: u8, _4: u8) -> rustfft::num_complex::Complex<f32> {",
+    "fn quality::<impl at src/dsp/quality.rs:218:1: 218:15>::push(_1: &mut CwAverage, _2: rustfft::num_complex::Complex<f32>, _3: u8, _4: u8) -> rustfft::num_complex::Complex<f32> {",
     [
       0
     ],
@@ -2700,7 +2775,7 @@
   [
     "ipadCorrectionBeforeMix",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:716:1: 716:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:768:1: 768:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
     [
       11
     ],
@@ -2711,7 +2786,7 @@
   [
     "ipadFractionalBank",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:427:1: 427:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
+    "fn dsp::<impl at src/dsp.rs:440:1: 440:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
     [
       13
     ],
@@ -2723,7 +2798,7 @@
   [
     "ipadLookbackWrite",
     "ipad",
-    "fn quality::<impl at src/dsp/quality.rs:243:1: 243:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
+    "fn quality::<impl at src/dsp/quality.rs:410:1: 410:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
     [
       3
     ],
@@ -4237,7 +4312,7 @@
   [
     "ipadCaptureBeforeMix",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:716:1: 716:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:768:1: 768:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
     [
       5
     ],

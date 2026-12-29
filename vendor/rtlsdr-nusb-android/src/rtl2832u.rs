@@ -63,6 +63,7 @@ pub(crate) struct Hardware {
     pub valid: bool,
     pub receiving: bool,
     direct: bool,
+    last: Option<(Settings, Applied)>,
 }
 
 impl Hardware {
@@ -105,6 +106,10 @@ impl Hardware {
         // hardware invalid; the next complete configuration reinitializes it.
         let close = com.i2c_gate(false).await;
         let result = result.and_then(|applied| close.map(|()| applied));
+        self.last = result
+            .as_ref()
+            .ok()
+            .map(|applied| (config.clone(), *applied));
         self.valid = result.is_ok();
         result
     }
@@ -115,6 +120,27 @@ impl Hardware {
         descriptor: &DeviceDescriptor,
         reinitialize: bool,
     ) -> Result<Applied> {
+        // Live gain changes must not retune the PLL or reset the demodulator.
+        // Reapplying *identical* settings is the stream recovery path.
+        if self.receiving
+            && !reinitialize
+            && !self.direct
+            && let Some((old, applied)) = &self.last
+            && old.gain != config.gain
+            && *config
+                == (Settings {
+                    gain: config.gain,
+                    ..old.clone()
+                })
+        {
+            com.i2c_gate(true).await?;
+            self.tuner
+                .as_mut()
+                .ok_or(Error::UnsupportedTuner)?
+                .set_gain(com, config.gain)
+                .await?;
+            return Ok(*applied);
+        }
         if reinitialize {
             com.usb_u8(0x2000, 0x09).await?;
             com.usb_u16(0x2158, 0x0200).await?;
@@ -250,6 +276,59 @@ fn if_word(hz: u64, crystal: u64) -> u32 {
 mod tests {
     use super::*;
     use crate::test_support::FakeTransport;
+    #[test]
+    fn gain_only_changes_leave_stream_and_dividers_alone() {
+        use futures_lite::future::block_on;
+        let control = FakeTransport::default();
+        let descriptor = DeviceDescriptor {
+            index: 0,
+            vid: 0x0bda,
+            pid: 0x2838,
+            serial: None,
+            manufacturer: None,
+            product: None,
+        };
+        let mut hw = Hardware::default();
+        let mut cfg = Settings::default();
+        let orig = block_on(hw.configure(&control, &cfg, &descriptor)).unwrap();
+        hw.receiving = true;
+        for gain in [
+            crate::GainConfig::Manual(14.4),
+            crate::GainConfig::Manual(7.7),
+            crate::GainConfig::Auto,
+        ] {
+            cfg.gain = gain;
+            control.state.control_out_requests.lock().unwrap().clear();
+            let applied = block_on(hw.configure(&control, &cfg, &descriptor)).unwrap();
+            assert_eq!(applied.frequency_hz, orig.frequency_hz);
+            assert_eq!(applied.sample_rate_hz, orig.sample_rate_hz);
+            let writes = control.state.control_out_requests.lock().unwrap();
+            assert_eq!(writes.first().unwrap().data, [0x18]);
+            assert_eq!(writes.last().unwrap().data, [0x10]);
+            assert!(writes.len() > 2);
+            for w in &writes[1..writes.len() - 1] {
+                assert_eq!(w.index, 0x610);
+                assert!(matches!(w.data[0], 0x05 | 0x07 | 0x0c));
+            }
+        }
+        for retune in [false, true] {
+            if retune {
+                cfg.frequency_hz += 1_000_000;
+                cfg.gain = crate::GainConfig::Manual(14.4);
+            }
+            control.state.control_out_requests.lock().unwrap().clear();
+            block_on(hw.configure(&control, &cfg, &descriptor)).unwrap();
+            assert!(
+                control
+                    .state
+                    .control_out_requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|w| w.index == 0x11 && w.value == 0x0120 && w.data == [0x14])
+            );
+        }
+    }
     #[test]
     fn independent_agc_offset_direct_inputs_and_bias_cleanup() {
         use futures_lite::future::block_on;

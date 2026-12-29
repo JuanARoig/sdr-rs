@@ -68,6 +68,8 @@ impl Tracker {
 pub(crate) struct Listen {
     decoder: Morse,
     spectral: Option<Box<crate::spectral::Enhancer>>,
+    fast: Option<Box<crate::dsp::adaptive::Adaptive>>,
+    broadcast: Option<Box<crate::dsp::broadcast::Broadcast>>,
 }
 impl Listen {
     pub fn process(&mut self, out: &mut [Frame], v: &crate::dsp::Vfo, strength: u8) {
@@ -88,11 +90,26 @@ impl Listen {
             _ => Some(crate::spectral::VOICE_TOP),
         };
         let notch = v.auto_notch && voice_top.is_some();
+        if v.auto_nr && !notch && matches!(v.mode, Mode::WFM | Mode::DSB | Mode::NFM) {
+            if !out.is_empty() {
+                self.fast
+                    .get_or_insert_with(|| {
+                        Box::new(crate::dsp::adaptive::Adaptive::new(v.mode == Mode::WFM))
+                    })
+                    .process(out, strength, voice_top);
+            }
+            return;
+        }
         if v.auto_nr || strength != 0 || notch {
             let e = self
                 .spectral
                 .get_or_insert_with(|| Box::new(crate::spectral::Enhancer::new(v.auto_nr)));
             e.process(out, strength, notch, voice_top, v.mode == Mode::WFM);
+        }
+        if v.mode == Mode::WFM && !out.is_empty() {
+            self.broadcast
+                .get_or_insert_with(Default::default)
+                .process(out);
         }
     }
     pub fn text(&self) -> &str {

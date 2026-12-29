@@ -320,6 +320,8 @@ pub enum Event {
 }
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Health {
+    /// Temporary nominal USB gain in dB. None leaves gain with the receiver or user.
+    pub auto_gain: Option<f32>,
     pub clipped: u64,
     pub stalls: u64,
     pub longest_ms: u64,
@@ -1075,7 +1077,7 @@ fn run(
                 Control::SpeakerRate(name, hz) => {
                     if let Some(bus) = outputs.get_mut(&name) {
                         match crate::audio::Speaker::open_for_source(
-                            !settings.source.paced(),
+                            (!settings.source.paced()).then_some(&settings.source),
                             &name,
                             hz,
                         ) {
@@ -1512,14 +1514,10 @@ fn run(
             }
             floor = Default::default();
         }
-        let mobile_usb = cfg!(any(target_os = "android", target_os = "ios"))
-            && x.decimate == 1
-            && x.rig_if == 0
-            && x.plugin_source.is_none();
         if reopened || rtl.is_some() || old_center != tuning.center || scanner.is_some() {
             // Retuning or starting a scan must not inherit a strong station's
             // temporary gain limit. An explicit user change always wins.
-            if gain_guard.limited() && !reopened && rtl.is_none() {
+            if gain_guard.setting().is_some() && !reopened && rtl.is_none() {
                 let mut auto = source_config.clone();
                 auto.center = tuning.center;
                 src.configure_hardware(&auto)?;
@@ -1625,7 +1623,7 @@ fn run(
                             continue;
                         }
                         let speaker = match crate::audio::Speaker::open_for_source(
-                            !settings.source.paced(),
+                            (!settings.source.paced()).then_some(&settings.source),
                             &v.output,
                             speaker_rates.get(&v.output).copied(),
                         ) {
@@ -1678,7 +1676,18 @@ fn run(
         let chunk = rate.div_ceil(settings.fft_fps.max(100)).max(64) as usize;
         let size = (limit - report.samples).min(buf.len().min(chunk) as u64) as usize;
         let before_read = Instant::now();
-        let n = src.read(&mut buf[..size]).context("Reading I/Q")?;
+        let protect = scanner.is_none()
+            && x.rig_if == 0
+            && x.plugin_source.is_none()
+            && crate::mobile::enabled(&source_config);
+        let mut update = None;
+        let n = src
+            .read_observed(&mut buf[..size], |raw| {
+                if protect && update.is_none() {
+                    update = gain_guard.observe(source_config.rate, raw);
+                }
+            })
+            .context("Reading I/Q")?;
         health.read_time(before_read.elapsed().as_millis() as u64);
         health.lost_iq = src.lost_samples();
         if let Some(info) = src.spy_info() {
@@ -1691,17 +1700,11 @@ fn run(
             break;
         }
         let iq = &mut buf[..n];
-        let protect = mobile_usb && scanner.is_none() && crate::mobile::enabled(&source_config);
-        let previous_clips = health.clipped;
-        let mut energy = 0.;
         for x in &mut *iq {
             if !x.re.is_finite() || !x.im.is_finite() || x.norm_sqr() > 1e12 {
                 *x = C::ZERO;
             }
             health.clipped += u64::from(x.re.abs() >= 0.99 || x.im.abs() >= 0.99);
-            if protect {
-                energy += f64::from(x.norm_sqr());
-            }
             if tuning.swap {
                 std::mem::swap(&mut x.re, &mut x.im);
             }
@@ -1710,19 +1713,7 @@ fn run(
                 *x -= dc;
             }
         }
-        if protect
-            && let Some(gain) =
-                gain_guard.observe(rate, n, health.clipped - previous_clips, energy, || {
-                    tuning
-                        .vfos
-                        .first()
-                        .is_some_and(|v| !v.disabled && v.mode == crate::dsp::Mode::WFM)
-                        && channels
-                            .first()
-                            .and_then(Option::as_ref)
-                            .is_some_and(|ch| ch.station().is_none())
-                })
-        {
+        if let Some(gain) = update {
             let mut adjusted = source_config.clone();
             adjusted.center = tuning.center;
             adjusted.gain = gain;
@@ -1730,12 +1721,13 @@ fn run(
                 adjusted.gain = None;
                 src.configure_hardware(&adjusted)
                     .context("Restoring automatic gain")?;
-                gain_guard = Default::default();
+                gain_guard.suspend();
                 events.send(Event::Warning(format!(
                     "USB gain adjustment failed ({error:#})"
                 )))?;
             }
         }
+        health.auto_gain = gain_guard.setting();
         filters.process(iq, tuning.center)?;
         if let Some(host) = &mut companion {
             if let Some(update) = host.update_result() {

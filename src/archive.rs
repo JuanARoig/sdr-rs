@@ -134,7 +134,7 @@ pub fn preview(
     );
     let (first, mut count) = selection(spec.sample_rate, start, end, r.duration())?;
     r.seek(first)?;
-    let mut speaker = crate::audio::Speaker::open_for_source(false, "", None)?;
+    let mut speaker = crate::audio::Speaker::open_for_source(None, "", None)?;
     let start_clock = std::time::Instant::now();
     let mut frames = Vec::with_capacity(1024);
     let mut cursor = path.to_owned();

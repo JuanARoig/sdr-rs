@@ -5,7 +5,8 @@ use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
 use std::time::Duration;
 
 pub(crate) const RX_ENDPOINT: u8 = 0x81;
-pub(crate) const TRANSFER_COUNT: usize = 8;
+// Keep one MiB of receive buffers on either platform.
+pub(crate) const TRANSFER_COUNT: usize = if cfg!(target_os = "android") { 8 } else { 32 };
 pub(crate) fn timeout() -> Duration {
     Duration::from_millis(500)
 }

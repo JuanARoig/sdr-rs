@@ -29,7 +29,7 @@ On iPad, follow the [RTLBridge setup](ipad/README.md). For desktop and Android f
 
 Leave **Bias tee** off unless your equipment accepts DC power through the antenna cable.
 
-We tested v0.24.0 with a Nooelec NESDR SMArt v5 over USB on a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) and an [11-inch M4 iPad Pro](ipad/README.md#tests). Both played KISS99.9 clearly with automatic noise reduction on. On the iPad, switching it on reduced hiss without muffling the sound.
+We tested v0.24.1 on a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) and an [11-inch M4 iPad Pro](ipad/README.md#tests). Both played KISS99.9 clearly with a Nooelec NESDR SMArt v5 over USB and automatic tuner gain on. We saw no lost I/Q samples or audio dropouts.
 
 ## Build from source
 

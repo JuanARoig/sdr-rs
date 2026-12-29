@@ -57,6 +57,8 @@ Run `bash ipad/check.sh` to check the C transport with a mock driver and build u
 
 ## Tests
 
+On an 11-inch M4 iPad Pro, v0.24.1 played KISS99.9 clearly with a Nooelec NESDR SMArt v5 through RTLBridge at 1.024 MS/s. With Gain on Auto, the near-full-scale count stayed at 63,839 for 71 seconds. The app reported no slow reads, lost I/Q samples or missing or dropped audio frames.
+
 On an 11-inch M4 iPad Pro, v0.24.0 played KISS99.9 clearly with a Nooelec NESDR SMArt v5 over USB through RTLBridge. With tuner gain on Auto, we heard less hiss with automatic noise reduction on than with it off. The app reported no missing or dropped audio frames in over a minute of playback.
 
 On an 11-inch M4 iPad Pro, v0.23.0 played KISS99.9 clearly through a Nooelec NESDR SMArt v5 over USB with RTLBridge. In the final 95-second FM test, the receiver reported zero lost I/Q samples and zero missing or dropped audio frames. We checked the FM Broadcast label, measured two peaks without retuning and verified UTC timestamps on the waterfall. At 1090 MHz we followed a live aircraft, added it to the watchlist, filtered by altitude and hid ground speed on the map.

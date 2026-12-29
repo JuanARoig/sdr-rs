@@ -15,6 +15,45 @@ open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 open Radio.ReceiverTools
 open Radio.ReceiverState
 def main : IO Unit := do
+  for (mode,ratio) in [(0,5),(1,3),(2,3),(3,0)] do
+    for n in [0,1,2,3,4,5,255] do
+      for p in [0,1,2,3,4,5,6,9,10,11] do
+        for mean in [0,1,2] do
+          IO.println s!"crest {mode} {n} {p} {mean} {Radio.Fidelity.crestWindows n ratio p mean}"
+  for power in [0,64,65,66,70,75,79,80,81,150] do
+    for peak in [0,89,90,91,99,100,101,109,110,111,200] do
+      for floor in [1,29850,29999,30000] do
+        IO.println s!"sidebandLevel {power} {peak} {floor} {Radio.Fidelity.sidebandLevel power peak floor}"
+  for (rate,div) in [(48000,1),(960000,16),(1024000,16),(1500000,16),(2400000,32),(3200000,64)] do
+    for taps in [63, Radio.Fidelity.taps (rate / div) 760, 767] do
+      for p in [0, 1, rate / 2, rate - 1] do
+        IO.println s!"sidebandOrigin {rate} {div} {taps} {p} {Radio.Fidelity.sidebandOrigin rate div taps p}"
+  for changed in [false, true] do
+    for n in [0:151] do
+      IO.println s!"voiceHold {n} {changed} {Radio.Fidelity.voiceHold n changed}"
+    for w in [0,1,49,50,51,5000,9949,9950,9951,9999,10000] do
+      IO.println s!"voiceBlend {w} {changed} {Radio.Fidelity.voiceBlend w changed}"
+  for p in [0,1,2,15,16,17,255,256,257] do
+    for low in [0,1,16] do
+      for high in [1,16,256] do
+        IO.println s!"voiceChanged {p} {low} {high} {Radio.Fidelity.voiceChanged p low high}"
+  for mode in [0,1] do
+    let d := if mode == 0 then Radio.Fidelity.audioDelay else Radio.Fidelity.voiceDelay
+    for i in [0:d + 1] do
+      let pair := Radio.Fidelity.audioPair d i
+      IO.println s!"audioPair {mode} {i} {pair.1} {pair.2}"
+  for c in [0:Radio.Fidelity.audioLength] do
+    IO.println s!"audioCursor {c} {Radio.Fidelity.advance c}"
+  for (g,i) in Radio.Bindings.pilotGroups.zipIdx do
+    IO.println s!"pilotGroup {i} {g}"
+  for i in [0:128] do
+    IO.println s!"audioHop {i} {Radio.Fidelity.nextHop i} {Radio.Fidelity.fade i}"
+  for prior in [0,1,2,3,500,1000] do
+    for d in [0,35,36,89,90,260,261,479,480,580,581,1000,1040,2000] do
+      IO.println s!"voiceMask {prior} {d} {Radio.Fidelity.voiceMemory prior d} {Radio.Fidelity.voiceWeight d}"
+  for rate in [8000,44100,48000,96000,768000] do
+    for iq in [0,240000,1024000,2048000,3200000,64000000] do
+      IO.println s!"rtlReserve {rate} {iq} {Radio.Fidelity.reserve rate iq}"
   for rate in [0,48000,96000,240000,512000,1024000,2048000,61440000] do
     for bw in [0,50,100,760,2700,10000,12500,180000,250000] do
       for off in [0,1024,245000,1000000] do
@@ -125,6 +164,17 @@ def main : IO Unit := do
           IO.println s!"autoGain {i} {r} {s} {d} {Radio.Mobile.canLimit i r s d}"
     for x in [0,77,78,197,496,999] do
       IO.println s!"limitGain {x} {i} {Radio.Mobile.limit (if x = 999 then none else some x) i}"
+  for r in [0,4,41,99,100,249,250,9999,10000,1000000] do
+    for p in [0,99,100,7999,8000,39999,40000,159999,160000,2000000] do
+      let (hot, severe, weak, faded) := Radio.Mobile.pressure r p
+      IO.println s!"gainPressure {r} {p} {hot} {severe} {weak} {faded}"
+  for x in [0,76,77,78,143,144,145,196,197,253,254,999] do
+    for h in [0,1,2,255] do
+      for w in [0,7,8,255] do
+        for s in [false,true] do
+          for f in [false,true] do
+            let next := Radio.Mobile.decision (if x = 999 then none else some x) h w s f
+            IO.println s!"gainStep {x} {h} {w} {s} {f} {next.getD 999}"
   for rate in [1,1024000,2000000] do
     for samples in [0,1,rate-1,rate,rate+1] do
       IO.println s!"usbRetry {rate} {samples} {Radio.Mobile.canRestart rate samples}"

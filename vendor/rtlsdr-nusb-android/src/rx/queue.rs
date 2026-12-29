@@ -11,9 +11,9 @@ use std::task::{Context, Poll};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
-// Modified for sdr-rs: 64 ms per transfer at 1.024 MS/s instead of 128 ms.
-// Smaller bursts let the DSP feed the Android speaker queue more regularly.
-pub(crate) const DEFAULT_BUFFER_SIZE: usize = 131_072;
+// At 1.024 MS/s each desktop transfer spans 16 ms. Keep the 64 ms
+// Android cadence for the USB host and mobile playback queue.
+pub(crate) const DEFAULT_BUFFER_SIZE: usize = (1 << 20) / TRANSFER_COUNT;
 /// Maximum number of unpacked complex `F32Iq` samples produced by one USB transfer.
 ///
 /// Short USB transfers may contain fewer samples.

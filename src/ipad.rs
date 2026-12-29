@@ -268,7 +268,7 @@ mod model_comparison {
         let mut signals = 0;
         let mut mobile = 0;
         let mut field = [0; 7];
-        let mut fidelity = [0; 9];
+        let mut fidelity = [0; 21];
         let mut tracking = [0; 11];
         let mut transitions = [0; 6];
         let (mut rates, mut returns) = (0, 0);
@@ -285,6 +285,110 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "audioPair" => {
+                    use crate::dsp::{adaptive, broadcast};
+                    let delay = if n(1) == 0 {
+                        broadcast::DELAY
+                    } else {
+                        adaptive::VOICE_DELAY
+                    };
+                    assert_eq!(
+                        adaptive::pair(delay, n(2) as usize),
+                        (n(3) as usize, n(4) as usize)
+                    );
+                    fidelity[9] += 1;
+                }
+                "audioCursor" => {
+                    assert_eq!(crate::dsp::broadcast::next(n(1) as usize), n(2) as usize);
+                    fidelity[10] += 1;
+                }
+                "pilotGroup" => {
+                    let sum: i64 = crate::dsp::broadcast::TAPS
+                        .iter()
+                        .skip(n(1) as usize)
+                        .step_by(48)
+                        .map(|x| (x * 1e12).round() as i64)
+                        .sum();
+                    assert_eq!(sum, v[2].parse::<i64>().unwrap());
+                    fidelity[11] += 1;
+                }
+                "audioHop" => {
+                    assert_eq!(crate::dsp::adaptive::mix_step(n(1) as usize), n(2) as usize);
+                    let expected = n(3) as f64 / (1_u64 << 63) as f64;
+                    let weight = crate::dsp::adaptive::fade(n(1) as usize);
+                    assert!((weight - expected).abs() < 1e-12);
+                    fidelity[12] += 1;
+                }
+                "crest" => {
+                    let mode = [Mode::NFM, Mode::USB, Mode::LSB, Mode::DSB][n(1) as usize];
+                    assert_eq!(
+                        crate::dsp::quality::crest_windows(
+                            n(2) as u8,
+                            mode,
+                            n(3) as f32,
+                            n(4) as f32
+                        ),
+                        n(5) as u8,
+                        "{row}"
+                    );
+                    fidelity[18] += 1;
+                }
+                "sidebandLevel" => {
+                    let level = crate::dsp::quality::sideband_level(
+                        1.,
+                        n(2) as f32 / 100.,
+                        n(1) as f32 / 100.,
+                        n(3) as f32 / 30000.,
+                    );
+                    assert!((level - n(4) as f32 / 30000.).abs() < 2e-7, "{row}");
+                    fidelity[19] += 1;
+                }
+                "sidebandOrigin" => {
+                    let seconds = crate::dsp::quality::sideband_delay(
+                        n(1) as u32,
+                        n(2) as u32,
+                        n(3) as usize,
+                        n(4),
+                    );
+                    let ticks = seconds * n(1) as f64 * f64::from(crate::dsp::AUDIO_RATE);
+                    assert!((ticks - n(5) as f64).abs() < 1e-5, "{row}");
+                    fidelity[20] += 1;
+                }
+                "voiceHold" => {
+                    assert_eq!(
+                        crate::dsp::quality::voice_hold(n(1) as u16, v[2] == "true"),
+                        n(3) as u16
+                    );
+                    fidelity[15] += 1;
+                }
+                "voiceBlend" => {
+                    assert_eq!(
+                        crate::dsp::quality::voice_blend(n(1) as u16, v[2] == "true"),
+                        n(3) as u16
+                    );
+                    fidelity[16] += 1;
+                }
+                "voiceChanged" => {
+                    assert_eq!(
+                        crate::dsp::quality::voice_changed(n(1) as f32, n(2) as f32, n(3) as f32),
+                        v[4] == "true"
+                    );
+                    fidelity[17] += 1;
+                }
+                "voiceMask" => {
+                    let (memory, weight) =
+                        crate::dsp::adaptive::voice_mask(n(1) as f32 / 1000., n(2) as f32 / 1000.);
+                    assert!((memory - n(3) as f32 / 11000.).abs() < 1e-6);
+                    assert!((weight - n(4) as f32 / 5060.).abs() < 1e-6);
+                    fidelity[14] += 1;
+                }
+                "rtlReserve" => {
+                    assert_eq!(
+                        crate::dsp::quality::rtl_reserve(n(1) as usize, n(2) as u32),
+                        n(3) as usize
+                    );
+                    fidelity[13] += 1;
+                }
                 "design" => {
                     use crate::dsp::quality;
                     assert_eq!(quality::taps(n(1) as u32, n(2) as u32), n(4) as usize);
@@ -536,6 +640,31 @@ mod model_comparison {
                         ..Default::default()
                     };
                     assert_eq!(crate::mobile::enabled(&c), v[5] == "true", "{row}");
+                    mobile += 1;
+                }
+                "gainPressure" => {
+                    assert_eq!(
+                        crate::mobile::pressure(n(1), n(2)),
+                        (
+                            v[3] == "true",
+                            v[4] == "true",
+                            v[5] == "true",
+                            v[6] == "true"
+                        ),
+                        "{row}"
+                    );
+                    mobile += 1;
+                }
+                "gainStep" => {
+                    let current = (n(1) != 999).then_some(n(1) as u16);
+                    let next = crate::mobile::decision(
+                        current,
+                        n(2) as u8,
+                        n(3) as u8,
+                        v[4] == "true",
+                        v[5] == "true",
+                    );
+                    assert_eq!(next.unwrap_or(999) as u64, n(6), "{row}");
                     mobile += 1;
                 }
                 "limitGain" => {
@@ -897,8 +1026,14 @@ mod model_comparison {
         );
         assert_eq!(receiver_tools, 356);
         assert_eq!(signals, 271);
-        assert_eq!(mobile, 188);
-        assert_eq!(fidelity, [288, 60, 772, 256, 224, 13, 4026, 256, 325]);
+        assert_eq!(mobile, 1056);
+        assert_eq!(
+            fidelity,
+            [
+                288, 60, 772, 256, 224, 13, 4026, 256, 325, 215, 257, 48, 128, 30, 84, 302, 22, 81,
+                840, 440, 72
+            ]
+        );
         println!("matched Lean: {} DSP cases", fidelity.iter().sum::<usize>());
         assert_eq!(field, [8192, 768, 80, 150, 49, 50, 160]);
         println!(

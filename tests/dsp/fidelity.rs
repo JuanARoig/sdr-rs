@@ -316,6 +316,243 @@ fn tone_score(y: &[Frame], hz: usize) -> (f64, f64) {
 }
 
 #[test]
+fn voice_agc_preserves_syllable_levels_across_a_pause() {
+    let rate = 192000;
+    for mode in [Mode::NFM, Mode::DSB] {
+        let input = iq(rate, 1250, |t| {
+            let ms = t * 1000. / TAU;
+            let strength = match ms as u32 {
+                150..=449 | 1000..=1249 => 1.,
+                750..=949 => 0.2,
+                _ => 0.001,
+            };
+            let carrier = 24000. * t;
+            match mode {
+                Mode::NFM => (0.3, carrier + strength * 2. * (1000. * t).sin()),
+                _ => (0.06 * strength * (1000. * t).cos(), carrier),
+            }
+        });
+        let v = Vfo {
+            offset: 24000,
+            ..Vfo::for_mode(mode)
+        };
+        let audio = receive(&v, rate, &input);
+        let level = |ms| tone(&audio[..ms * 48], 1000.);
+        let strong = level(430usize);
+        assert!(strong > 0.15, "{mode:?} {strong}");
+        assert!(level(700) < 0.005 * strong);
+        assert!(
+            (level(940) / strong - 0.2).abs() < 0.015,
+            "{mode:?} {strong} {}",
+            level(940)
+        );
+        assert!(
+            (level(1230) / strong - 1.).abs() < 0.01,
+            "{mode:?} {strong} {}",
+            level(1230)
+        );
+    }
+}
+
+#[test]
+fn voice_agc_does_not_buffer_an_analysis_window() {
+    let rate = 1_024_000;
+    for (mode, delay) in [(Mode::NFM, 233usize), (Mode::DSB, 328)] {
+        // A repeatable, non-harmonic multitone has an unambiguous delay
+        // peak within the search window. Pre-emphasize the FM input.
+        let components = [373., 593., 947., 1217., 1667., 2011., 2321.];
+        let input = iq(rate, 400, |t| {
+            let carrier = 125000. * t;
+            let mut x = 0.;
+            for f in components {
+                x += if mode == Mode::NFM {
+                    250. * ((f * t).sin() / f + TAU * 75e-6 * (f * t).cos())
+                } else {
+                    0.01 * (f * t).cos()
+                };
+            }
+            if mode == Mode::NFM {
+                (0.5, carrier + x)
+            } else {
+                (x, carrier)
+            }
+        });
+        let v = Vfo {
+            offset: 125000,
+            ..Vfo::for_mode(mode)
+        };
+        let audio = receive(&v, rate, &input);
+        let reference: Vec<f64> = (12000..16800)
+            .map(|n| {
+                components
+                    .iter()
+                    .map(|f| (TAU * f * f64::from(n) / 48000.).cos())
+                    .sum()
+            })
+            .collect();
+        let score = |lag: usize| {
+            reference
+                .iter()
+                .zip(&audio[12000 + lag..])
+                .map(|(a, b)| a * f64::from(b[0]))
+                .sum::<f64>()
+        };
+        let best = (0..1024)
+            .max_by(|&a, &b| score(a).total_cmp(&score(b)))
+            .unwrap();
+        assert_eq!(best, delay, "{mode:?}");
+    }
+}
+
+// Measure correlation in a known time window, allowing a constant carrier
+// phase for SSB. The sine and cosine references are orthogonal and have
+// equal energy over any whole number of periods.
+fn correlation(audio: &[Frame], reference: &[(f64, f64)]) -> (f64, f64) {
+    assert_eq!(audio.len(), reference.len());
+    let (mut i, mut q, mut energy, mut norm) = (0., 0., 0., 0.);
+    for (frame, &(re, im)) in audio.iter().zip(reference) {
+        let sample = f64::from(frame[0]);
+        i += sample * re;
+        q += sample * im;
+        energy += sample * sample;
+        norm += re * re;
+    }
+    let scale = (energy * norm).sqrt();
+    (i / scale, i.hypot(q) / scale)
+}
+
+#[test]
+fn sideband_phase_and_timing_follow_the_input_clock() {
+    // Use odd multiples of 50 Hz. The complex signal repeats every 20 ms.
+    let signal = |t: f64| {
+        (0..21).fold((0., 0.), |(i, q), n| {
+            let (s, c) = (t * (350. + 100. * n as f64)).sin_cos();
+            (i + c, q + s)
+        })
+    };
+    // Pin the fractional filter delays in 48 kHz samples, including
+    // Auto's 512 frames. Rounding first would rotate the reference.
+    for (rate, delay) in [
+        (1_024_000, 712.046875_f64),
+        (960_000, 712.65),
+        (2_400_000, 710.38),
+    ] {
+        let lag = delay.floor() as usize;
+        let reference: Vec<_> = (0..4800)
+            .map(|i| signal(TAU * (f64::from(i) - delay.fract()) / 48000.))
+            .collect();
+        for (mode, sign) in [(Mode::USB, 1.), (Mode::LSB, -1.)] {
+            for phase in [0., TAU / 4., -TAU / 8.] {
+                let v = Vfo {
+                    offset: 125000,
+                    ..Vfo::for_mode(mode)
+                };
+                let period = iq(rate, 20, |t| {
+                    let (i, q) = signal(t);
+                    (0.006 * i.hypot(q), 125000. * t + phase + sign * q.atan2(i))
+                });
+                let input = period.repeat(18);
+                let audio = receive(&v, rate, &input);
+                let start = 9600 + lag;
+                let (raw, aligned) = correlation(&audio[start..start + 4800], &reference);
+                assert!(aligned > 0.999, "{mode:?} {rate} {phase} {raw} {aligned}");
+                assert!(
+                    (raw - phase.cos()).abs() < 0.015,
+                    "{mode:?} {rate} {phase} {raw}"
+                );
+                if phase == 0. {
+                    let mut ch = Channel::new(&v, rate);
+                    let mut block = Vec::new();
+                    let mut split = Vec::new();
+                    for samples in input.chunks(1777) {
+                        ch.process(samples, &mut block);
+                        split.extend_from_slice(&block);
+                    }
+                    assert_eq!(split.len(), audio.len());
+                    assert!(split == audio);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_fm_preserves_complex_modulation_and_the_existing_delay() {
+    // Build an exact one-second periodic multitone with a fixed random phase
+    // per bin. Varying peaks at steady average power used to pump the AGC.
+    use rustfft::{FftPlanner, num_complex::Complex64};
+    let rate = 1_024_000;
+    let mut fft = FftPlanner::<f64>::new();
+    let mut reference = vec![Complex64::ZERO; 48000];
+    let mut deviation = reference.clone();
+    let mut phase = vec![Complex64::ZERO; rate as usize];
+    let mut seed = 417_u32;
+    for k in 350..=2350 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let tone = Complex64::from_polar(1., TAU * f64::from(seed) / 4294967296.);
+        let f = k as f64;
+        // Pre-emphasize, then integrate the deviation in the frequency
+        // domain. Only the positive half is needed for a real projection.
+        deviation[k] = tone * Complex64::new(1., TAU * 75e-6 * f);
+        phase[k] = deviation[k] / Complex64::new(0., f);
+        reference[k] = tone * Complex64::from_polar(1., -TAU * f * 233.0625 / 48000.);
+    }
+    fft.plan_fft_inverse(48000).process(&mut reference);
+    fft.plan_fft_inverse(48000).process(&mut deviation);
+    fft.plan_fft_inverse(phase.len()).process(&mut phase);
+    let peak = deviation.iter().map(|a| a.re.abs()).fold(0., f64::max);
+    let input: Vec<_> = phase
+        .iter()
+        .enumerate()
+        .map(|(i, angle)| {
+            let a = TAU * 125000. * i as f64 / f64::from(rate) + 2500. * angle.re / peak;
+            C::new((0.2 * a.cos()) as f32, (0.2 * a.sin()) as f32)
+        })
+        .collect();
+    let v = Vfo {
+        offset: 125000,
+        ..Vfo::for_mode(Mode::NFM)
+    };
+    let audio = receive(&v, rate, &input.repeat(2));
+    let expected: Vec<_> = reference.iter().map(|x| (x.re, 0.)).collect();
+    let (score, _) = correlation(&audio[audio.len() - 48000..], &expected);
+    assert!(score > 0.9995, "{score}");
+}
+
+#[test]
+fn sideband_gain_does_not_create_intermodulation() {
+    for (mode, sign) in [(Mode::USB, 1.), (Mode::LSB, -1.)] {
+        let period = iq(1_024_000, 10, |t| {
+            (0.12 * (600. * t).cos(), (125000. + sign * 1300.) * t)
+        });
+        let y = receive(
+            &Vfo {
+                offset: 125000,
+                ..Vfo::for_mode(mode)
+            },
+            1_024_000,
+            &period.repeat(90),
+        );
+        let mut spectrum: Vec<_> = y[y.len() - 4800..]
+            .iter()
+            .map(|s| rustfft::num_complex::Complex64::new(f64::from(s[0]), 0.))
+            .collect();
+        rustfft::FftPlanner::new()
+            .plan_fft_forward(4800)
+            .process(&mut spectrum);
+        let wanted = spectrum[70].norm_sqr() + spectrum[190].norm_sqr();
+        let residual: f64 = (5..=400)
+            .filter(|i| !matches!(i, 70 | 190))
+            .map(|i| spectrum[i].norm_sqr())
+            .sum();
+        assert!(
+            wanted > 1. && residual < wanted * 1e-10,
+            "{mode:?} {wanted} {residual}"
+        );
+    }
+}
+
+#[test]
 fn gain_tracks_level_without_modulating_steady_voice_tones() {
     let rate = 1024000;
     for (mode, hz, minimum) in [
@@ -453,10 +690,10 @@ fn auto_keeps_clean_audio_exact_and_never_filters_raw_iq() {
         );
         let mut y = vec![];
         auto.process(&x, &mut y);
-        let delay = if matches!(mode, Mode::CW | Mode::RAW) {
-            0
-        } else {
-            512
+        let delay = match mode {
+            Mode::CW | Mode::RAW | Mode::WFM => 0,
+            Mode::NFM | Mode::DSB => 128,
+            _ => 512,
         };
         assert_eq!(auto.noise_reduction(), 0, "{mode:?}");
         assert_eq!(off.len(), y.len());
@@ -554,7 +791,7 @@ fn auto_ignores_a_strong_neighbor_and_recovers_after_noise() {
 #[test]
 fn auto_preserves_timing_across_irregular_input_and_gain_changes() {
     let rate = 1000000;
-    for mode in [Mode::CW, Mode::AM, Mode::WFM] {
+    for mode in [Mode::CW, Mode::AM, Mode::WFM, Mode::NFM, Mode::DSB] {
         let v = Vfo {
             auto_nr: true,
             ..Vfo::for_mode(mode)

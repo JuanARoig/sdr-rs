@@ -46,17 +46,16 @@ impl Front {
             reduced: vec![],
         })
     }
-}
-impl Source for Front {
-    fn lost_samples(&self) -> u64 {
-        self.inner.lost_samples()
-    }
-    fn rate(&self) -> u32 {
-        self.rate
-    }
-    fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+    // Gain decisions need ADC samples, before decimation removes strong neighbours.
+    pub(crate) fn read_observed(
+        &mut self,
+        dst: &mut [C],
+        mut observe: impl FnMut(&[C]),
+    ) -> Result<usize> {
         let Some(tap) = &mut self.tap else {
-            return self.inner.read(dst);
+            let n = self.inner.read(dst)?;
+            observe(&dst[..n]);
+            return Ok(n);
         };
         self.raw.resize(
             (dst.len() * (self.inner.rate() / self.rate) as usize).min(32768),
@@ -72,6 +71,7 @@ impl Source for Front {
                     *sample = C::ZERO;
                 }
             }
+            observe(&self.raw[..n]);
             tap.process(&self.raw[..n], &mut self.reduced);
             let count = self.reduced.len();
             if count > 0 {
@@ -79,6 +79,17 @@ impl Source for Front {
                 return Ok(count);
             }
         }
+    }
+}
+impl Source for Front {
+    fn lost_samples(&self) -> u64 {
+        self.inner.lost_samples()
+    }
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn read(&mut self, dst: &mut [C]) -> Result<usize> {
+        self.read_observed(dst, |_| {})
     }
     fn plugin_chain(&mut self) -> Option<&mut crate::plugins::Chain> {
         self.inner.plugin_chain()
@@ -128,5 +139,29 @@ fn offset_and_decimation() {
         let mut buf = vec![C::ZERO; 117];
         assert_eq!(front.read(&mut buf).unwrap(), 117);
         assert_eq!(front.rate(), 1024000 / d);
+    }
+}
+
+#[test]
+fn gain_observes_full_rate_before_decimation_without_changing_samples() {
+    let cfg = SourceConfig::default();
+    for divisor in [1, 4, 64] {
+        let mut normal = Front::new(cfg.open().unwrap(), divisor, 0).unwrap();
+        let mut watched = Front::new(cfg.open().unwrap(), divisor, 0).unwrap();
+        let mut raw = cfg.open().unwrap();
+        let mut a = [C::ZERO; 117];
+        let mut b = [C::ZERO; 117];
+        for _ in 0..4 {
+            let mut observed = Vec::new();
+            let n = watched
+                .read_observed(&mut a, |iq| observed.extend_from_slice(iq))
+                .unwrap();
+            assert_eq!(n, normal.read(&mut b).unwrap());
+            assert_eq!(&a[..n], &b[..n]);
+            assert_eq!(observed.len(), n * divisor as usize);
+            let mut expected = vec![C::ZERO; observed.len()];
+            assert_eq!(raw.read(&mut expected).unwrap(), observed.len());
+            assert_eq!(observed, expected);
+        }
     }
 }

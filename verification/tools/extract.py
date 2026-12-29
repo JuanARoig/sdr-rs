@@ -473,7 +473,7 @@ checks += [
         "samplesBeforeOutput",
         "desktop",
         r"^fn (?:engine::)?run\(",
-        r" as source::Source>::read\(",
+        r"Front::read_observed::<",
         r"(Recorders::write|Speaker::write|UdpSink::send)\(",
     ),
     (
@@ -481,9 +481,16 @@ checks += [
         "desktop",
         r"^fn (?:engine::)?run\(",
         r" = Spectrum::new\(",
-        r" as source::Source>::read\(",
+        r"Front::read_observed::<",
     ),
 ]
+for profile in ("desktop", "android", "ipad"):
+    checks += [
+        (profile + "ReadBeforeObservation", profile, r"^fn frontend::.*::read_observed\(",
+         r" as source::Source>::read\(", r"::call_mut\("),
+        (profile + "ObserveBeforeDecimation", profile, r"^fn frontend::.*::read_observed\(",
+         r"::call_mut\(", r"Tap::process\("),
+    ]
 for profile in ("desktop", "android"):
     checks += [
         (profile + "RouteBounds", profile, r"^fn stream::.*::open\(_1: &stream::Route,",

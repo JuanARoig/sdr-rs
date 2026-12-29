@@ -1,5 +1,13 @@
 # Lean verification of sdr-rs
 
+[Mobile](Radio/Mobile.lean) covers the v0.24.1 USB gain controller. Lean checks the overload thresholds, minimum window counts, gain bounds, fade recovery and exclusions for manual gain, digital AGC and direct sampling. Rust runs 868 new boundary cases against these models. Six compiler checks cover the order of USB reads, gain observation and decimation on desktop, Android and iPad. The threshold proofs start with quantized power and rail counts. They do not establish RF quality or verify register writes.
+
+[Fidelity](Radio/Fidelity.lean) covers the v0.24.1 audio filters and desktop RTL-SDR playback. Lean checks history indices, the timing of noise estimates, monotone crossfades, voice suppression bounds and playback buffer limits. It bounds DC gain error and residual 19 kHz pilot response using fixed-point sums of the actual filter coefficients. Rust checks 762 cases against Lean and tests the floating-point filter separately.
+
+For NFM and DSB, Lean checks the 16-fold change in power that starts a gain hold, the 150-window release time, the gain floor and the limits on each crossfade step. It also checks the NFM correction filter’s gain at DC and its half-sample first moment. Rust checks 405 cases against this gain model.
+
+For NFM, USB and LSB, Lean checks the five consecutive 10 ms windows that trigger a hold on repeated peaks. For USB and LSB it also bounds the gain adjustment to 0.5% of the reference level and checks that the oscillator phase cancels the modeled filter delay. Rust checks 1,352 cases against these models. The receiver tests measure waveform accuracy and delay separately.
+
 [Fidelity](Radio/Fidelity.lean) covers v0.24.0. Lean checks filter lengths, resampling indices and timing, frequency correction limits, squelch release, notch and overlap bounds, and ideal stereo reconstruction. It also checks gain limits, steady gain inside the tolerance band, DSB voice bandwidth and the CW averaging time relative to a Morse dot. For automatic noise reduction, Lean checks the 65% cap, the adjustment rate and the response to cleaner signals. It also checks the noise measurement indices, the broadcast FM background selection rule and the 40 to 60 Hz range of the stereo pilot filter. Rust checks 6,220 examples against these models, including all 4,026 pairs of valid strengths and rounded signal-to-noise ratios. The 30 compiler checks cover processing order on desktop, Android and iPad. Use the [receiver tests](../docs/v0.24.0.md#measuring-reception) to measure distortion, noise and stereo separation.
 
 [Field](Radio/Field.lean) covers v0.23.0. Lean checks the bounds on squawk digits, compressed APRS values, altitude filters, replay delays, recording markers and scanner time bins. It also checks the warning thresholds and when a band touches the edge of the spectrum. The comparison exercises all 8,192 squawk fields and 1,257 other cases in Rust, plus 42 band edges in Swift. Compiler checks cover eight paths on desktop, Android and iPad. The models assume valid sample clocks. Surface position accuracy, audio quality and screen layout need separate tests.
@@ -8,7 +16,7 @@
 
 [Signals](Radio/Signals.lean) covers v0.21.0. The proofs check replay bounds, gate transitions, scan exclusions, tuning limits, alert timing and decoder buffer indices. The comparison runs 271 cases against Rust. The 20 new compiler checks cover checksum handling, track limits, replay selection, scan line buffers, filtering and tuning locks. These checks cover the models and selected implementation paths. They cannot establish how reliably the decoders receive real broadcasts.
 
-[Mobile](Radio/Mobile.lean) checks RadioText display bounds, gain limits, the USB retry interval and iPad I/Q alignment. The comparison runs 188 cases against Rust. Hardware recovery and reception still need device tests.
+[Mobile](Radio/Mobile.lean) checks RadioText display bounds, gain limits, the USB retry interval and iPad I/Q alignment. The comparison runs 1,056 cases against Rust, including the v0.24.1 gain cases. Hardware recovery and reception still need device tests.
 
 [ReceiverState](Radio/ReceiverState.lean) covers the v0.20.1 fixes and related state changes.
 
@@ -65,7 +73,7 @@ GitHub Actions runs the full proof check before building any platform. The check
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) generates 29,705 cases. [Rust](../src/ipad.rs) checks 29,540 and [Swift](../ipad/Tests/LibraryTests.swift) checks 219, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
+[Vectors.lean](Vectors.lean) generates 33,417 cases. [Rust](../src/ipad.rs) checks 33,252 and [Swift](../ipad/Tests/LibraryTests.swift) checks 219, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
 
 ### Regenerate the compiler data
 

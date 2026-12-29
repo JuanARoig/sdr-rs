@@ -6,6 +6,8 @@ The manifest omits examples, WebUSB and development metadata. Android cannot use
 
 In v0.3.0, `config.rs` and `device.rs` expose independent digital AGC and offset tuning. In `rtl2832u.rs` the digital AGC control selects register 0x19 on page 0 independently of tuner gain in both direct and tuner modes. In tuner mode `tuners/mod.rs` accepts an intermediate frequency that the driver can shift by 125 kHz while adjusting the oscillator by the same amount. The RF frequency still selects the front-end filters. The fake transport checks register writes, both ADC paths, tuner return and bias shutdown. Run `cargo test --locked --release -p rtlsdr-nusb-android --lib` at the receiver root.
 
-In `rx/queue.rs`, the default bulk transfer size is 128 KiB. Each full transfer holds 65,536 complex samples. This halves the time between full transfers to 64 ms at 1.024 MS/s or 32 ms at 2.048 MS/s, which feeds the Android playback queue more regularly.
+In sdr-rs v0.24.1, `protocol.rs` and `rx/queue.rs` keep 1 MiB of receive buffers. Desktop uses 32 transfers of 32 KiB each, delivering 16,384 complex samples every 16 ms at 1.024 MS/s. Android keeps eight 128 KiB transfers, each holding 65,536 complex samples.
 
 For sdr-rs v0.4.0, `tuners/mod.rs` converts a requested gain to integer tenths of a dB before splitting it into LNA and mixer steps. This avoids floating-point subtraction shifting a setting at a nominal boundary. The regression covers each 2.3 dB offset above a 3.5 dB step.
+
+In sdr-rs v0.24.1, a live gain-only change writes the tuner gain registers through the I2C repeater. Retuning, reapplying an identical configuration for recovery and recovering after an error still use the full configuration sequence.

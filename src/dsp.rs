@@ -1,4 +1,6 @@
 //! Streaming receiver. A VFO retains its filter, oscillator and clock state across input blocks.
+pub(crate) mod adaptive;
+pub(crate) mod broadcast;
 pub(crate) mod quality;
 use crate::filters::{Blanker, Ctcss, FmFilter};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32 as C};
@@ -56,6 +58,12 @@ impl Mode {
     }
     pub fn min_bandwidth(self) -> u32 {
         if self == Self::CW { 50 } else { 100 }
+    }
+    fn sideband(self) -> bool {
+        matches!(self, Self::USB | Self::LSB)
+    }
+    fn voice_gain(self) -> bool {
+        self.sideband() || matches!(self, Self::NFM | Self::DSB)
     }
     pub fn shift(self, bw: u32) -> f32 {
         match self {
@@ -376,9 +384,14 @@ impl Osc {
         Complex64::from_polar(1., std::f64::consts::TAU * hz as f64 / rate as f64)
     }
     #[inline]
-    fn tick(&mut self) -> C {
+    fn tick64(&mut self) -> Complex64 {
         let v = self.value;
         self.value *= self.step;
+        v
+    }
+    #[inline]
+    fn tick(&mut self) -> C {
+        let v = self.tick64();
         C::new(v.re as f32, v.im as f32)
     }
 }
@@ -517,6 +530,10 @@ struct Detector {
     level: f32,
     envelope: f32,
     applied_level: f32,
+    sideband_peak: f32,
+    sideband_dc: f64,
+    voice: quality::VoiceGain,
+    narrow: quality::NarrowFm,
     cw_average: quality::CwAverage,
     deemph: quality::Deemphasis,
     stereo: quality::Stereo,
@@ -549,7 +566,19 @@ impl Detector {
                 let y = self.cw_average.push(x, strength, config.morse_wpm);
                 C::new((y * bfo.tick()).re, 0.)
             }
-            Mode::CW | Mode::USB | Mode::LSB | Mode::DSB => C::new((x * bfo.tick()).re, 0.),
+            Mode::USB | Mode::LSB => {
+                // The complex envelope is independent of the carrier phase.
+                // Keep the product and the 7.6 Hz DC blocker in f64 until
+                // the end of the single-sideband demodulator.
+                if config.agc {
+                    self.sideband_peak = power.sqrt();
+                }
+                let lo = bfo.tick64();
+                let sample = f64::from(x.re) * lo.re - f64::from(x.im) * lo.im;
+                self.sideband_dc += (sample - self.sideband_dc) * 0.001;
+                C::new((sample - self.sideband_dc) as f32, 0.)
+            }
+            Mode::CW | Mode::DSB => C::new((x * bfo.tick()).re, 0.),
             Mode::WFM | Mode::NFM => {
                 let dev = config.fm_deviation();
                 let x = if config.fm_nr > 0 {
@@ -610,10 +639,16 @@ impl Detector {
                     self.carrier_start -= 1;
                 }
             }
-            self.dc += (x - self.dc) * dc_rate;
-            x -= self.dc;
-            if matches!(config.mode, Mode::WFM | Mode::NFM) {
-                x = self.deemph.step(x, config.deemphasis);
+            // AFC moves the discriminator baseline. Keep its faster DC
+            // blocker to reject those tracking steps.
+            if config.mode == Mode::NFM && config.agc && config.deemphasis != 0 && !config.afc {
+                x = C::new(self.narrow.step(x.re, config.deemphasis), 0.);
+            } else if !config.mode.sideband() {
+                self.dc += (x - self.dc) * dc_rate;
+                x -= self.dc;
+                if matches!(config.mode, Mode::WFM | Mode::NFM) {
+                    x = self.deemph.step(x, config.deemphasis);
+                }
             }
             x = C::new(x.re + x.im, x.re - x.im);
             if config.high_pass > 0 {
@@ -625,7 +660,9 @@ impl Detector {
                 x = self.lp;
             }
             if config.agc {
-                let peak = if config.mode == Mode::AM && config.carrier_agc {
+                let peak = if config.mode.sideband() {
+                    self.sideband_peak
+                } else if config.mode == Mode::AM && config.carrier_agc {
                     self.dc.re.abs()
                 } else {
                     x.re.abs().max(x.im.abs())
@@ -646,14 +683,29 @@ impl Detector {
                 } else {
                     0.0065
                 };
-                self.applied_level = if matches!(config.mode, Mode::DSB | Mode::NFM)
-                    || (config.mode == Mode::CW && strength != 0)
-                {
-                    quality::stable_level(self.applied_level, self.envelope, floor)
+                self.applied_level =
+                    if config.mode.voice_gain() || (config.mode == Mode::CW && strength != 0) {
+                        quality::stable_level(self.applied_level, self.envelope, floor)
+                    } else {
+                        self.envelope.max(floor)
+                    };
+                let level = if config.mode.voice_gain() {
+                    self.voice.level(
+                        peak,
+                        self.applied_level,
+                        floor,
+                        config.mode,
+                        config.decay_ms,
+                    )
                 } else {
-                    self.envelope.max(floor)
+                    self.applied_level
                 };
-                x *= 0.65 / self.applied_level;
+                let level = if config.mode.sideband() {
+                    quality::sideband_level(level, peak, self.level, floor)
+                } else {
+                    level
+                };
+                x *= 0.65 / level;
             }
         }
         let tone_closed = self.dcs.as_ref().is_some_and(|d| !d.open())
@@ -764,6 +816,19 @@ impl Channel {
         if let Some(filter) = &mut audio {
             filter.clock = (intermediate / channel.input) * AUDIO_RATE as u64;
         }
+        let bfo_hz = if config.mode == Mode::CW {
+            config.pitch as f32
+        } else {
+            shift
+        };
+        let mut bfo = Osc::new(bfo_hz, rate as f32);
+        if config.mode.sideband() {
+            // The BFO must refer to the same input instant as the filtered I/Q.
+            // Correct the known phase once, without buffering another frame.
+            let delay = quality::sideband_delay(sample_rate, div, taps, frame_phase);
+            bfo.value =
+                Complex64::from_polar(1., -std::f64::consts::TAU * f64::from(shift) * delay);
+        }
         Self {
             tracker: Default::default(),
             listener: Default::default(),
@@ -773,14 +838,7 @@ impl Channel {
             config: config.clone(),
             blanker: Blanker::default(),
             mixer: Osc::new(-(config.offset as f32 + shift), sample_rate as f32),
-            bfo: Osc::new(
-                if config.mode == Mode::CW {
-                    config.pitch as f32
-                } else {
-                    shift
-                },
-                rate as f32,
-            ),
+            bfo,
             coarse,
             channel,
             detector: Detector {
@@ -821,8 +879,19 @@ impl Channel {
                     rate as f32,
                 );
             }
-            if config.agc != c.agc {
+            if config.agc != c.agc
+                || (config.mode.voice_gain()
+                    && (config.muted != c.muted
+                        || config.deemphasis != c.deemphasis
+                        || config.afc != c.afc))
+            {
                 self.detector.applied_level = 0.;
+                self.detector.voice = Default::default();
+                self.detector.narrow = Default::default();
+                if config.mode == Mode::NFM {
+                    self.detector.dc = C::ZERO;
+                    self.detector.deemph = Default::default();
+                }
             }
             if config.auto_nr != c.auto_nr
                 || config.adaptive != c.adaptive
