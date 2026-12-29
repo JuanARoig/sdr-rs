@@ -687,6 +687,11 @@ impl Radio {
     }
     pub fn controls(&mut self, ui: &mut Ui) {
         ui.add_space(5.);
+        #[cfg(target_os = "macos")]
+        ui.hyperlink_to(
+            "Privacy policy",
+            "https://github.com/JuanARoig/sdr-rs/blob/main/ipad/PRIVACY.md",
+        );
         if ui.ctx().screen_rect().height() < 350. || ui.ctx().screen_rect().width() < 450. {
             ui.collapsing("Mode, step and zoom", |ui| self.mode_bar(ui));
         }

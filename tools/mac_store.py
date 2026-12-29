@@ -36,7 +36,10 @@ def main():
     parser.add_argument("--sign", required=True, help="Local development or Mac App Store app signing identity")
     parser.add_argument("--profile", type=Path, help="Mac App Store provisioning profile")
     parser.add_argument("--installer", help="Mac Installer Distribution identity")
+    parser.add_argument("--build-number", type=int, help="Mac-only replacement build number")
     args = parser.parse_args()
+    if args.build_number is not None and args.build_number < 1:
+        parser.error("--build-number must be positive")
     if bool(args.profile) != bool(args.installer):
         parser.error("For distribution supply both --profile and --installer")
     if args.profile:
@@ -71,7 +74,8 @@ def main():
         if any(os.fsencode(path) + b"/" in binary for path in [ROOT, Path.home(), os.environ.get("CARGO_HOME", Path.home()/".cargo")]):
             raise SystemExit("Unexpected build path in universal binary")
         app = scratch / "sdr-rs.app"
-        build_app(app, universal, metadata["packages"], package, store_id=identifier)
+        build_app(app, universal, metadata["packages"], package,
+                  store_id=identifier, build_number=args.build_number)
         if args.profile:
             shutil.copyfile(args.profile, app/"Contents/embedded.provisionprofile")
         rights = scratch/"app.entitlements"

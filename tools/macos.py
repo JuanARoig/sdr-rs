@@ -67,7 +67,7 @@ def notices(packages, files):
         yield (Path("ipad/Vendor") / name).read_text()
 
 
-def build_app(app, binary, packages, package, *, store_id=None):
+def build_app(app, binary, packages, package, *, store_id=None, build_number=None):
     contents = app / "Contents"
     resources = contents / "Resources"
     resources.mkdir(parents=True)
@@ -75,7 +75,7 @@ def build_app(app, binary, packages, package, *, store_id=None):
     executable.parent.mkdir()
     shutil.copyfile(binary, executable)
     executable.chmod(0o755)
-    # Both Apple targets use the same release build number.
+    # Default to the shared release number unless resubmitting a Mac build.
     settings = Path("ipad/Settings.xcconfig").read_text()
     build = re.search(r"^CURRENT_PROJECT_VERSION = (\d+)$", settings, re.M).group(1)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
@@ -90,7 +90,7 @@ def build_app(app, binary, packages, package, *, store_id=None):
         "CFBundleName": "sdr-rs",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": package["version"],
-        "CFBundleVersion": build,
+        "CFBundleVersion": str(build_number) if build_number is not None else build,
         "NSHighResolutionCapable": True,
         "NSLocalNetworkUsageDescription": "Connect to local radio receivers and send audio or I/Q data to configured destinations.",
         "NSMicrophoneUsageDescription": "Use the selected stereo audio input for I/Q reception when the soundcard source is chosen.",
