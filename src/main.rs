@@ -61,6 +61,9 @@ struct Args {
     /// Enable digital AGC independently of the RF tuner.
     #[arg(long)]
     digital_agc: bool,
+    /// Adapt the live RTL-SDR playback reserve after stable reception.
+    #[arg(long)]
+    adaptive_buffer: bool,
     #[arg(long)]
     offset_tuning: bool,
     /// Direct ADC input for compatible hardware.
@@ -379,6 +382,7 @@ fn main() -> Result<()> {
         gain: a.gain,
         ppm: a.ppm,
         digital_agc: a.digital_agc,
+        adaptive_buffer: a.adaptive_buffer,
         direct: a.direct,
         offset_tuning: a.offset_tuning,
         bias_tee: false,

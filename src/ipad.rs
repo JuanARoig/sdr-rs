@@ -1,4 +1,4 @@
-//! RTLBridge provides free-running byte counters and a two-MiB I/Q ring.
+//! Both iPad drivers expose byte counters and a two-MiB I/Q ring.
 //! The driver may advance its read count on overflow. Keep our own cursor.
 use crate::dsp::{Mode, Vfo};
 use crate::engine::Settings;
@@ -55,13 +55,42 @@ impl Window {
     }
 }
 
-fn capture_center(hz: u32) -> u32 {
-    hz.saturating_sub(OFFSET).max(24_000_000)
+fn valid_usb_rate(rate: u32) -> bool {
+    matches!(rate, RATE | 2_000_000 | 2_048_000)
 }
 
+fn stuck(bytes: &[u8]) -> bool {
+    bytes.len() >= 7520 && bytes[3760..] == bytes[..bytes.len() - 3760]
+}
+
+#[test]
+fn stale_transfer_requires_two_full_identical_hardware_periods() {
+    let mut v: Vec<_> = (0..8192).map(|i| (i % 3760) as u8).collect();
+    assert!(stuck(&v));
+    assert!(!stuck(&v[..7519]));
+    v[7519] ^= 1;
+    assert!(!stuck(&v));
+}
+
+fn capture_center(hz: u32, direct: bool) -> u32 {
+    hz.saturating_sub(OFFSET)
+        .max(if direct { 255_000 } else { 24_000_000 })
+}
+
+#[cfg(test)]
 fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<Settings> {
+    receiver_at(hz, mode, volume, gain, input, false)
+}
+fn receiver_at(
+    hz: u32,
+    mode: u32,
+    volume: f32,
+    gain: i32,
+    input: Input,
+    hf: bool,
+) -> Result<Settings> {
     ensure!(
-        (24_000_000..=1_766_000_000).contains(&hz),
+        (if hf { 500_000 } else { 24_000_000 }..=1_766_000_000).contains(&hz),
         "Tune between 24 and 1766 MHz"
     );
     ensure!((0.0..=1.0).contains(&volume), "Invalid volume");
@@ -69,8 +98,9 @@ fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<
     let mode = *Mode::ALL
         .get(mode as usize)
         .ok_or_else(|| anyhow::anyhow!("Invalid mode"))?;
-    let offset = hz - capture_center(hz);
-    let center = u64::from(hz - offset);
+    let capture = capture_center(hz, hf);
+    let offset = hz - capture;
+    let center = u64::from(capture);
     let mut settings = Settings {
         fft: FFT,
         fft_fps: 20,
@@ -98,7 +128,7 @@ fn receiver(hz: u32, mode: u32, volume: f32, gain: i32, input: Input) -> Result<
 fn restore_capture(s: &mut Settings, center: u32, hz: u32, rate: u32) -> Result<()> {
     crate::source::validate_rate(rate)?;
     ensure!(
-        (24_000_000..=1_766_000_000).contains(&center),
+        (255_000..=1_766_000_000).contains(&center),
         "Invalid recording center"
     );
     s.tuning.center = center.into();
@@ -267,6 +297,7 @@ mod model_comparison {
         let mut receiver_tools = 0;
         let mut signals = 0;
         let mut mobile = 0;
+        let mut usb25 = [0; 4];
         let mut field = [0; 7];
         let mut fidelity = [0; 21];
         let mut tracking = [0; 11];
@@ -285,6 +316,36 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "stableReserve" => {
+                    assert_eq!(
+                        crate::mobile::stable_reserve(n(1) as usize, n(2) as usize, n(3) as usize),
+                        n(4) as usize,
+                        "{row}"
+                    );
+                    usb25[0] += 1;
+                }
+                "callRewind" => {
+                    assert_eq!(
+                        crate::monitor::call_delay(n(1), n(2)).map_or(-1, |v| v as i64),
+                        v[3].parse::<i64>().unwrap(),
+                        "{row}"
+                    );
+                    usb25[1] += 1;
+                }
+                "usb25" => {
+                    assert_eq!(valid_usb_rate(n(1) as u32), v[2] == "true", "{row}");
+                    usb25[2] += 1;
+                }
+                "repeat25" => {
+                    let mut block = vec![0; n(1) as usize];
+                    if v[2] == "false"
+                        && let Some(z) = block.last_mut()
+                    {
+                        *z = 1;
+                    }
+                    assert_eq!(stuck(&block), v[3] == "true", "{row}");
+                    usb25[3] += 1;
+                }
                 "audioPair" => {
                     use crate::dsp::{adaptive, broadcast};
                     let delay = if n(1) == 0 {
@@ -1026,6 +1087,11 @@ mod model_comparison {
         );
         assert_eq!(receiver_tools, 356);
         assert_eq!(signals, 271);
+        assert_eq!(usb25, [168, 48, 8, 14]);
+        println!(
+            "matched Lean: {} USB, buffer and transmission cases",
+            usb25.iter().sum::<usize>()
+        );
         assert_eq!(mobile, 1056);
         assert_eq!(
             fidelity,
@@ -1070,7 +1136,7 @@ mod model_comparison {
             1_766_000_000,
         ] {
             let s = receiver(hz, 1, 0.45, -1, Input::Rtl).unwrap();
-            let name = format!("IQ_{}_WFM_1781000000000.wav", capture_center(hz));
+            let name = format!("IQ_{}_WFM_1781000000000.wav", capture_center(hz, false));
             assert_eq!(
                 crate::source::recording_center(&name),
                 Some(s.source.center)

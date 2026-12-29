@@ -1,6 +1,7 @@
 //! Streaming receiver. A VFO retains its filter, oscillator and clock state across input blocks.
 pub(crate) mod adaptive;
 pub(crate) mod broadcast;
+mod interference;
 pub(crate) mod quality;
 use crate::filters::{Blanker, Ctcss, FmFilter};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32 as C};
@@ -138,6 +139,10 @@ pub struct Vfo {
     pub sync_am: bool,
     #[serde(default)]
     pub auto_notch: bool,
+    #[serde(default)]
+    pub adjacent: bool,
+    #[serde(default)]
+    pub multipath: bool,
     pub decode_rds: bool,
     pub incremental_rds: bool,
     pub high_pass: u32,
@@ -172,6 +177,10 @@ pub struct ModeSettings {
     pub sync_am: bool,
     #[serde(default)]
     pub auto_notch: bool,
+    #[serde(default)]
+    pub adjacent: bool,
+    #[serde(default)]
+    pub multipath: bool,
     pub decode_rds: bool,
     pub incremental_rds: bool,
     pub high_pass: u32,
@@ -199,6 +208,8 @@ impl ModeSettings {
             carrier_agc: v.carrier_agc,
             sync_am: v.sync_am,
             auto_notch: v.auto_notch,
+            adjacent: v.adjacent,
+            multipath: v.multipath,
             decode_rds: v.decode_rds,
             incremental_rds: v.incremental_rds,
             high_pass: v.high_pass,
@@ -224,6 +235,8 @@ impl ModeSettings {
         v.carrier_agc = self.carrier_agc;
         v.sync_am = self.sync_am;
         v.auto_notch = self.auto_notch;
+        v.adjacent = self.adjacent;
+        v.multipath = self.multipath;
         v.decode_rds = self.decode_rds;
         v.incremental_rds = self.incremental_rds;
         v.high_pass = self.high_pass;
@@ -267,6 +280,8 @@ impl Default for Vfo {
             carrier_agc: true,
             sync_am: false,
             auto_notch: false,
+            adjacent: false,
+            multipath: false,
             decode_rds: true,
             incremental_rds: true,
             high_pass: 0,
@@ -744,6 +759,8 @@ impl Detector {
 }
 
 pub struct Channel {
+    adjacent: Option<Box<interference::Adjacent>>,
+    echo: Option<Box<interference::Echo>>,
     tracker: crate::listen::Tracker,
     doppler_hz: i32,
     listener: crate::listen::Listen,
@@ -830,6 +847,8 @@ impl Channel {
                 Complex64::from_polar(1., -std::f64::consts::TAU * f64::from(shift) * delay);
         }
         Self {
+            adjacent: None,
+            echo: None,
             tracker: Default::default(),
             listener: Default::default(),
             noise: None,
@@ -900,6 +919,13 @@ impl Channel {
                 self.noise = None;
                 self.detector.cw_average = Default::default();
             }
+            if config.offset != c.offset
+                || config.adjacent != c.adjacent
+                || config.multipath != c.multipath
+            {
+                self.adjacent = None;
+                self.echo = None;
+            }
             if config.sync_am != c.sync_am {
                 self.detector.am = Default::default();
             }
@@ -960,6 +986,9 @@ impl Channel {
     }
     pub fn details(&self) -> Option<crate::rds::Details> {
         self.detector.rds.as_ref()?.details()
+    }
+    pub(crate) fn transmitting(&self) -> bool {
+        self.detector.open && self.config.squelch > -120. && self.config.mode != Mode::RAW
     }
     pub fn dcs_open(&self) -> bool {
         self.detector.dcs.as_ref().is_none_or(|gate| gate.open())
@@ -1026,9 +1055,26 @@ impl Channel {
         } else {
             self.noise = None;
         }
+        if self.config.adjacent && self.config.mode != Mode::RAW {
+            self.adjacent.get_or_insert_with(|| {
+                Box::new(interference::Adjacent::new(
+                    self.channel.input as u32 >> self.coarse.len(),
+                    self.config.bandwidth,
+                ))
+            });
+        } else {
+            self.adjacent = None;
+        }
+        if self.config.multipath && self.config.mode == Mode::WFM {
+            self.echo.get_or_insert_with(Box::default);
+        } else {
+            self.echo = None;
+        }
         let mut strength = self.noise_reduction();
         let mut processed = 0;
         let Self {
+            adjacent,
+            echo,
             noise,
             listener,
             blanker,
@@ -1067,7 +1113,13 @@ impl Channel {
                 processed = out.len();
                 strength = n.strength;
             }
+            if let Some(f) = adjacent {
+                x = f.step(x);
+            }
             channel.push(x, |mut iq| {
+                if let Some(f) = echo {
+                    iq = f.step(iq);
+                }
                 if let Some(filter) = narrow_cw {
                     iq = filter.step(iq);
                 }

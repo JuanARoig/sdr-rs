@@ -358,6 +358,17 @@ impl Board {
     pub fn reports_seen(&self) -> u64 {
         self.data.as_ref().map_or(0, |b| b.valid)
     }
+    pub(crate) fn active_aircraft(&self) -> usize {
+        self.data
+            .as_ref()
+            .filter(|b| b.kind == Kind::Adsb)
+            .map_or(0, |b| {
+                b.tracks
+                    .iter()
+                    .filter(|t| fresh(b.now, t.at, 30_000))
+                    .count()
+            })
+    }
     pub fn extent(&self) -> Option<f64> {
         let station = self.station?;
         let b = self.data.as_ref()?;
@@ -846,6 +857,19 @@ mod tests {
         }
         let row = band.timeline(1)[&1];
         assert_eq!((row[0], row[1], row[29]), (1, 0, 2));
+    }
+    #[test]
+    fn reception_statistics_need_fresh_aircraft_and_real_receiver_coordinates() {
+        let mut board = Board::default();
+        let track = flight("ABCDEF", (0., 1.));
+        board.ingest(batch(1000, vec![track.clone()]));
+        assert_eq!(board.active_aircraft(), 1);
+        assert!(board.extent().is_none());
+        board.locate(Some((0., 0.)));
+        assert!((board.extent().unwrap() - 60.).abs() < 0.001);
+        board.ingest(batch(32000, vec![track]));
+        assert_eq!(board.active_aircraft(), 0);
+        assert!(board.extent().is_none());
     }
     #[test]
     fn north_up_true_bearing_date_line_and_range_reset() {

@@ -111,7 +111,8 @@ pub(super) struct Tools {
     pub audio_ms: u64,
     pub monitor: crate::reception::Monitor,
     pub jump: Option<(PathBuf, u32)>,
-    marks: Vec<u32>,
+    pub calls: Vec<u32>,
+    marks: Vec<(u32, Option<(bool, u64)>)>,
     pub floor: Option<f32>,
     pub field: super::field::Panel,
     pub channel_hz: Vec<Option<u64>>,
@@ -262,13 +263,24 @@ impl Tools {
                             let side = file.with_extension("wav.marks");
                             if side
                                 .metadata()
-                                .is_ok_and(|m| m.is_file() && m.len() <= 4096)
+                                .is_ok_and(|m| m.is_file() && m.len() <= 12288)
                                 && let Ok(s) = fs::read_to_string(side)
                             {
                                 self.marks = s
                                     .lines()
                                     .take(256)
-                                    .filter_map(|line| line.parse().ok())
+                                    .filter_map(|line| {
+                                        let mut a = line.split_ascii_whitespace();
+                                        let ms = a.next()?.parse().ok()?;
+                                        let loss = match a.next() {
+                                            None => None,
+                                            Some(tag @ ("IQ" | "READ")) => {
+                                                Some((tag == "IQ", a.next()?.parse().ok()?))
+                                            }
+                                            _ => return None,
+                                        };
+                                        a.next().is_none().then_some((ms, loss))
+                                    })
                                     .collect();
                             }
                         }
@@ -298,12 +310,22 @@ impl Tools {
             egui::ComboBox::from_label("Jump to marker")
                 .selected_text(format!("{:.2} s", self.start as f64 / 1000.))
                 .show_ui(ui, |ui| {
-                    for (i, &ms) in self.marks.iter().enumerate() {
+                    for (i, &(ms, loss)) in self.marks.iter().enumerate() {
                         if ui
                             .selectable_value(
                                 &mut self.start,
                                 u64::from(ms),
-                                format!("{}   {:.2} s", i + 1, ms as f64 / 1000.),
+                                format!(
+                                    "{}   {:.2} s{}",
+                                    i + 1,
+                                    ms as f64 / 1000.,
+                                    match loss {
+                                        None => String::new(),
+                                        Some((true, n)) => format!("   {n} lost I/Q samples"),
+                                        Some((false, 0)) => "   Input interrupted".into(),
+                                        Some((false, ms)) => format!("   Slow input ({ms} ms)"),
+                                    }
+                                ),
                             )
                             .clicked()
                         {
@@ -414,6 +436,16 @@ impl Tools {
             }
             ui.label(format!("{:.1} s behind", delay as f32 / 1000.));
         });
+        if ui
+            .add_enabled(
+                !self.calls.is_empty(),
+                Button::new("Replay last transmission"),
+            )
+            .on_hover_text("Use squelch on channel 1. Returns to Live after replay.")
+            .clicked()
+        {
+            cmd = Some(Control::ReplayCall);
+        }
         if iq {
             ui.checkbox(&mut self.tune_history, "Tune recorded I/Q")
                 .on_hover_text("Select a signal in the history. Only the speaker output changes.");
@@ -467,6 +499,12 @@ impl Tools {
             {
                 self.seek =
                     (((pos.y - rect.top()) / rect.height()).clamp(0., 1.) * span as f32) as u32;
+                if !self.tune_history
+                    && let Some(&ms) = self.calls.iter().min_by_key(|ms| ms.abs_diff(self.seek))
+                    && ms.abs_diff(self.seek) <= span / 32
+                {
+                    self.seek = ms;
+                }
                 if self.tune_history {
                     let offset = ((pos.x - rect.left()) / rect.width() - 0.5) * rate as f32;
                     let target = self
@@ -515,6 +553,13 @@ impl Tools {
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
+            for &ms in self.calls.iter().filter(|&&ms| ms <= span) {
+                let y = rect.top() + rect.height() * ms as f32 / span as f32;
+                painter.line_segment(
+                    [egui::pos2(rect.left(), y), egui::pos2(rect.left() + 18., y)],
+                    (2., Color32::YELLOW),
+                );
+            }
             let y = rect.top() + delay.min(span) as f32 / span as f32 * rect.height();
             painter.hline(rect.x_range(), y, egui::Stroke::new(1_f32, Color32::YELLOW));
             let i = self
@@ -702,6 +747,19 @@ impl Radio {
                     if m.running() && ui.button("Cancel").clicked(){m.begin(2);}
                 });
                 ui.label(m.summary());
+            });
+            let monitor=&self.tools.monitor;
+            if self.prefs.settings.source.kind==crate::source::Input::Rtl && self.prefs.settings.source.direct==crate::source::Direct::Off
+                && let Some(gain)=monitor.advice{ui.small(format!("Suggested manual gain {gain:.1} dB"));}
+            ui.collapsing("Signal history",|ui|{
+                trend_chart(ui,&monitor.trend,"SNR","dB",|v|v.snr);
+                trend_chart(ui,&monitor.trend,"Near full scale","%",|v|v.clip);
+                trend_chart(ui,&monitor.trend,"Requested gain","dB",|v|v.gain);
+                if monitor.trend.back().is_some_and(|p|p.messages>=0.){
+                    trend_chart(ui,&monitor.trend,"ADS-B","msg/s",|v|v.messages);
+                    trend_chart(ui,&monitor.trend,"Aircraft","",|v|v.aircraft);
+                    trend_chart(ui,&monitor.trend,"Farthest","NM",|v|v.range_nm);
+                }
             });
             let h = self.tools.health;
             ui.label(format!(
@@ -1018,6 +1076,31 @@ impl Radio {
             ui.add(
                 DragValue::new(self.tools.priority.get_or_insert(99900000)).prefix("Priority Hz "),
             );
+            if ui
+                .add_enabled(live, Button::new("Monitor priority continuously"))
+                .on_hover_text(
+                    "Add a squelched receiver in the current bandwidth without retuning.",
+                )
+                .clicked()
+            {
+                match priority_vfo(
+                    &s.tuning,
+                    self.active,
+                    self.tools.priority.unwrap(),
+                    self.rate,
+                ) {
+                    Some(v) => {
+                        self.prefs
+                            .colors
+                            .push(super::channel_color(s.tuning.vfos.len()));
+                        s.tuning.vfos.push(v);
+                    }
+                    None => {
+                        self.note =
+                            "Select a different frequency inside the captured bandwidth.".into()
+                    }
+                }
+            }
             ui.add(Slider::new(self.tools.interval.get_or_insert(5), 2..=60).text("Check every s"));
             if ui
                 .add_enabled(live, Button::new("Check priority channel"))
@@ -1298,4 +1381,62 @@ fn activity_actions_use_saved_tuning_and_do_not_duplicate() -> Result<()> {
     drop(r);
     fs::remove_dir_all(dir)?;
     Ok(())
+}
+
+fn priority_vfo(t: &Tuning, index: usize, hz: u64, rate: u32) -> Option<Vfo> {
+    let mut v = Vfo::for_mode(t.vfos.get(index)?.mode);
+    v.offset = i32::try_from(i128::from(hz) - i128::from(t.center)).ok()?;
+    v.auto_squelch = true;
+    v.volume = t.vfos[index].volume;
+    v.name = "Priority".into();
+    (v.in_capture(rate) && !t.vfos.iter().any(|c| !c.disabled && c.offset == v.offset)).then_some(v)
+}
+#[test]
+fn priority_stays_inside_capture_and_preserves_main() {
+    let t = Tuning::default();
+    let original = t.center;
+    assert!(priority_vfo(&t, 0, original + 2_000_000, 1_024_000).is_none());
+    assert!(priority_vfo(&t, 0, dial(&t, 0), 1_024_000).is_none());
+    let v = priority_vfo(&t, 0, original + 150_000, 1_024_000).unwrap();
+    assert!(v.auto_squelch);
+    assert_eq!(t.center, original);
+    assert_eq!(t.vfos.len(), 1);
+}
+
+fn trend_chart(
+    ui: &mut Ui,
+    history: &VecDeque<crate::reception::Point>,
+    name: &str,
+    unit: &str,
+    get: fn(&crate::reception::Point) -> f32,
+) {
+    let Some(value) = history.back().map(get) else {
+        return;
+    };
+    if value < 0. {
+        ui.small(format!("{name} unavailable"));
+        return;
+    }
+    let peak = history.iter().map(get).fold(0.01, f32::max);
+    ui.label(format!("{name} {value:.2} {unit}"));
+    let (r, _) = ui.allocate_exact_size(
+        vec2(ui.available_width().max(1.), 28.),
+        egui::Sense::hover(),
+    );
+    let mut last = None;
+    for (i, v) in history.iter().rev().map(get).enumerate() {
+        if v < 0. {
+            last = None;
+            continue;
+        }
+        let point = egui::pos2(
+            r.right() - i as f32 * r.width() / 59.,
+            r.bottom() - r.height() * v / peak,
+        );
+        if let Some(prev) = last {
+            ui.painter()
+                .line_segment([prev, point], (1.5, ui.visuals().text_color()));
+        }
+        last = Some(point);
+    }
 }

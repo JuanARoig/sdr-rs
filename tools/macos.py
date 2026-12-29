@@ -67,7 +67,7 @@ def notices(packages, files):
         yield (Path("ipad/Vendor") / name).read_text()
 
 
-def build_app(app, binary, packages, package):
+def build_app(app, binary, packages, package, *, store_id=None):
     contents = app / "Contents"
     resources = contents / "Resources"
     resources.mkdir(parents=True)
@@ -83,7 +83,9 @@ def build_app(app, binary, packages, package):
         "CFBundleDisplayName": "sdr-rs",
         "CFBundleExecutable": "sdr-rs",
         "CFBundleIconFile": "Receiver.icns",
-        "CFBundleIdentifier": "io.github.juanaroig.sdrpprust",
+        "CFBundleIdentifier": store_id or "io.github.juanaroig.sdrpprust",
+        **({"LSApplicationCategoryType": "public.app-category.utilities",
+            "LSMinimumSystemVersion": "12.0"} if store_id else {}),
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "sdr-rs",
         "CFBundlePackageType": "APPL",
@@ -104,6 +106,9 @@ def build_app(app, binary, packages, package):
     readme = re.sub(r"\]\((?!https?://|#)", f"]({files}/", readme)
     (resources / "README.md").write_text(readme.replace("docs/receiver.png)", "docs/receiver.png?raw=true)"))
     (resources / "THIRD-PARTY-NOTICES.txt").write_text("\n\n".join(notices(packages, files)) + "\n")
+    if store_id:
+        shutil.copyfile("ipad/PrivacyInfo.xcprivacy", resources / "PrivacyInfo.xcprivacy")
+        return
     subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
 
 

@@ -15,6 +15,9 @@ typedef struct {
     bool sync_am, notch, afc;
     uint8_t reduction;
     bool auto_nr;
+    uint32_t usb_rate, direct;
+    int32_t ppm;
+    bool digital_agc, adjacent, multipath, adaptive_buffer, priority;
 } Dial;
 
 typedef struct {
@@ -37,7 +40,13 @@ typedef struct {
     bool hit;
     uint8_t issue[32];
     uint64_t audio_ms;
+    int32_t gain_limit, suggested;
+    uint32_t calls[32];
 } Readout;
+uint64_t sdr_device(void);
+typedef struct { float snr, clip, gain, messages, aircraft, range_nm; } SignalPoint;
+uint32_t sdr_trend(SignalPoint *points, uint32_t capacity);
+bool sdr_last_call(void);
 bool sdr_weather(void);
 bool sdr_hold(bool hold);
 bool sdr_exclude(const uint32_t *items, uint32_t count);
@@ -53,7 +62,7 @@ bool sdr_begin_at(uint32_t source, Dial dial, bool audio, const char *file, uint
 bool sdr_mark(void);
 bool sdr_report(uint64_t stamp);
 bool sdr_adjust(Dial dial, bool gain_changed);
-uint32_t sdr_capture_center(uint32_t hz);
+uint32_t sdr_capture_center(uint32_t hz, bool direct);
 float sdr_channel_shift(uint32_t mode, uint32_t width);
 bool sdr_history(uint32_t seconds, bool iq);
 bool sdr_save_history(const char *file, bool iq, uint32_t end, uint32_t length);

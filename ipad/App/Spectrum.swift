@@ -70,6 +70,7 @@ struct Spectrum: View {
   let rate: Int
   let second: Int?
   let capture: Int
+  let calls: [UInt32]
   let replay: ((Int, Int) -> Void)?
   let tune: (Int, Int?, Bool) -> Void
   @State private var zoom = 1.0
@@ -137,6 +138,15 @@ struct Spectrum: View {
         c.fill(signal, with: .color(.cyan.opacity(0.11)))
         rule(&c, marker, 0, marker, h, mint)
         if measure { drawCursors(&c, w, h) }
+        if let latest = trace.times.first {
+          for age in calls {
+            let distance = UInt64(age) * UInt64(max(1,rate)) / 1000
+            if distance <= latest, let row = trace.times.firstIndex(where: { $0 <= latest - distance }) {
+              let y = h + axis + CGFloat(row) / CGFloat(Trace.height) * (size.height-h-axis)
+              rule(&c, 0, y, 20, y, .yellow)
+            }
+          }
+        }
         if !trace.utc.isEmpty { drawTimes(&c, h + axis, size.height) }
         if let y = pointerY, y >= h + axis, dragStart == nil {
           c.fill(

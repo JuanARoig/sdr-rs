@@ -111,7 +111,50 @@ impl ClockMatch {
     }
 }
 
+// Only affects the speaker clock. Never insert, discard or rewrite recorded
+// samples. Require a full window of healthy callback headroom before shrinking.
+struct Reserve {
+    ceiling: usize,
+    minimum: usize,
+    frames: u64,
+    lost: usize,
+}
+impl Reserve {
+    fn new(ceiling: usize) -> Self {
+        Self {
+            ceiling,
+            minimum: usize::MAX,
+            frames: 0,
+            lost: 0,
+        }
+    }
+    fn observe(
+        &mut self,
+        target: usize,
+        queued: usize,
+        incoming: usize,
+        input: u32,
+        lost: usize,
+    ) -> usize {
+        if self.lost != lost || queued < self.ceiling / 5 {
+            self.lost = lost;
+            self.frames = 0;
+            self.minimum = usize::MAX;
+            return self.ceiling;
+        }
+        self.minimum = self.minimum.min(queued);
+        self.frames = self.frames.saturating_add(incoming as u64);
+        if self.frames < u64::from(input) * 10 {
+            return target;
+        }
+        self.frames = 0;
+        let next = crate::mobile::stable_reserve(self.ceiling, target, self.minimum);
+        self.minimum = usize::MAX;
+        next
+    }
+}
 pub struct Speaker {
+    reserve: Option<Reserve>,
     clock: Option<ClockMatch>,
     _stream: Stream,
     queue: HeapProd<Frame>,
@@ -243,7 +286,12 @@ impl Speaker {
         };
         stream.play()?;
         Ok(Self {
-            clock: (mobile && source.is_some()).then(|| ClockMatch::new(prefill)),
+            reserve: source
+                .filter(|s| s.kind == Input::Rtl && s.adaptive_buffer)
+                .map(|_| Reserve::new(prefill)),
+            clock: source
+                .filter(|s| mobile || (s.kind == Input::Rtl && s.adaptive_buffer))
+                .map(|_| ClockMatch::new(prefill)),
             _stream: stream,
             queue,
             rate: cfg.sample_rate.0,
@@ -271,6 +319,18 @@ impl Speaker {
             "Audio device disconnected"
         );
         let step = self.clock.as_mut().map_or(self.rate, |clock| {
+            if let Some(reserve) = &mut self.reserve {
+                clock.target = reserve.observe(
+                    clock.target,
+                    self.queue.occupied_len(),
+                    frames.len(),
+                    input_rate,
+                    self.state
+                        .missing
+                        .load(Ordering::Relaxed)
+                        .wrapping_add(self.dropped),
+                );
+            }
             clock.step(
                 self.rate,
                 input_rate,
@@ -465,6 +525,21 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn adaptive_reserve_restores_on_loss_and_never_exceeds_legacy_delay() {
+        let mut r = Reserve::new(12000);
+        let mut target = 12000;
+        for n in 1..=1200 {
+            target = r.observe(target, 10000, 4800, 48000, 0);
+            if n < 100 {
+                assert_eq!(target, 12000)
+            }
+            assert!((8000..=12000).contains(&target));
+        }
+        assert_eq!(target, 8000);
+        assert_eq!(r.observe(target, 9000, 4800, 48000, 1), 12000);
+        assert_eq!(r.observe(target, 100, 4800, 48000, 1), 12000);
+    }
     #[test]
     fn live_clock_handles_burst_delivery_and_both_drift_directions() {
         // One 64 ms USB transfer per cycle, with a 0.75% clock mismatch.

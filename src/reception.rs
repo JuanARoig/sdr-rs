@@ -9,6 +9,10 @@ pub(crate) struct Monitor {
     last: Health,
     samples: u64,
     pub survey: Survey,
+    pub trend: std::collections::VecDeque<Point>,
+    pub advice: Option<f32>,
+    reports: u64,
+    hz: Option<u64>,
 }
 pub(crate) fn trouble(
     clips: u64,
@@ -55,6 +59,29 @@ impl Monitor {
             h.stalls > p.stalls,
             h.dropped_audio > p.dropped_audio || h.missing_audio > p.missing_audio,
         );
+        let hz = d.channel_hz.first().copied().flatten();
+        if self.hz != hz {
+            self.trend.clear();
+            self.hz = hz;
+        }
+        let air = board.filter(|b| b.air());
+        let valid = air.map_or(0, Board::reports_seen);
+        let per_second = valid.saturating_sub(self.reports) as f32 * rate as f32 / n as f32;
+        self.reports = valid;
+        if self.trend.len() >= 60 {
+            self.trend.pop_front();
+        }
+        let clips = h.clipped.saturating_sub(p.clipped);
+        let gain = h.auto_gain.or(d.requested_gain);
+        self.trend.push_back(Point {
+            snr: signal(d, rate),
+            clip: 100. * clips as f32 / n as f32,
+            gain: gain.unwrap_or(-1.),
+            messages: if air.is_some() { per_second } else { -1. },
+            aircraft: air.map_or(0, Board::active_aircraft) as f32,
+            range_nm: air.and_then(Board::extent).map_or(-1., |v| v as f32),
+        });
+        self.advice = advice(&self.trend);
         self.last = h;
         self.samples = d.samples;
         if self.survey.running() {
@@ -173,4 +200,94 @@ mod tests {
         m.survey.observe(200, 1, -40., 0, None);
         assert!(m.survey.changed && !m.survey.running());
     }
+}
+
+pub(crate) fn band_snr(bins: &[f32], lo: f32, hi: f32, median: f32) -> f32 {
+    let n = bins.len();
+    let first = (lo * n as f32).floor().clamp(0., n as f32) as usize;
+    let end = (hi * n as f32).ceil().clamp(0., n as f32) as usize;
+    if first >= end {
+        return 0.;
+    }
+    let total = bins[first..end]
+        .iter()
+        .map(|&db| 10f64.powf(((db - median) * 0.1) as f64))
+        .sum::<f64>();
+    let ratio = total * std::f64::consts::LN_2 / (end - first) as f64 - 1.;
+    (10. * ratio.max(1.).log10()) as f32
+}
+
+#[repr(C)]
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct Point {
+    pub snr: f32,
+    pub clip: f32,
+    pub gain: f32,
+    pub messages: f32,
+    pub aircraft: f32,
+    pub range_nm: f32,
+}
+fn signal(d: &Display, rate: u32) -> f32 {
+    let Some((lo, hi)) = d.passband else {
+        return 0.;
+    };
+    if d.bins.is_empty() {
+        return 0.;
+    }
+    let mut values = [0f32; 1024];
+    let step = d.bins.len().div_ceil(values.len());
+    let n = d.bins.len().div_ceil(step);
+    for (dst, src) in values.iter_mut().zip(d.bins.iter().step_by(step)) {
+        *dst = *src;
+    }
+    let median = *values[..n].select_nth_unstable_by(n / 2, f32::total_cmp).1;
+    band_snr(
+        &d.bins,
+        0.5 + lo / rate as f32,
+        0.5 + hi / rate as f32,
+        median,
+    )
+}
+// Suggest a conservative manual starting point only after repeated near-rail
+// readings or a sustained known level. Never assume an unknown Auto value.
+fn advice(points: &std::collections::VecDeque<Point>) -> Option<f32> {
+    let v = points.back()?;
+    if points.len() < 3 {
+        return None;
+    }
+    let recent = points.iter().rev().take(3);
+    if !recent.clone().all(|p| p.gain == v.gain) {
+        return None;
+    }
+    if recent.clone().all(|p| p.clip > 0.1) {
+        return if v.gain < 0. {
+            Some(14.4)
+        } else {
+            [0., 7.7, 14.4, 19.7, 25.4, 29.7, 36.4, 40.2, 44.5, 49.6]
+                .into_iter()
+                .rev()
+                .find(|&db| db < v.gain)
+        };
+    }
+    (v.gain >= 0. && recent.clone().all(|p| p.clip <= 0.1)).then_some(v.gain)
+}
+#[test]
+fn manual_advice_needs_three_consistent_windows() {
+    let mut v = std::collections::VecDeque::from(
+        [Point {
+            gain: -1.,
+            ..Default::default()
+        }; 3],
+    );
+    assert_eq!(advice(&v), None);
+    for p in &mut v {
+        p.clip = 0.2
+    }
+    assert_eq!(advice(&v), Some(14.4));
+    v[2].gain = 14.4;
+    assert_eq!(advice(&v), None);
+    for p in &mut v {
+        p.gain = 14.4
+    }
+    assert_eq!(advice(&v), Some(7.7));
 }

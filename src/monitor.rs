@@ -18,6 +18,7 @@ pub(crate) struct Shift {
     pub pause: bool,
     pub delay_ms: u32,
     held: u64,
+    pub(crate) stop_after: Option<u64>,
     #[cfg(any(feature = "audio", test))]
     tapes: std::collections::HashMap<String, Tape>,
 }
@@ -54,6 +55,7 @@ impl Shift {
     pub fn seek(&mut self, ms: u32, pause: bool) {
         self.delay_ms = ms.min(1000 * self.seconds);
         self.pause = pause;
+        self.stop_after = None;
         self.held = 0;
     }
     // Pause and rewind preserve the preview. Returning to Live drops it.
@@ -64,6 +66,12 @@ impl Shift {
         }
     }
     pub fn advance(&mut self, n: usize) {
+        if let Some(remaining) = &mut self.stop_after {
+            *remaining = remaining.saturating_sub(n as u64);
+            if *remaining == 0 {
+                self.seek(0, false);
+            }
+        }
         if self.pause {
             self.held += n as u64 * 1000;
             self.delay_ms =
@@ -285,4 +293,89 @@ fn trigger_includes_pre_roll_and_resets_at_retune() -> Result<()> {
     assert_eq!(hound::WavReader::open(&p)?.duration(), 48016);
     std::fs::remove_file(p)?;
     Ok(())
+}
+
+/// Sample timestamps, independent of display frame delivery. The newest 32
+/// openings fit even a busy channel without copying the replay audio.
+#[derive(Default)]
+pub(crate) struct Calls {
+    start: Option<u64>,
+    last: u64,
+    done: VecDeque<(u64, u64)>,
+    dial: Option<u64>,
+}
+impl Calls {
+    pub(crate) fn observe(&mut self, dial: Option<u64>, open: bool, now: u64, available: u64) {
+        if self.dial != dial || available == 0 {
+            self.done.clear();
+            self.start = None;
+            self.dial = dial;
+        }
+        if available == 0 || dial.is_none() {
+            return;
+        }
+        while self
+            .done
+            .front()
+            .is_some_and(|&(start, _)| now.saturating_sub(start) > available)
+        {
+            self.done.pop_front();
+        }
+        if open {
+            self.start.get_or_insert(now);
+            self.last = now;
+        } else if now.saturating_sub(self.last) >= 250
+            && let Some(start) = self.start.take()
+            && self.last.saturating_sub(start) >= 60
+        {
+            if self.done.len() == 32 {
+                self.done.pop_front();
+            }
+            if now.saturating_sub(start) <= available {
+                self.done.push_back((start, self.last));
+            }
+        }
+    }
+    pub(crate) fn offsets(&self, now: u64, available: u64) -> Vec<u32> {
+        self.done
+            .iter()
+            .rev()
+            .filter_map(|&(start, _)| {
+                let age = now.checked_sub(start)?;
+                (age <= available).then_some(age as u32)
+            })
+            .collect()
+    }
+    pub(crate) fn latest(&self, now: u64, available: u64) -> Option<(u32, u64)> {
+        let &(start, end) = self.done.back()?;
+        let age = now.checked_sub(start)?;
+        let rewind = call_delay(age, available)?;
+        Some((rewind as u32, rewind - now.saturating_sub(end) + 100))
+    }
+}
+
+pub(crate) fn call_delay(age: u64, available: u64) -> Option<u64> {
+    (age <= available).then(|| age.saturating_add(100).min(available))
+}
+
+#[test]
+fn replay_joins_short_fades_and_rejects_expired_or_retuned_calls() {
+    let mut c = Calls::default();
+    let a = Some(119_000_000);
+    for (t, open) in [
+        (100, true),
+        (170, true),
+        (200, false),
+        (320, true),
+        (450, false),
+    ] {
+        c.observe(a, open, t, 1000);
+    }
+    assert!(c.latest(450, 1000).is_none());
+    c.observe(a, false, 570, 1000);
+    assert_eq!(c.latest(600, 1000), Some((600, 420)));
+    assert_eq!(c.offsets(600, 1000), [500]);
+    assert!(c.latest(1200, 1000).is_none());
+    c.observe(Some(120_000_000), false, 601, 1000);
+    assert!(c.latest(601, 1000).is_none());
 }

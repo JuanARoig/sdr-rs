@@ -1,6 +1,6 @@
 # Contributing to Lean verification
 
-Run these commands from the repository root. Use Python 3.11 or later and [Lean 4.33.1](verification/lean-toolchain) with Lake. Updates and comparisons also need Rust and Cargo.
+Run these commands from the repository root. Use Python 3.11 or later and [Lean 4.33.1](verification/lean-toolchain) with Lake. Updates and comparisons also need Rust, Cargo and a C++17 compiler.
 
 ## Check a clean checkout
 
@@ -9,7 +9,7 @@ bash verification/check.sh
 bash verification/compare.sh
 ```
 
-The first command checks the saved inputs, builds the proofs, audits axioms and replays each module. The second compares Lean results with Rust. GitHub Actions runs both before the platform builds.
+The first command checks the saved inputs, builds the proofs, audits axioms and replays each module. The second compares Lean results with Rust and the iPad USB transfer check in C++. GitHub Actions runs both before the platform builds.
 
 ## Change a proof
 

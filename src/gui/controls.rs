@@ -1776,6 +1776,7 @@ impl Radio {
                 }
             }
             if rtl {
+                ui.add_enabled_ui(!live, |ui| {ui.checkbox(&mut src.adaptive_buffer,"Adaptive playback buffer").on_hover_text("Gradually reduce the reserve after 10 seconds of stable USB playback.");});
                 ui.checkbox(&mut src.digital_agc, "RTL digital AGC");
                 ui.checkbox(&mut src.offset_tuning, "Offset tuning")
                     .on_hover_text("USB shifts the tuner LO and IF together by 125 kHz. Server support varies.");
@@ -1885,6 +1886,14 @@ impl Radio {
             ui.checkbox(&mut v.fm_follow_bandwidth, "FM deviation follows bandwidth");
         }
         if v.mode != Mode::RAW {
+            ui.checkbox(&mut v.adjacent, "Reject adjacent carrier")
+                .on_hover_text(
+                    "Experimental. Suppress one dominant carrier outside this passband.",
+                );
+            if v.mode == Mode::WFM {
+                ui.checkbox(&mut v.multipath, "FM multipath correction")
+                    .on_hover_text("Experimental. Reduce short echoes on strong stations.");
+            }
             ui.checkbox(&mut v.auto_nr, "Automatic noise reduction")
                 .on_hover_text("Adjusts from 0 to 65% using the noise around this channel.");
             if !v.auto_nr {

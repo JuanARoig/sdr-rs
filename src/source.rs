@@ -278,6 +278,7 @@ pub struct SourceConfig {
     pub gain: Option<f32>,
     pub ppm: i32,
     pub digital_agc: bool,
+    pub adaptive_buffer: bool,
     pub offset_tuning: bool,
     pub direct: Direct,
     /// Applying power always requires explicit consent for this session.
@@ -306,6 +307,7 @@ impl Default for SourceConfig {
             gain: None,
             ppm: 0,
             digital_agc: false,
+            adaptive_buffer: false,
             offset_tuning: false,
             direct: Direct::Off,
             bias_tee: false,

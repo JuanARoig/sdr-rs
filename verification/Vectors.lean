@@ -1,3 +1,4 @@
+import Radio.Receiver25
 import Radio.Fidelity
 import Radio.Field
 import Radio.Mobile
@@ -15,6 +16,19 @@ open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 open Radio.ReceiverTools
 open Radio.ReceiverState
 def main : IO Unit := do
+  for c in [0,1,19,20,2880,11025,12000] do
+    for t in [0,c/2,c*2/3,c] do
+      for low in [0,c/3,c/3+1,c/2,c,2*c] do
+        IO.println s!"stableReserve {c} {t} {low} {Radio.Receiver25.reserve c t low}"
+  for a in [0,1,99,100,101,15000,15001,60000] do
+    for n in [0,1,100,15000,15001,60000] do
+      let delay := (Radio.Receiver25.rewind a n).map Int.ofNat
+      IO.println s!"callRewind {a} {n} {delay.getD (-1)}"
+  for hz in [0,1023999,1024000,1024001,2000000,2047999,2048000,2048001] do
+    IO.println s!"usb25 {hz} {Radio.Receiver25.validRate hz}"
+  for n in [0,3759,3760,7519,7520,8192,32768] do
+    for same in [true,false] do
+      IO.println s!"repeat25 {n} {same} {Radio.Receiver25.stalled n same}"
   for (mode,ratio) in [(0,5),(1,3),(2,3),(3,0)] do
     for n in [0,1,2,3,4,5,255] do
       for p in [0,1,2,3,4,5,6,9,10,11] do

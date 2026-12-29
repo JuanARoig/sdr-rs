@@ -1,6 +1,6 @@
 //! The C transport handles mapping lifetime and atomic publication. All I/O
 //! happens on the existing engine worker. No shared references into USB memory.
-use super::{RATE, Window};
+use super::Window;
 use crate::source::{Format, Source, SourceConfig};
 use anyhow::{Result, bail, ensure};
 use rustfft::num_complex::Complex32;
@@ -11,7 +11,17 @@ use std::{
 };
 
 unsafe extern "C" {
-    fn sdr_connect(out: *mut *mut c_void, rate: u32, hz: u32, gain: i32) -> i32;
+    fn sdr_connect(
+        out: *mut *mut c_void,
+        rate: u32,
+        hz: u32,
+        gain: i32,
+        ppm: i32,
+        direct: u32,
+        agc: bool,
+    ) -> i32;
+    fn sdr_wait(d: *mut c_void, cursor: u64) -> i32;
+    fn sdr_restart(d: *mut c_void, rate: u32) -> bool;
     fn sdr_tune(d: *mut c_void, hz: u32) -> bool;
     fn sdr_gain(d: *mut c_void, gain: i32) -> bool;
     fn sdr_written(d: *mut c_void) -> u64;
@@ -34,12 +44,13 @@ struct Radio {
     first_read: bool,
     lost: u64,
     buffer: Vec<u8>,
+    recovery: crate::mobile::Recovery,
 }
 
 fn gain(cfg: &SourceConfig) -> Result<i32> {
     ensure!(
-        !cfg.bias_tee && matches!(cfg.rate, RATE | 2_000_000),
-        "Use 1.024 or 2 MS/s with bias power off"
+        !cfg.bias_tee && super::valid_usb_rate(cfg.rate),
+        "Use 1.024, 2 or 2.048 MS/s with bias power off"
     );
     match cfg.gain {
         None => Ok(-1),
@@ -53,19 +64,34 @@ pub(crate) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
     let hz = cfg.center.try_into()?;
     let setting = gain(cfg)?;
     // SAFETY: connect either initializes one owned mapping or cleans up on failure.
-    let code = unsafe { sdr_connect(&mut ptr, cfg.rate, hz, setting) };
+    let code = unsafe {
+        sdr_connect(
+            &mut ptr,
+            cfg.rate,
+            hz,
+            setting,
+            cfg.ppm,
+            cfg.direct as u32,
+            cfg.digital_agc,
+        )
+    };
     let driver = match code {
         0 => NonNull::new(ptr).ok_or_else(|| anyhow::anyhow!("Missing USB handle"))?,
-        1 => bail!("Enable RTLBridge in Settings under Apps, then connect the RTL-SDR to USB-C."),
+        1 => bail!(
+            "Enable the driver in Settings under Apps > sdr-rs > Drivers, then connect the RTL-SDR to USB-C."
+        ),
         2 => bail!("Driver access denied. Check the Communicates with Drivers entitlement."),
-        3 => bail!("RTLBridge cannot read device information. Reconnect the receiver."),
+        3 => bail!("The driver cannot read device information. Reconnect the receiver."),
         4 => bail!(
             "USB is busy. Stop other receivers and the RTLBridge server. If none are running, reconnect the RTL-SDR."
         ),
         5 => bail!("The tuner rejected the USB settings. Check the frequency and gain."),
         6 => bail!("The RTL-SDR rejected the sample rate."),
-        7 => bail!("Cannot map the RTLBridge I/Q buffer. Check the driver version."),
-        8 => bail!("RTLBridge could not start the USB stream."),
+        7 => bail!("Cannot map the USB I/Q buffer. Check the driver version."),
+        8 => bail!("The driver could not start the USB stream."),
+        11 => bail!(
+            "Frequency calibration requires the sdr-rs USB driver. Set correction to zero or switch drivers."
+        ),
         10 => bail!("USB requires a physical M-series iPad. Choose Demo in Simulator."),
         _ => bail!("Cannot open the RTL-SDR ({code})"),
     };
@@ -76,6 +102,7 @@ pub(crate) fn open(cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         first_read: true,
         lost: 0,
         buffer: vec![],
+        recovery: Default::default(),
     };
     radio.skip_backlog();
     Ok(Box::new(radio))
@@ -100,6 +127,17 @@ impl Radio {
     }
     fn skip_backlog(&mut self) {
         self.publish(Window::live_edge(self.written()));
+    }
+
+    fn recover(&mut self) -> Result<()> {
+        // SAFETY: only the worker can restart its own connection.
+        ensure!(
+            self.recovery.request(self.rate)
+                && unsafe { sdr_restart(self.driver.as_ptr(), self.rate) },
+            "USB stalled or repeated samples. Reconnect the RTL-SDR."
+        );
+        self.skip_backlog();
+        Ok(())
     }
 
     fn copy_pairs(&mut self, plan: &Window) -> Result<()> {
@@ -135,15 +173,23 @@ impl Source for Radio {
         if std::mem::take(&mut self.first_read) {
             self.skip_backlog();
         }
-        let started = Instant::now();
+        let mut started = Instant::now();
         loop {
-            ensure!(
-                started.elapsed() < Duration::from_secs(2),
-                "No USB samples. Reconnect the RTL-SDR and press Start."
-            );
+            if started.elapsed() >= Duration::from_secs(2) {
+                self.recover()?;
+                started = Instant::now();
+            }
             let plan = Window::plan(self.cursor, self.written(), dst.len())?;
             if plan.start == plan.end {
-                std::thread::sleep(Duration::from_millis(2));
+                // SAFETY: the connection and private receive port belong to this worker.
+                match unsafe { sdr_wait(self.driver.as_ptr(), self.cursor) } {
+                    1 => (),
+                    0 => std::thread::sleep(Duration::from_millis(2)), // RTLBridge
+                    _ => {
+                        self.recover()?;
+                        started = Instant::now();
+                    }
+                }
                 continue;
             }
             self.copy_pairs(&plan)?;
@@ -151,6 +197,13 @@ impl Source for Radio {
             if !plan.intact(self.written()) {
                 continue;
             }
+            if super::stuck(&self.buffer) {
+                self.lost = self.lost.saturating_add((self.buffer.len() / 2) as u64);
+                self.recover()?;
+                started = Instant::now();
+                continue;
+            }
+            self.recovery.received(self.buffer.len() / 2);
             self.lost = self
                 .lost
                 .saturating_add(plan.start.saturating_sub(self.cursor) / 2);

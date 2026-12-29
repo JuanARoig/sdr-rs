@@ -33,6 +33,8 @@ def package_checks():
     ipad = root / "ipad"
     driver = "com.apple.developer.driverkit.communicates-with-drivers"
     entitlements = plistlib.loads((ipad / "sdr-rs.entitlements").read_bytes())
+    usb = plistlib.loads((ipad / "USB/USB.entitlements").read_bytes())
+    dext = (ipad / "USB/Driver.xcconfig").read_text().splitlines()
     build = (ipad / "Settings.xcconfig").read_text().splitlines()
     if not all(
         [
@@ -42,6 +44,12 @@ def package_checks():
             "TARGETED_DEVICE_FAMILY = 2" in build,
             "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*] = sdr-rs.entitlements" in build,
             entitlements.get(driver) is True,
+            usb.get("com.apple.developer.driverkit") is True,
+            "com.apple.developer.driverkit.allow-third-party-userclients" not in usb,
+            usb.get("com.apple.developer.driverkit.transport.usb") == [
+                dict(idVendor=3034, idProduct=i) for i in (10290, 10296)
+            ],
+            all(value in dext for value in build if value.startswith(("MARKETING_VERSION =", "CURRENT_PROJECT_VERSION ="))),
             (ipad / "Assets.xcassets/AppIcon.appiconset/receiver.png").read_bytes()[25] == 2,
             plistlib.loads((ipad / "PrivacyInfo.xcprivacy").read_bytes())["NSPrivacyTracking"] is False,
             "bash tools/deb.sh" in ci and "target/*.deb" in ci,
@@ -94,7 +102,7 @@ def files():
     yield from here.glob("*.sh")
     for pattern in ["*.py", "*.sh"]:
         yield from (here / "tools").rglob(pattern)
-    for pattern in ["*.swift", "*.c", "*.h", "*.sh", "*.xcconfig", "*.entitlements",
+    for pattern in ["*.swift", "*.c", "*.h", "*.cpp", "*.hpp", "*.iig", "Root.plist", "print", "*.sh", "*.xcconfig", "*.entitlements",
                     "Info.plist", "*.xcprivacy", "project.pbxproj", "Contents.json", "*.txt", "receiver.png"]:
         for path in (root / "ipad").rglob(pattern):
             if "xcuserdata" not in path.parts and "project.xcworkspace" not in path.parts:
@@ -122,6 +130,7 @@ def files():
         "tools/deb.sh",
         "tools/release-paths.sh",
         "tools/macos.py",
+        "tools/mac_store.py",
         "tools/adapters.py",
         "tools/receiver_check.py",
         "tools/fidelity.py",

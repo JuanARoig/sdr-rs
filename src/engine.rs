@@ -271,6 +271,7 @@ pub enum Control {
     Shift(u32, bool),
     ReplayReport(u64),
     MarkRecording,
+    ReplayCall,
     TuneHistory(usize, u64, u32),
     Trigger(Option<crate::monitor::Gate>),
     SaveReplay(bool, std::path::PathBuf),
@@ -342,6 +343,9 @@ pub struct Display {
     pub history_hz: Option<u64>,
     pub history_ms: u32,
     pub audio_ms: u64,
+    pub calls: Vec<u32>,
+    pub passband: Option<(f32, f32)>,
+    pub requested_gain: Option<f32>,
     pub health: Health,
     pub noise: Option<f32>,
     /// Dial frequency of each enabled channel when this sample block was processed.
@@ -760,6 +764,7 @@ fn run(
     }
     let mut search_fft = None::<Spectrum>;
     let mut floor = crate::scan::Noise::default();
+    let mut calls = crate::monitor::Calls::default();
     let mut health = Health::default();
     let mut gain_guard = crate::mobile::Gain::default();
     let mut dc = C::ZERO;
@@ -1168,6 +1173,17 @@ fn run(
                         .map_or_else(|e| e.to_string(), |_| "Recording marker saved".to_string());
                     events.send(Event::Warning(note))?;
                 }
+                Control::ReplayCall => {
+                    if let Some((ms, len)) =
+                        calls.latest(report.samples * 1000 / u64::from(rate), shift.available())
+                    {
+                        preview = None;
+                        shift.seek(ms, false);
+                        shift.stop_after = Some(len * u64::from(AUDIO_RATE) / 1000);
+                    } else {
+                        events.send(Event::Warning("No complete transmission in replay. Enable squelch on the first channel.".into()))?;
+                    }
+                }
                 Control::ReplayReport(stamp) => {
                     if let Some(ms) = crate::monitor::report_delay(
                         report.samples * 1000 / u64::from(rate),
@@ -1211,6 +1227,7 @@ fn run(
                     } else {
                         preview = None;
                         shift.clear(cfg.seconds);
+                        calls = Default::default();
                     }
                 }
                 #[cfg(any(test, target_os = "ios"))]
@@ -1502,6 +1519,7 @@ fn run(
                 shift.seek_output(&mut preview, 0, false);
             }
             replay.retuned();
+            calls = Default::default();
             if !reopened && x.rig_if == 0 {
                 src.tune(tuning.center)?;
             }
@@ -1687,9 +1705,24 @@ fn run(
                     update = gain_guard.observe(source_config.rate, raw);
                 }
             })
-            .context("Reading I/Q")?;
-        health.read_time(before_read.elapsed().as_millis() as u64);
-        health.lost_iq = src.lost_samples();
+            .context("Reading I/Q");
+        let elapsed = before_read.elapsed().as_millis() as u64;
+        health.read_time(elapsed);
+        let lost = src.lost_samples();
+        if lost > health.lost_iq
+            || n.is_err()
+            || (elapsed >= 250 && source_config.kind == Input::Rtl)
+        {
+            let delta = lost.saturating_sub(health.lost_iq);
+            calls = Default::default();
+            for writer in std::iter::once(&mut recorder).chain(recorders.iter_mut()) {
+                if let Err(e) = writer.gap(delta, if n.is_err() { 0 } else { elapsed }) {
+                    events.send(Event::Warning(format!("Cannot mark missing I/Q: {e}")))?;
+                }
+            }
+        }
+        health.lost_iq = lost;
+        let n = n?;
         if let Some(info) = src.spy_info() {
             events.send(Event::Spy(info))?;
         }
@@ -2160,6 +2193,21 @@ fn run(
             }
         }
         shift.advance(due);
+        if shift.seconds != 0 {
+            calls.observe(
+                tuning
+                    .vfos
+                    .first()
+                    .filter(|v| !v.disabled)
+                    .map(|v| tuning.center.saturating_add_signed(i64::from(v.offset))),
+                channels
+                    .first()
+                    .and_then(Option::as_ref)
+                    .is_some_and(|ch| ch.transmitting()),
+                report.samples * 1000 / u64::from(rate),
+                shift.available(),
+            );
+        }
         if Instant::now() >= screen {
             #[cfg(feature = "audio")]
             {
@@ -2176,6 +2224,10 @@ fn run(
                     history_hz: preview.as_ref().map(|p| p.hz),
                     history_ms: replay.available_ms(rate),
                     audio_ms: shift.available(),
+                    calls: calls
+                        .offsets(report.samples * 1000 / u64::from(rate), shift.available()),
+                    passband: tuning.vfos.first().map(|v| v.limits()),
+                    requested_gain: source_config.gain,
                     center: tuning.center,
                     health,
                     noise: floor.density,

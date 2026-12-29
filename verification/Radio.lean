@@ -28,6 +28,7 @@ import Radio.Parity
 import Radio.Playback
 import Radio.Rds
 import Radio.Receiver
+import Radio.Receiver25
 import Radio.ReceiverState
 import Radio.ReceiverTools
 import Radio.Reception

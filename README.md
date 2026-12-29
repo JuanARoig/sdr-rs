@@ -20,7 +20,7 @@ Track aircraft, ships and APRS stations on an offline map. Receive ADS-B at 1090
 
 ## Listen to FM with an RTL-SDR
 
-On iPad, follow the [RTLBridge setup](ipad/README.md). For desktop and Android follow these steps.
+On iPad, follow the [iPad USB setup](ipad/README.md). For desktop and Android follow these steps.
 
 1. Connect the antenna and plug in the receiver. On Windows, use a WinUSB driver. On Android, use a USB host adapter.
 2. Stop the demo. Under **Controls->Source**, select the **RTL-SDR** USB input and enable **Play audio**.
@@ -29,7 +29,7 @@ On iPad, follow the [RTLBridge setup](ipad/README.md). For desktop and Android f
 
 Leave **Bias tee** off unless your equipment accepts DC power through the antenna cable.
 
-We tested v0.24.1 on a [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16) and an [11-inch M4 iPad Pro](ipad/README.md#tests). Both played KISS99.9 clearly with a Nooelec NESDR SMArt v5 over USB and automatic tuner gain on. We saw no lost I/Q samples or audio dropouts.
+On an [11-inch M4 iPad Pro](ipad/README.md#tests), v0.25.0 played KISS99.9 clearly through the bundled USB driver with a Nooelec NESDR SMArt v5. On the [Pixel 6 Pro](android/README.md#pixel-6-pro-with-android-16), we last tested 99.9 FM with v0.24.1.
 
 ## Build from source
 
@@ -48,6 +48,8 @@ Install stable Rust and the [desktop dependencies](docs/v0.10.0.md#desktop-build
 [Spectrum measurements, antenna comparison and recording markers](docs/v0.23.0.md)
 
 [Signal processing and receiver tests](docs/v0.24.0.md)
+
+[USB settings, transmission replay and signal history](docs/v0.25.0.md)
 
 [Plugins](docs/plugins.md)
 

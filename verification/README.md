@@ -1,5 +1,9 @@
 # Lean verification of sdr-rs
 
+[Receiver25](Radio/Receiver25.lean) covers the playback buffer limit, replay timing, iPad sample rates, repeated I/Q and history bounds. Rust checks 238 new cases against Lean. The iPad compiler checks include testing for repeated samples before decoding.
+
+The driver model covers exclusive ownership, wakeups and complete I/Q pairs. The [C++ check](../ipad/Tests/Transfers.cpp) compares the publication rule with [32,784 Lean cases](UsbTransfers.lean), including every length up to 8,194 bytes. The manifest tracks the iPad C++ sources. Lean does not verify the compiled DriverKit extension or measure hardware latency. Run `bash ipad/check.sh` on a Mac to test the USB interface with simulated transfers and build the app.
+
 [Mobile](Radio/Mobile.lean) covers the v0.24.1 USB gain controller. Lean checks the overload thresholds, minimum window counts, gain bounds, fade recovery and exclusions for manual gain, digital AGC and direct sampling. Rust runs 868 new boundary cases against these models. Six compiler checks cover the order of USB reads, gain observation and decimation on desktop, Android and iPad. The threshold proofs start with quantized power and rail counts. They do not establish RF quality or verify register writes.
 
 [Fidelity](Radio/Fidelity.lean) covers the v0.24.1 audio filters and desktop RTL-SDR playback. Lean checks history indices, the timing of noise estimates, monotone crossfades, voice suppression bounds and playback buffer limits. It bounds DC gain error and residual 19 kHz pilot response using fixed-point sums of the actual filter coefficients. Rust checks 762 cases against Lean and tests the floating-point filter separately.
@@ -53,7 +57,7 @@ The optional recording tests use local files. With the [desktop decoders](../doc
 
 [Contributor guide](../CONTRIBUTING.md)
 
-The checked snapshot covers all 90 first-party Rust files in `src/`, `tests/`, `examples/` and `tools/dab/src/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
+The checked snapshot covers all 93 first-party Rust files in `src/`, `tests/`, `examples/` and `tools/dab/src/` at the control-flow level. The manifest also tracks the Android USB activity, the native adapter sources, the pinned driver build script and 18 Rust files in the vendored driver. Driver exports include the macOS and Android libraries, excluding driver test-only code and branches specific to other platforms. The project also includes functional proofs of selected integer algorithms and six compiler-derived lookup tables. The rest of this page distinguishes the evidence for each claim.
 
 [Panels](Radio/Panels.lean) models channel edge selection, panning at the edge of the display and the receiver's stopped state after a rig client disconnects. It also covers waterfall indexing, HRPT image offsets, device selection, output changes, RAW bandwidth, mono mixing, bridge buffering, decoder plots and plugin controls. The compiler checks cover operation order separately. The Rust tests exercise pointer gestures and socket connections.
 
@@ -67,13 +71,13 @@ bash verification/check.sh
 
 This checks the input manifest, builds the proof library, runs the [axiom audit](Audit.lean) and replays the compiled modules with LeanChecker. The audit rejects additional axioms, including proof holes and axioms introduced by native evaluation. Its allowlist consists of `propext`, `Classical.choice` and `Quot.sound`. The audit counts generated lemmas as well as named theorems.
 
-GitHub Actions runs the full proof check before building any platform. The check uses the committed compiler snapshot and requires no Rust compiler or device. The workflow also runs the following comparison with Rust installed.
+GitHub Actions runs the full proof check before building any platform. The check uses the committed compiler snapshot and requires no Rust compiler or device. The workflow also runs the following comparison with Rust and a C++17 compiler installed.
 
 ```sh
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) generates 33,417 cases. [Rust](../src/ipad.rs) checks 33,252 and [Swift](../ipad/Tests/LibraryTests.swift) checks 219, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
+[Vectors.lean](Vectors.lean) generates 33,655 cases. [Rust](../src/ipad.rs) checks 33,490 and [Swift](../ipad/Tests/LibraryTests.swift) checks 219, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
 
 ### Regenerate the compiler data
 

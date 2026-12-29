@@ -550,6 +550,16 @@ impl Radio {
             .and_then(|data| serde_json::from_slice(&data).ok())
             .filter(|p: &Preferences| p.settings.validate_saved().is_ok())
             .unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("APP_SANDBOX_CONTAINER_ID").is_some()
+            && prefs.record_dir == "."
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            let recordings = PathBuf::from(home).join("Documents").join("Recordings");
+            if fs::create_dir_all(&recordings).is_ok() {
+                prefs.record_dir = recordings.to_string_lossy().into_owned();
+            }
+        }
         if cfg!(target_os = "android") && prefs.record_dir == "." {
             prefs.record_dir = dir.to_string_lossy().into_owned();
         }
@@ -1075,6 +1085,7 @@ impl Radio {
                 .update(&frame, self.rate, self.boards.get(&0).map(|d| &d.board));
             self.assistance = frame.assistance;
             self.tones = frame.tones;
+            self.tools.calls = frame.calls;
             self.tools.channel_hz = frame.channel_hz;
             self.details = frame.details;
             self.levels = frame.levels;

@@ -1,0 +1,22 @@
+// Modified for sdr-rs. See Vendor/NOTICE.txt.
+//
+//  SDRReceiver.iig
+//  RTL-SDR
+//
+//  Created by Arved Viehweger on 19.05.26.
+//
+
+#ifndef SDRReceiver_DEV_h
+#define SDRReceiver_DEV_h
+
+#include <Availability.h>
+#include <DriverKit/IOService.iig>
+
+class SDRReceiver_DEV: public IOService
+{
+public:
+    virtual kern_return_t
+    Start(IOService * provider) override;
+};
+
+#endif /* SDRReceiver_h */

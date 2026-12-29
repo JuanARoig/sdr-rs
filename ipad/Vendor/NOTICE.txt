@@ -2,3 +2,51 @@ RTLSDRShared.h
 Copyright 2026 Arved Viehweger
 Apache License 2.0. This header is unmodified.
 https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include
+
+DriverKit extension for sdr-rs
+Adapted from RTL-SDR-USB-iPadOS 5cd0b842968fe1ef49284f14351c23d06f0fbb48.
+Changes include the service name, ownership, notifications, radio control and transfer handling.
+RTL-SDR (USB) for iPadOS
+Copyright 2026 Arved Viehweger
+
+This product is licensed under the Apache License, Version 2.0 (LICENSE).
+
+This product includes third-party software:
+
+RTL2832Device from gnuradio4-blocks (third_party/gnuradio4-blocks)
+  Copyright (C) The GNU Radio Authors
+  Copyright (C) Contributors to the GNU Radio Project
+  Copyright (C) FAIR - Facility for Antiproton & Ion Research, Darmstadt, Germany
+  Licensed under the MIT License (third_party/gnuradio4-blocks/LICENSE).
+
+Code ported from webrtlsdr (RTL-SDR/WebRTLSDRPort.cpp, modified)
+  Copyright 2024 Jacobo Tarrio Barreiro
+  Copyright 2013 Google Inc.
+  Licensed under the Apache License, Version 2.0 (third_party/LICENSE.webrtlsdr).
+
+Apache 2.0 terms are provided in Apache-2.0.txt.
+RTL2832Device.hpp and NamespaceCompatibility.hpp from gnuradio4-blocks
+https://github.com/arvedviehweger/gnuradio4-blocks/tree/6319fbd3714f976f3431e26bcaf5ecfe74533d29
+MIT License
+
+Copyright (C) The GNU Radio Authors
+Copyright (C) Contributors to the GNU Radio Project
+Copyright (C) FAIR - Facility for Antiproton & Ion Research, Darmstadt, Germany
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

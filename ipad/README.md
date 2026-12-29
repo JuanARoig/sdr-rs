@@ -2,11 +2,11 @@
 
 [Install sdr-rs from the App Store](https://apps.apple.com/app/id6850461013) or [download the developer builds from GitHub](https://github.com/JuanARoig/sdr-rs/releases/latest).
 
-For USB reception, use an M-series iPad running iPadOS 26 or later and an RTL2832U receiver supported by [RTLBridge](https://apps.apple.com/app/id6823332375). The Nooelec NESDR SMArt v5 works with this driver.
+USB reception requires an M-series iPad running iPadOS 26 or later and a compatible RTL2832U receiver. The v0.25.0 source includes a DriverKit extension for Realtek USB IDs 0bda:2832 and 0bda:2838. We tested the bundled driver on an M4 iPad Pro. Apple distribution approval is pending.
 
 ## Listen to 99.9 FM
 
-1. Install RTLBridge and enable its driver under Settings > Apps > RTLBridge. Stop its radio and server.
+1. Under Settings > Apps > sdr-rs > Drivers, enable the sdr-rs driver. For earlier releases or builds without the extension, enable [RTLBridge](https://apps.apple.com/app/id6823332375) instead and stop its radio and server. Enable only one driver at a time.
 2. Attach the antenna and plug the SDR into the iPad with a USB-C adapter.
 3. Open sdr-rs, select **RTL-SDR USB** and **WFM**, then tap **Start**. The default frequency is 99.9 MHz.
 
@@ -24,6 +24,8 @@ Tap the lock to prevent accidental tuning. Unlock it before replaying an I/Q rec
 
 Open **Receiver options** for automatic squelch, USB reconnection, WAV splitting, free space and sample counters. Under **Split WAV**, **Off** keeps one file per recording. Choose a size to start a new numbered file at each limit. Automatic squelch and USB reconnection are off by default. If the USB connection drops while listening, reconnection makes up to eight attempts. Tap **Cancel** to stop trying. The app stops when it enters the background.
 
+[Receiver controls and transmission replay](../docs/v0.25.0.md)
+
 The driver handles USB transfers. sdr-rs reads I/Q from the driver’s shared memory at 1.024 MS/s by default. ADS-B requests 2 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
 
 ## Network receivers
@@ -32,11 +34,11 @@ Stop reception. Select **rtl_tcp** or **SDR++ server**, enter the host and port 
 
 ## Listen to two channels
 
-Open **Second channel** and turn on **Mix second channel**. Set the offset from the main frequency, mode and volume. Both signals must fit in the receiver bandwidth. The second channel moves with the main frequency.
+Open **Second channel** and turn on **Mix second channel**. Set the offset from the main frequency, mode and volume. Enable **Priority monitor** to hear the second channel only when its automatic squelch opens. Both signals must fit in the receiver bandwidth. The second channel moves with the main frequency.
 
 ## GitHub downloads
 
-The unsigned IPA is a developer build. A physical iPad requires a signed app and a provisioning profile with **Communicates with Drivers**. To install from source, follow the Xcode instructions below.
+The unsigned IPA is a developer build. A physical iPad requires a signed app with **Communicates with Drivers** and a separately signed DriverKit extension. To install from source, follow the Xcode instructions below.
 
 For the Apple silicon simulator, unzip the simulator download and drag sdr-rs.app onto a running iPad simulator. Select **Demo** and tap **Start**.
 
@@ -51,11 +53,15 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 open ipad/sdr-rs.xcodeproj
 ```
 
-Choose your team under **Signing & Capabilities**. Use a unique bundle ID and keep **Communicates with Drivers** enabled. The development profile must include that entitlement. Pair the iPad in Xcode, enable Developer Mode and run the app. Wireless debugging leaves USB-C free for the receiver.
+Choose the same team for both targets under **Signing & Capabilities**. Use a unique app identifier and append `.driver` for SDRReceiver. Keep **Communicates with Drivers** enabled on the app. The extension needs DriverKit and USB transport profiles covering the devices in [USB.entitlements](USB/USB.entitlements). [Request DriverKit entitlements](https://developer.apple.com/documentation/driverkit/requesting-entitlements-for-driverkit-development) before distribution. Pair the iPad in Xcode, enable Developer Mode and run the app. Wireless debugging leaves USB-C free for the receiver.
 
 Run `bash ipad/check.sh` to check the C transport with a mock driver and build unsigned apps for the device and simulator. The simulator supports **Demo**. Direct USB needs a physical iPad.
 
+For our development build, the provisioning profile required a vendor-only USB entitlement for Realtek (0x0bda). The driver still matched only products 0x2832 and 0x2838. The distribution configuration lists both product IDs explicitly.
+
 ## Tests
+
+On an 11-inch M4 iPad Pro, v0.25.0 played KISS99.9 clearly through the bundled driver with RTLBridge disabled. We used a Nooelec NESDR SMArt v5 at 1.024 MS/s with automatic gain. Over 67 seconds the app reported no slow reads, lost I/Q samples or missing or dropped audio frames.
 
 On an 11-inch M4 iPad Pro, v0.24.1 played KISS99.9 clearly with a Nooelec NESDR SMArt v5 through RTLBridge at 1.024 MS/s. With Gain on Auto, the near-full-scale count stayed at 63,839 for 71 seconds. The app reported no slow reads, lost I/Q samples or missing or dropped audio frames.
 

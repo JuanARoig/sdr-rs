@@ -101,11 +101,22 @@ struct USBRecovery {
 
 enum RadioLibrary {
   static func markers(_ file: URL) -> [UInt32] {
+    markerRows(file).map { $0.0 }
+  }
+  static func markerRows(_ file: URL) -> [(UInt32, String)] {
     let url = file.appendingPathExtension("marks")
     guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-          values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 4097) <= 4096,
+          values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 12289) <= 12288,
           let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-    return text.split(separator: "\n").prefix(256).compactMap { UInt32($0) }
+    return text.split(separator: "\n").prefix(256).compactMap { line in
+      let fields = line.split(separator: " ")
+      guard let first = fields.first, let ms = UInt32(first) else { return nil }
+      if fields.count == 1 { return (ms, "") }
+      guard fields.count == 3, let n = UInt64(fields[2]) else { return nil }
+      if fields[1] == "IQ" { return (ms, "   \(n) lost I/Q samples") }
+      guard fields[1] == "READ" else { return nil }
+      return (ms, n == 0 ? "   Input interrupted" : "   Slow input (\(n) ms)")
+    }
   }
 
   static func nextPart(_ file: URL) -> URL? {
@@ -145,7 +156,8 @@ enum RadioLibrary {
   static func drag(_ start: Int, _ delta: Double, _ width: Double, _ span: Int, _ step: Int) -> Int {
     guard width > 0, step > 0, delta.isFinite else { return start }
     let steps = (max(-1, min(1, delta / width)) * Double(span) / Double(step)).rounded()
-    return max(limits.lowerBound, min(limits.upperBound, start - Int(steps) * step))
+    let band = start < limits.lowerBound ? 500_000...28_800_000 : limits
+    return max(band.lowerBound, min(band.upperBound, start - Int(steps) * step))
   }
   static func allowed(_ file: URL, in dir: URL, active: URL?) -> Bool {
     let resolved = file.resolvingSymlinksInPath().standardizedFileURL
@@ -316,11 +328,12 @@ struct Recordings: View {
         } else if file.lastPathComponent.hasPrefix("Audio_") {
           Button(playing == file ? "Stop" : "Play") { play(file) }
         }
-        let markers = RadioLibrary.markers(file)
+        let markers = RadioLibrary.markerRows(file)
         if !markers.isEmpty {
           Menu("Jump to marker") {
             ForEach(markers.indices, id: \.self) { i in
-              Button(String(format: "%d   %.3f s", i+1, Double(markers[i])/1000)) { play(file, from: markers[i]) }
+              let label = markers[i].1
+              Button(String(format: "%d   %.3f s", i+1, Double(markers[i].0)/1000) + label) { play(file, from: markers[i].0) }
             }
           }
         }

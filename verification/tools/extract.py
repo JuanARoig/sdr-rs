@@ -634,7 +634,7 @@ for profile in ["desktop", "android", "ipad"]:
         ("AprsPair", r"(?:packet::)?compressed\(", r" = (?:packet::)?base91\(", r" = Gt\(.*const 180f64"),
         ("ReplayAge", r"(?:monitor::)?report_delay\(", r"::checked_sub\(", r" = Lt\("),
         ("MarkerClock", r"(?:sink::)?marker_ms\(", r"::checked_sub\(", r"::checked_div\("),
-        ("MarkerCreate", r"sink::.*::mark\(_1: &mut Recorders\)", r" = (?:sink::)?marker_ms\(", r"File::create_new::"),
+        ("MarkerCreate", r"sink::.*::annotate\(_1: &mut Recorders,", r" = (?:sink::)?marker_ms\(", r"File::create_new::"),
         ("ActivityDuration", r"traffic::.*::cell\(_1: u64,", r"::clamp\(", r" = MulWithOverflow\(.*const 2000_u64"),
         ("ActivityIndex", r"traffic::.*::timeline\(_1: &(?:traffic::)?Band,", r"Band::cell\(", r"BTreeMap.*::entry\("),
         ("OptInSurvey", r"reception::.*::update\(_1: &mut (?:reception::)?Monitor,", r"Survey::running\(", r"Survey::observe\("),
@@ -707,7 +707,7 @@ for profile in ["desktop", "android"]:
         checks.append((profile + name, profile, "^fn " + fn, gate, op))
 
 checks += [
-    ("ipadCenterCalculation", "ipad", r"^fn receiver\(",
+    ("ipadCenterCalculation", "ipad", r"^fn receiver_at\(",
      r" = capture_center\(", r"Settings::validate\("),
     ("ipadRecorderCommit", "ipad", r"^fn sink::.*::configure\(_1: &mut Recorders,",
      r"RangeInclusive::<f32>::contains", r"Recorders::commit\("),
@@ -716,7 +716,7 @@ checks += [
     ("ipadReceiverBeforeAdjustment", "ipad", r"^fn sdr_adjust::\{closure#0\}\(",
      r"Dial::settings\(", r"Panel::send\("),
     ("ipadSettingsFromReceiver", "ipad", r"^fn app::.*::settings\(_1: &(?:app::)?Dial,",
-     r" = receiver\(", r" = secondary\("),
+     r" = receiver_at\(", r" = secondary\("),
     ("ipadRestoreRate", "ipad", r"^fn restore_capture\(",
      r"validate_rate\(", r"select_frequency\("),
     ("ipadGainBeforeConnect", "ipad", r"^fn usb::open\(",
@@ -727,6 +727,8 @@ checks += [
      r"Window::plan\(", r"Radio::copy_pairs\("),
     ("ipadRecheckBeforePublish", "ipad", r"^fn usb::.*::read\(_1: &mut usb::Radio,",
      r"Window::intact\(", r"Radio::publish\("),
+    ("ipadStaleBeforeDecode", "ipad", r"^fn usb::.*::read\(_1: &mut usb::Radio,",
+     r" = (?:ipad::)?stuck\(", r"Format::decode\("),
     ("ipadPublishBeforeDecode", "ipad", r"^fn usb::.*::read\(_1: &mut usb::Radio,",
      r"Radio::publish\(", r"Format::decode\("),
     ("ipadPairsBeforeDecode", "ipad", r"^fn usb::.*::read\(_1: &mut usb::Radio,",

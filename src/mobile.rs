@@ -1,9 +1,17 @@
 //! Small, sample-clocked policies for live USB receivers.
 use crate::source::{Direct, Input, SourceConfig};
 
+#[cfg(any(test, feature = "audio"))]
+pub(crate) fn stable_reserve(ceiling: usize, target: usize, minimum: usize) -> usize {
+    let floor = ceiling * 2 / 3;
+    let spare = minimum.saturating_sub(ceiling / 3);
+    target.saturating_sub(spare.min(ceiling / 20)).max(floor)
+}
+
 #[derive(Default)]
 #[cfg(any(
     test,
+    target_os = "ios",
     all(
         feature = "rtl",
         any(
@@ -20,6 +28,7 @@ pub(crate) struct Recovery {
 
 #[cfg(any(
     test,
+    target_os = "ios",
     all(
         feature = "rtl",
         any(

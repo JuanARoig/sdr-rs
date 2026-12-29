@@ -125,12 +125,18 @@ struct LibraryTests {
     precondition(RadioLibrary.presets(encoded) == [valid])
     precondition(RadioLibrary.presets(Data()).isEmpty)
     precondition(RadioLibrary.drag(valid.hz, 100, 500, 1_024_000, 100_000) == 99_700_000)
+    precondition(RadioLibrary.drag(7_100_000, 10, 500, 1_024_000, 100) == 7_079_500)
     precondition(RadioLibrary.drag(24_000_000, 20, 500, 1_024_000, 100) == 24_000_000)
     precondition(RadioLibrary.drag(1_766_000_000, -20, 500, 1_024_000, 100) == 1_766_000_000)
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let file = dir.appendingPathComponent("IQ_24000000_WFM_1234_24012500.wav")
+    let side = file.appendingPathExtension("marks")
+    try "100\n200 IQ 1880\n300 IQ bad\n400 READ 251\n".write(to: side, atomically: true, encoding: .utf8)
+    precondition(RadioLibrary.markers(file) == [100,200,400])
+    precondition(RadioLibrary.markerRows(file)[1].1.contains("1880") && RadioLibrary.markerRows(file)[2].1.contains("251 ms"))
+    try FileManager.default.removeItem(at: side)
     let part = dir.appendingPathComponent("IQ_99655000_WFM_1234_99900000.part0002.wav")
     precondition(RadioLibrary.dial(part, modes: ["NFM","WFM"])?.0 == 99_900_000)
     for (center, hz) in [(99_655_000, 99_700_000), (100_100_000, 100_100_000), (100_100_000, 99_900_000)] {

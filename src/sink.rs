@@ -321,6 +321,19 @@ impl Recorders {
 
     /// Store offsets in each part's own sample clock, after silence gating and resampling.
     pub(crate) fn mark(&mut self) -> Result<()> {
+        self.annotate(None)
+    }
+    pub(crate) fn gap(&mut self, lost: u64, elapsed: u64) -> Result<()> {
+        if !self.active() {
+            return Ok(());
+        }
+        self.annotate(Some(if lost != 0 {
+            ("IQ", lost)
+        } else {
+            ("READ", elapsed)
+        }))
+    }
+    fn annotate(&mut self, lost: Option<(&str, u64)>) -> Result<()> {
         ensure!(self.active(), "No active WAV recording");
         for (i, (wav, base, part)) in [
             (&self.audio, &self.paths.audio, self.audio_parts.part),
@@ -332,8 +345,14 @@ impl Recorders {
             let (Some(w), Some(base)) = (wav, base) else {
                 continue;
             };
-            let ms = marker_ms(w.duration(), w.spec().sample_rate)
-                .context("Recording has no samples yet")?;
+            // A manual mark points at the last frame. A discontinuity is at
+            // the boundary just before the next frame arrives (possibly zero).
+            let frames = w
+                .duration()
+                .checked_add(u32::from(lost.is_some()))
+                .context("Recording marker overflow")?;
+            let ms =
+                marker_ms(frames, w.spec().sample_rate).context("Recording has no samples yet")?;
             let path = if part == 0 {
                 base.clone()
             } else {
@@ -350,7 +369,11 @@ impl Recorders {
             }
             let (_, file, count) = slot.as_mut().unwrap();
             ensure!(*count < 256, "Marker limit reached for this WAV part");
-            writeln!(file, "{ms}")?;
+            if let Some((label, n)) = lost {
+                writeln!(file, "{ms} {label} {n}")?;
+            } else {
+                writeln!(file, "{ms}")?;
+            }
             *count += 1;
         }
         Ok(())
@@ -707,6 +730,9 @@ mod tests {
         let iq: Vec<_> = (0..576).map(|x| C::new(x as f32 / 1024., 0.)).collect();
         r.write(&iq[..480], &[[0., 0.]; 480])?;
         r.mark()?;
+        r.gap(1880, 0)?;
+        r.gap(0, 271)?;
+        r.gap(0, 0)?;
         r.write(&iq[480..], &[[0., 0.]; 96])?;
         r.mark()?;
         r.set(Paths::default(), 48000)?;
@@ -714,6 +740,9 @@ mod tests {
             (
                 "capture.wav.marks",
                 "9
+10 IQ 1880
+10 READ 271
+10 READ 0
 ",
             ),
             (
@@ -724,6 +753,9 @@ mod tests {
             (
                 "sound.wav.marks",
                 "9
+10 IQ 1880
+10 READ 271
+10 READ 0
 11
 ",
             ),

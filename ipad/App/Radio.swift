@@ -89,6 +89,38 @@ final class Receiver: ObservableObject {
   @Published var volume = 0.45
   @Published var muted = false
   @Published var gain = -1
+  @Published var gainLimit = -1
+  @Published var suggested = -1
+  @Published var adaptiveBuffer = false
+  @Published var priority = false
+  @Published var calls: [UInt32] = []
+  @Published var historyPoints: [SignalPoint] = []
+  var historyVisible = false
+  private var trendSecond: UInt64?
+  @Published var usbRate = 1_024_000
+  @Published var ppm = 0
+  @Published var direct = 0
+  @Published var adjacent = false
+  @Published var multipath = false
+  @Published var digitalAGC = false
+  @Published var profileMessage = ""
+
+  // Explicit recall avoids applying a previous dongle's settings on hot plug.
+  func profile(save: Bool) {
+    guard !active, !reconnecting, source == 0 else { return }
+    let id = sdr_device()
+    guard id != 0 else { profileMessage = "Connect a receiver with a serial number and enable the sdr-rs driver."; return }
+    let key = "usb.\(id)"
+    if save {
+      UserDefaults.standard.set([gain, usbRate, ppm], forKey: key)
+      profileMessage = "Saved gain, rate and correction for this receiver."
+    } else if let values = UserDefaults.standard.array(forKey: key) as? [Int],
+              values.count == 3, (-1...496).contains(values[0]),
+              [1_024_000, 2_000_000, 2_048_000].contains(values[1]), (-200...200).contains(values[2]) {
+      gain = values[0]; usbRate = values[1]; ppm = values[2]
+      profileMessage = "Restored receiver settings."
+    } else { profileMessage = "No saved settings for this receiver." }
+  }
   @Published var state: UInt32 = 0
   @Published var level: Float = -140
   @Published var samples: UInt64 = 0
@@ -118,7 +150,8 @@ final class Receiver: ObservableObject {
          relative: Int32(secondaryOffset), secondary_mode: second ? UInt32(secondaryMode) : UInt32.max,
          secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder, dcs: dcs,
          sync_am: synchronousAM, notch: notch, afc: afc, reduction: UInt8(reduction),
-         auto_nr: autoReduction)
+         auto_nr: autoReduction, usb_rate: UInt32(usbRate), direct: UInt32(direct),
+         ppm: Int32(ppm), digital_agc: digitalAGC, adjacent: adjacent, multipath: multipath, adaptive_buffer: adaptiveBuffer, priority: priority)
   }
   var status: String {
     if state == 1 { return "Opening" }
@@ -131,10 +164,16 @@ final class Receiver: ObservableObject {
 
   func start(replay: URL? = nil, replayCenter: Int? = nil, marker: UInt32 = 0, audio: Bool = true, retrying: Bool = false) {
     if !retrying { retry.cancel() }
+    if source == 0 && direct != 0 && !(500_000...28_800_000).contains(hz) {
+      message = "Tune between 0.5 and 28.8 MHz or turn off direct sampling."
+      return
+    }
     guard !active else { return }
     data = Readout()
+    gainLimit = -1
+    calls = []; historyPoints = []; trendSecond = nil; suggested = -1
     decoded = ""; plot = nil; hadScan = false; held = false; weather = false
-    center = replayCenter ?? Int(sdr_capture_center(UInt32(hz)))
+    center = replayCenter ?? Int(sdr_capture_center(UInt32(hz), source == 0 && direct != 0))
     delay = 0
     paused = false
     preview = 0
@@ -195,8 +234,9 @@ final class Receiver: ObservableObject {
 
   func tune(_ newHz: Int, origin: Int? = nil) {
     guard !locked else { return }
-    guard (24_000_000...1_766_000_000).contains(newHz) else {
-      message = "Tune between 24 and 1766 MHz."
+    let hf = source == 0 && direct != 0
+    guard (hf ? 500_000...28_800_000 : 24_000_000...1_766_000_000).contains(newHz) else {
+      message = hf ? "Tune between 0.5 and 28.8 MHz." : "Tune between 24 and 1766 MHz."
       return
     }
     guard hz != newHz else { return }
@@ -282,6 +322,16 @@ final class Receiver: ObservableObject {
       if paused != data.paused { paused = data.paused }
       if preview != data.preview { preview = data.preview }
       let stats = "Near full scale \(data.clipped)   Slow reads \(data.stalls)   Lost I/Q \(data.lost)\nMissing audio \(data.missing)   Dropped \(data.dropped)"
+      let completed = withUnsafeBytes(of: &data.calls) { Array($0.bindMemory(to: UInt32.self).prefix(while: { $0 > 0 })) }
+      if !calls.isEmpty || !completed.isEmpty { calls = completed }
+      if historyVisible && trendSecond != data.samples / UInt64(max(sampleRate, 1)) {
+        trendSecond = data.samples / UInt64(max(sampleRate, 1))
+        var points = [SignalPoint](repeating: SignalPoint(), count: 60)
+        let count = sdr_trend(&points, 60)
+        historyPoints = Array(points.prefix(Int(count)))
+      }
+      if suggested != Int(data.suggested) { suggested = Int(data.suggested) }
+      if gainLimit != Int(data.gain_limit) { gainLimit = Int(data.gain_limit) }
       if stats != diagnostic { diagnostic = stats }
       secondaryLevel = data.second_level
       let row = withUnsafeBytes(of: &data.bins) { Array($0.bindMemory(to: Float.self)) }
@@ -387,7 +437,8 @@ struct ReceiverView: View {
   private var spectrum: some View {
     Spectrum(trace: rx.trace, hz: rx.hz, mode: rx.mode, bandwidth: Receiver.widths[rx.mode],
       step: step, rate: rx.sampleRate, second: rx.second ? rx.secondaryOffset : nil,
-      capture: rx.active ? rx.center : Int(sdr_capture_center(UInt32(rx.hz))),
+      capture: rx.active ? rx.center : Int(sdr_capture_center(UInt32(rx.hz), rx.source == 0 && rx.direct != 0)),
+      calls: rewindWaterfall && history > 0 && rx.state == 2 ? rx.calls : [],
       replay: rewindWaterfall && history > 0 && rx.state == 2 ? listenAgain : nil
     ) { hz, origin, onSpectrum in
       if rx.tunable { rx.tune(onSpectrum ? rx.snap(hz) : hz, origin: origin) }
@@ -397,6 +448,8 @@ struct ReceiverView: View {
   private func listenAgain(row: Int, hz: Int) {
     guard let ms = RadioLibrary.delay(row: row, times: rx.trace.times, rate: rx.sampleRate, seconds: history)
     else { rx.message = "That row is outside the replay buffer."; return }
+    if !(historyIQ && tuneIQ), let start = rx.calls.min(by: { abs(Int($0)-Int(ms)) < abs(Int($1)-Int(ms)) }),
+       abs(Int(ms)-Int(start)) <= 200 { rx.seek(start); return }
     rx.seek(ms, frequency: historyIQ && tuneIQ ? hz : 0)
   }
 
@@ -446,10 +499,47 @@ struct ReceiverView: View {
   }
 
   @State private var remainingSpace: Int?
+  private var hardware: some View {
+    DisclosureGroup("USB receiver") {
+      VStack(alignment: .leading, spacing: 12) {
+        Button("Open driver settings") {
+          if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        }
+        Text("Enable sdr-rs under Drivers. Use only one RTL-SDR driver at a time.").font(.caption)
+        Group {
+          LabeledContent("Sample rate") {
+            if rx.decoder == 1 { Text("2 MS/s (ADS-B)") }
+            else {
+              Picker("Sample rate", selection: $rx.usbRate) {
+                Text("1.024 MS/s").tag(1_024_000)
+                Text("2 MS/s").tag(2_000_000)
+                Text("2.048 MS/s").tag(2_048_000)
+              }.labelsHidden()
+            }
+          }
+          Stepper("Correction \(rx.ppm) ppm", value: $rx.ppm, in: -200...200)
+          Toggle("RTL digital AGC", isOn: $rx.digitalAGC)
+          Toggle("Adaptive playback buffer", isOn: $rx.adaptiveBuffer)
+          LabeledContent("Direct sampling") {
+            Picker("Direct sampling", selection: $rx.direct) {
+              Text("Off").tag(0); Text("I").tag(1); Text("Q").tag(2)
+            }.labelsHidden()
+          }.disabled(rx.decoder != 0)
+          if rx.direct != 0 { Text("Set 0.5 to 28.8 MHz. Requires a compatible input.").font(.caption) }
+          HStack { Button("Save profile") { rx.profile(save: true) }
+            Spacer()
+            Button("Load profile") { rx.profile(save: false) } }
+          if !rx.profileMessage.isEmpty { Text(rx.profileMessage).font(.caption) }
+        }.disabled(rx.active || rx.reconnecting)
+      }.padding(.top, 8)
+    }
+  }
+
   private var receiverOptions: some View {
     ScrollView {
     VStack(alignment: .leading, spacing: 16) {
       Text("Receiver").font(.headline)
+      if rx.source == 0 { hardware }
       LabeledContent("Decoder") {
         Picker("Decoder", selection: $rx.decoder) {
           ForEach(Array(Receiver.decoders.enumerated()), id: \.offset) { i, name in
@@ -459,7 +549,7 @@ struct ReceiverView: View {
       }.disabled(rx.active || rx.locked || rx.reconnecting)
       .onChange(of: rx.decoder) { _, id in
         rx.decoded = ""; rx.plot = nil
-        if id != 0 { rx.mode = 0 }
+        if id != 0 { rx.direct = 0; rx.mode = 0 }
         if id == 1 { rx.tune(1_090_000_000) }
         if id == 3 || id == 6 { rx.tune(161_975_000) }
       }
@@ -478,6 +568,10 @@ struct ReceiverView: View {
       }
       if rx.mode != 7 && rx.decoder == 0 {
         DisclosureGroup("Signal processing") {
+          Toggle("Reject adjacent carrier (experimental)", isOn: $rx.adjacent).onChange(of: rx.adjacent) { rx.adjust() }
+          if rx.mode == 1 {
+            Toggle("FM multipath correction (experimental)", isOn: $rx.multipath).onChange(of: rx.multipath) { rx.adjust() }
+          }
           if rx.mode == 2 { Toggle("Synchronous AM", isOn: $rx.synchronousAM) }
           if rx.mode <= 2 { Toggle("Automatic frequency correction", isOn: $rx.afc) }
           if rx.mode == 0 || (2...5).contains(rx.mode) {
@@ -505,7 +599,17 @@ struct ReceiverView: View {
         Text(String(format: "%.2f GiB free", Double(bytes)/1073741824))
         Text("Audio \(bytes / 192000 / 60) min   I/Q \(bytes / max(1, rx.sampleRate) / 8 / 60) min")
       }
-      if rx.active { Text(rx.diagnostic).font(.caption.monospacedDigit()) }
+      if rx.active {
+        if rx.source == 0 && rx.direct == 0 && rx.suggested >= 0 {
+          Text(String(format: "Suggested manual gain %.1f dB", Double(rx.suggested)/10)).font(.caption)
+        }
+        DisclosureGroup("Signal history") {
+          SignalHistory(points: rx.historyPoints)
+            .onAppear { rx.historyVisible = true }
+            .onDisappear { rx.historyVisible = false }
+        }
+        Text(rx.diagnostic).font(.caption.monospacedDigit())
+      }
       DisclosureGroup("Spectrum") {
         LabeledContent("Band plan") {
           Picker("Band plan", selection: $plan) {
@@ -650,10 +754,10 @@ struct ReceiverView: View {
       .alert("Frequency in MHz", isPresented: $edit) {
         TextField("99.9", text: $input).keyboardType(.decimalPad)
         Button("Tune") {
-          if let n = Double(input.replacingOccurrences(of: ",", with: ".")), (24...1766).contains(n) {
+          if let n = Double(input.replacingOccurrences(of: ",", with: ".")), (0.5...1766).contains(n) {
             rx.tune(Int((n * 1e6).rounded()))
           } else {
-            rx.message = "Enter a frequency from 24 to 1766 MHz."
+            rx.message = "Check the receiver frequency range."
           }
         }
         Button("Cancel", role: .cancel) {}
@@ -719,6 +823,9 @@ struct ReceiverView: View {
       }
       if history > 0 && rx.state == 2 {
         Divider()
+        Button("Replay last transmission") { _ = sdr_last_call(); showReplay = false }
+          .disabled(rx.calls.isEmpty)
+        if rx.calls.isEmpty { Text("Enable squelch and wait for a transmission to finish.").font(.caption) }
         Stepper("End \(rx.clipEnd) s ago", value: $rx.clipEnd, in: 0...(history-1))
           .onChange(of: rx.clipEnd) { rx.clipLength = min(rx.clipLength, history-rx.clipEnd) }
         Stepper(rx.clipLength == 0 ? "Length: all" : "Length: \(rx.clipLength) s", value: $rx.clipLength, in: 0...max(0, history-rx.clipEnd))
@@ -819,6 +926,10 @@ struct ReceiverView: View {
     DisclosureGroup("Second channel") {
       Toggle("Mix second channel", isOn: $rx.second)
       if rx.second {
+        Toggle("Priority monitor", isOn: $rx.priority).onChange(of: rx.priority) { rx.adjust() }
+        if rx.priority { Text("Mix channel 2 only when its squelch opens.").font(.caption) }
+      }
+      if rx.second {
         Text(String(format: "%.6f MHz   %.1f dBFS", Double(rx.hz + rx.secondaryOffset) / 1e6, rx.secondaryLevel))
         Picker("Channel 2 mode", selection: $rx.secondaryMode) {
           ForEach(Receiver.modes.indices, id: \.self) { i in Text(Receiver.modes[i]).tag(i) }
@@ -894,12 +1005,12 @@ struct ReceiverView: View {
     HStack {
       Text("Gain").foregroundStyle(.secondary)
       Picker("Tuner gain", selection: $rx.gain) {
-        Text("Auto").tag(-1)
+        Text(rx.active && rx.gainLimit >= 0 ? String(format: "Auto %.1f dB", Double(rx.gainLimit) / 10) : "Auto").tag(-1)
         ForEach([0, 77, 144, 197, 254, 297, 364, 402, 445, 496], id: \.self) { db in
           Text("\(Double(db)/10,format:.number) dB").tag(db)
         }
       }
-    }.disabled(rx.source != 0)
+    }.disabled(rx.source != 0 || rx.direct != 0)
   }
 
   private var sound: some View {
@@ -930,11 +1041,10 @@ struct ReceiverView: View {
     NavigationStack {
       List {
         Section("Direct USB") {
-          Link(
-            "Get RTLBridge", destination: URL(string: "https://apps.apple.com/app/id6823332375")!)
-          Text(
-            "Enable the RTLBridge driver in Settings under General, Drivers. Stop its radio and server. Connect the RTL-SDR with the antenna attached, select RTL-SDR USB and tap Start."
-          )
+          Button("Open driver settings") {
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+          }
+          Text("Enable sdr-rs under Drivers. Connect the RTL-SDR with the antenna attached, select RTL-SDR USB and tap Start. If you already use RTLBridge, enable only one driver at a time.")
           Text(
             "Tap the frequency to enter MHz or tap the spectrum to tune. Recordings are saved in Files under On My iPad, sdr-rs."
           )
@@ -950,7 +1060,7 @@ struct ReceiverView: View {
         }
         Section("Licenses") {
           Text(
-            "sdr-rs is based on SDR++ by Alexandre Rouma and contributors. The RTLBridge interface is copyright 2026 Arved Viehweger."
+            "sdr-rs is based on SDR++ by Alexandre Rouma and contributors. The iPad driver is adapted from RTLBridge, copyright 2026 Arved Viehweger."
           )
           Link("Source code", destination: URL(string: "https://github.com/JuanARoig/sdr-rs")!)
           ForEach(["LICENSE", "Apache-2.0.txt", "NOTICE.txt", "Dependencies.txt"], id: \.self) {
@@ -1031,5 +1141,40 @@ private struct ScanPanel: View {
       Button("Scan range") { begin(bookmarks: false) }
       Button("Scan bookmarks") { begin(bookmarks: true) }
     }.padding().frame(idealWidth: 320).buttonStyle(.bordered)
+  }
+}
+
+private struct SignalHistory: View {
+  let points: [SignalPoint]
+  var body: some View {
+    VStack(alignment: .leading) {
+      line("SNR", "dB", \.snr)
+      line("Near full scale", "%", \.clip)
+      line("Requested gain", "dB", \.gain)
+      if let p = points.first, p.messages >= 0 {
+        line("ADS-B", "msg/s", \.messages)
+        line("Aircraft", "", \.aircraft)
+        line("Farthest", "NM", \.range_nm)
+      }
+    }.font(.caption.monospacedDigit())
+  }
+
+  @ViewBuilder private func line(_ label: String, _ unit: String, _ key: KeyPath<SignalPoint, Float>) -> some View {
+    if let current = points.first?[keyPath: key], current >= 0 {
+      Text(label + String(format: " %.2f ", current) + unit)
+      Canvas { context, size in
+        let top = max(0.01, points.map { $0[keyPath: key] }.max() ?? 0)
+        var path = Path()
+        var start = true
+        for (i, point) in points.enumerated() {
+          let value = point[keyPath: key]
+          if value < 0 { start = true; continue }
+          let p = CGPoint(x: size.width * (1 - CGFloat(i)/59), y: size.height * (1 - CGFloat(value/top)))
+          if start { path.move(to: p) } else { path.addLine(to: p) }
+          start = false
+        }
+        context.stroke(path, with: .color(.primary), lineWidth: 1.5)
+      }.frame(height: 28)
+    }
   }
 }

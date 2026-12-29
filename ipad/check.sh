@@ -19,7 +19,7 @@ done
 xcrun --sdk macosx swiftc ipad/App/Library.swift ipad/Tests/LibraryTests.swift -o "$work/library-test"
 "$work/library-test"
 xcrun --sdk macosx clang -std=c11 -O2 -Wall -Werror -fsanitize=address,undefined \
-    ipad/Tests/Driver.c -o "$work/driver-test"
+    ipad/Tests/Driver.c -framework IOKit -o "$work/driver-test"
 "$work/driver-test"
 
 for sdk in iphoneos iphonesimulator; do
@@ -46,6 +46,16 @@ for sdk in iphoneos iphonesimulator; do
     test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = \
         "$(sed -n 's/^MARKETING_VERSION = //p' ipad/Settings.xcconfig)"
     if [[ $sdk == iphoneos ]]; then
+        dext="$app/SystemExtensions/io.github.juanaroig.sdrrs.ipad.driver.dext"
+        binary="$dext/io.github.juanaroig.sdrrs.ipad.driver"
+        test -x "$binary" && test -s "$app/Settings.bundle/Root.plist"
+        test "$(plutil -extract CFBundleVersion raw -o - "$dext/Info.plist")" = \
+            "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")"
+        xcrun strip -S -x "$binary"
+        if LC_ALL=C grep -aFq -e "$PWD/" -e "$HOME/" "$binary"; then
+            echo "Found a build path in the driver" >&2
+            exit 1
+        fi
         xcrun otool -L "$app/sdr-rs" > "$work/frameworks.txt"
         grep -F 'IOKit.framework' "$work/frameworks.txt"
     fi

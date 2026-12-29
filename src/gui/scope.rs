@@ -1,4 +1,5 @@
 use super::*;
+use crate::reception::band_snr;
 use egui::{
     Align2, ColorImage, FontId, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, TextureOptions,
     pos2, vec2,
@@ -65,20 +66,6 @@ fn peak(bins: &[f32], lo: f32, hi: f32) -> f32 {
 // Sum in linear power across the selected bandwidth. The median of
 // exponential FFT noise power is ln(2) times its mean. Using the same
 // window for the in-band and reference bins cancels its noise bandwidth.
-fn band_snr(bins: &[f32], lo: f32, hi: f32, median: f32) -> f32 {
-    let n = bins.len();
-    let first = (lo * n as f32).floor().clamp(0., n as f32) as usize;
-    let end = (hi * n as f32).ceil().clamp(0., n as f32) as usize;
-    if first >= end {
-        return 0.;
-    }
-    let total = bins[first..end]
-        .iter()
-        .map(|&db| 10f64.powf(((db - median) * 0.1) as f64))
-        .sum::<f64>();
-    let ratio = total * std::f64::consts::LN_2 / (end - first) as f64 - 1.;
-    (10. * ratio.max(1.).log10()) as f32
-}
 impl Scope {
     pub fn push(&mut self, bins: &[f32], p: &Preferences) {
         if bins.is_empty() {

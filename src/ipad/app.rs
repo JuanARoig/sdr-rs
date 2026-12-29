@@ -1,6 +1,8 @@
 //! SwiftUI calls these functions on the main thread. The engine owns USB,
 //! DSP, recording and playback on its worker. No mapped pointers reach Swift.
-use super::{FFT, Mode, receiver};
+#[cfg(test)]
+use super::receiver;
+use super::{FFT, Mode};
 use crate::{
     engine::{Control, Event, RunOptions, Session},
     sink::Paths,
@@ -66,11 +68,49 @@ pub struct Dial {
     afc: bool,
     reduction: u8,
     auto_nr: bool,
+    usb_rate: u32,
+    direct: u32,
+    ppm: i32,
+    digital_agc: bool,
+    adjacent: bool,
+    multipath: bool,
+    adaptive_buffer: bool,
+    priority: bool,
 }
 
 impl Dial {
     fn settings(&self, input: Input, rate: u32) -> Result<crate::engine::Settings> {
-        let mut s = receiver(self.hz, self.mode, self.volume, self.gain, input)?;
+        let hf = input == Input::Rtl && self.direct != 0;
+        ensure!(
+            !hf || (self.decoder == 0 && self.hz <= 28_800_000),
+            "Direct sampling requires a frequency from 0.5 to 28.8 MHz and decoder off"
+        );
+        let direct = hf || (input == Input::Wav && self.hz < 24_000_000);
+        let mut s = super::receiver_at(
+            self.hz,
+            self.mode,
+            self.volume,
+            if direct { -1 } else { self.gain },
+            input,
+            direct,
+        )?;
+        if input == Input::Rtl {
+            use crate::source::Direct;
+            ensure!(
+                super::valid_usb_rate(rate) && (-200..=200).contains(&self.ppm),
+                "Invalid USB sample rate or correction"
+            );
+            s.source.direct = match self.direct {
+                0 => Direct::Off,
+                1 => Direct::I,
+                2 => Direct::Q,
+                _ => bail!("Invalid input branch"),
+            };
+            s.source.rate = rate;
+            s.source.ppm = self.ppm;
+            s.source.digital_agc = self.digital_agc;
+            s.source.adaptive_buffer = self.adaptive_buffer;
+        }
         if input == Input::Wav {
             super::restore_capture(&mut s, self.replay_center, self.hz, rate)?;
         }
@@ -79,6 +119,8 @@ impl Dial {
         s.tuning.vfos[0].soft_gate = self.soft;
         let v = &mut s.tuning.vfos[0];
         v.sync_am = self.sync_am && self.mode == 2;
+        v.adjacent = self.adjacent && self.decoder == 0;
+        v.multipath = self.multipath && self.decoder == 0 && v.mode == Mode::WFM;
         v.auto_notch = self.notch && matches!(self.mode, 0 | 2..=5);
         v.afc = self.afc && self.mode <= 2;
         v.adaptive = self.reduction.min(100);
@@ -116,6 +158,7 @@ impl Dial {
             rate,
         )?;
         if let Some(second) = s.tuning.vfos.get_mut(1) {
+            second.auto_squelch = self.priority;
             second.auto_nr = self.auto_nr && self.decoder == 0 && second.mode != Mode::RAW;
         }
         Ok(s)
@@ -125,6 +168,25 @@ impl Dial {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sdr_begin(source: u32, dial: Dial, audio: bool, file: *const c_char) -> bool {
     unsafe { sdr_begin_at(source, dial, audio, file, 0) }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_trend(out: *mut crate::reception::Point, capacity: u32) -> u32 {
+    if out.is_null() {
+        return 0;
+    }
+    PANEL.with_borrow(|p| {
+        let history = &p.monitor.trend;
+        let n = (capacity as usize).min(history.len());
+        for (i, value) in history.iter().rev().take(n).enumerate() {
+            // SAFETY: caller owns capacity initialized SignalPoint slots.
+            unsafe { out.add(i).write(*value) };
+        }
+        n as u32
+    })
+}
+#[unsafe(no_mangle)]
+extern "C" fn sdr_last_call() -> bool {
+    apply(|p| p.send(Control::ReplayCall))
 }
 #[unsafe(no_mangle)]
 extern "C" fn sdr_mark() -> bool {
@@ -161,6 +223,7 @@ unsafe extern "C" fn sdr_begin_at(
         let rate = match address {
             Some(path) if input == Input::Wav => hound::WavReader::open(path)?.spec().sample_rate,
             _ if dial.decoder == 1 => 2_000_000,
+            _ if input == Input::Rtl && dial.usb_rate != 0 => dial.usb_rate,
             _ => super::RATE,
         };
         let mut settings = dial.settings(input, rate)?;
@@ -230,8 +293,8 @@ extern "C" fn sdr_adjust(dial: Dial, gain_changed: bool) -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn sdr_capture_center(hz: u32) -> u32 {
-    super::capture_center(hz)
+extern "C" fn sdr_capture_center(hz: u32, direct: bool) -> u32 {
+    super::capture_center(hz, direct)
 }
 
 #[unsafe(no_mangle)]
@@ -408,6 +471,9 @@ pub struct Readout {
     hit: bool,
     issue: [u8; 32],
     audio_ms: u64,
+    gain_limit: i32,
+    suggested: i32,
+    calls: [u32; 32],
 }
 
 fn text(dst: &mut [u8], s: &str) {
@@ -493,6 +559,12 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                 p.monitor.update(&d, p.rate, Some(&p.board));
                 text(&mut out.issue, p.monitor.issue);
                 out.audio_ms = d.audio_ms;
+                out.calls.fill(0);
+                for (to, from) in out.calls.iter_mut().zip(&d.calls) {
+                    *to = *from;
+                }
+                out.suggested = p.monitor.advice.map_or(-1, |v| (v * 10.).round() as i32);
+                out.gain_limit = d.health.auto_gain.map_or(-1, |v| (10. * v).round() as i32);
                 out.delay = d.shift.0;
                 out.paused = d.shift.1;
                 out.preview = d.history_hz.unwrap_or(0) as u32;
@@ -577,6 +649,14 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
             afc: false,
             reduction: 0,
             auto_nr: false,
+            usb_rate: 0,
+            direct: 0,
+            ppm: 0,
+            digital_agc: false,
+            adjacent: false,
+            multipath: false,
+            adaptive_buffer: false,
+            priority: false,
         }
     }
     let mut automatic = dial(0.5);
@@ -690,6 +770,14 @@ fn saved_scan_replays_the_actual_offset_even_after_adjustment() -> Result<()> {
         afc: false,
         reduction: 0,
         auto_nr: false,
+        usb_rate: 0,
+        direct: 0,
+        ppm: 0,
+        digital_agc: false,
+        adjacent: false,
+        multipath: false,
+        adaptive_buffer: false,
+        priority: false,
     };
     let rate = super::RATE;
     let mut capture = receiver(99_900_000, 1, 0.4, -1, Input::Demo)?;
@@ -821,6 +909,14 @@ fn aircraft_rate_is_opt_in() {
         afc: false,
         reduction: 0,
         auto_nr: false,
+        usb_rate: 0,
+        direct: 0,
+        ppm: 0,
+        digital_agc: false,
+        adjacent: false,
+        multipath: false,
+        adaptive_buffer: false,
+        priority: false,
     };
     let s = d.settings(Input::Rtl, 2000000).unwrap();
     assert_eq!(s.source.rate, 2000000);
@@ -831,6 +927,27 @@ fn aircraft_rate_is_opt_in() {
             .is_some()
     );
     d.decoder = 0;
+    let mut hf = d;
+    hf.hz = 7_100_000;
+    hf.direct = 2;
+    hf.ppm = 42;
+    hf.digital_agc = true;
+    hf.adaptive_buffer = true;
+    hf.secondary_mode = 2;
+    hf.relative = 20_000;
+    hf.priority = true;
+    let configured = hf.settings(Input::Rtl, 2_048_000).unwrap();
+    assert_eq!(configured.source.rate, 2_048_000);
+    assert_eq!(configured.source.ppm, 42);
+    assert_eq!(configured.source.direct, crate::source::Direct::Q);
+    assert!(configured.source.digital_agc && configured.source.adaptive_buffer);
+    assert!(configured.tuning.vfos[1].auto_squelch);
+    assert_eq!(configured.tuning.center, 6_855_000);
+    assert!(hf.settings(Input::Rtl, 960_000).is_err());
+    hf.ppm = 201;
+    assert!(hf.settings(Input::Rtl, super::RATE).is_err());
+    hf.direct = 0;
+    assert!(hf.settings(Input::Rtl, super::RATE).is_err());
     assert_eq!(
         d.settings(Input::Rtl, super::RATE).unwrap().source.rate,
         super::RATE
