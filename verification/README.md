@@ -1,6 +1,8 @@
 # Lean verification of sdr-rs
 
-[Receiver25](Radio/Receiver25.lean) covers the playback buffer limit, replay timing, iPad sample rates, repeated I/Q and history bounds. Rust checks 238 new cases against Lean. The iPad compiler checks include testing for repeated samples before decoding.
+[Decoders26](Radio/Decoders26.lean) checks bounds for aircraft positions, gain trials, ADS-B correction, UAT blocks, ACARS messages and SSTV images. It also covers SAME header voting, RDS timing, VOR identifiers, Meteor passbands and transmission selection. It bounds the recent position count by the number of targets and excludes missing, expired and future fixes. Rust checks 1,253 cases against Lean. Another 18 checks on compiler output cover frame handling, sample rates, image writes, RDS recovery and replay selection across desktop, Android and iPad. Use I/Q replay to test signal recovery and the audio tests to check delay.
+
+[Receiver25](Radio/Receiver25.lean) covers the playback buffer limit, replay timing, iPad sample rates, repeated I/Q and history bounds. Rust checks 240 cases against Lean. The iPad compiler checks include testing for repeated samples before decoding.
 
 The driver model covers exclusive ownership, wakeups and complete I/Q pairs. The [C++ check](../ipad/Tests/Transfers.cpp) compares the publication rule with [32,784 Lean cases](UsbTransfers.lean), including every length up to 8,194 bytes. The manifest tracks the iPad C++ sources. Lean does not verify the compiled DriverKit extension or measure hardware latency. Run `bash ipad/check.sh` on a Mac to test the USB interface with simulated transfers and build the app.
 

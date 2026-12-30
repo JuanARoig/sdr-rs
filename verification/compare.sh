@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$root/verification/logs"
 # An update tests the staged Lean modules against the working Rust tree.
 cd "${1:-$root/verification}"
-lake build Radio.Receiver25 Radio.Operation Radio.Bindings Radio.Delivery Radio.History Radio.Listening Radio.ReceiverTools Radio.ReceiverState Radio.Signals Radio.Mobile Radio.Tracking Radio.Field Radio.Fidelity
+lake build Radio.Decoders26 Radio.Receiver25 Radio.Operation Radio.Bindings Radio.Delivery Radio.History Radio.Listening Radio.ReceiverTools Radio.ReceiverState Radio.Signals Radio.Mobile Radio.Tracking Radio.Field Radio.Fidelity
 # Compare the driver's publication rule without a DriverKit SDK or hardware.
 usb_test="$root/verification/logs/usb-cases"
 if [[ $(uname) == Darwin ]]; then

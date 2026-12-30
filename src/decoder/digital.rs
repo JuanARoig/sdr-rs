@@ -58,6 +58,82 @@ impl Digital {
     }
 }
 
+// 50 ms integrates 51 complete cycles of the 1020 Hz identifier.
+// Adjacent bins reject voice and broadband noise.
+#[derive(Default)]
+struct Ident {
+    sum: [C; 3],
+    level: f32,
+    on: bool,
+    run: u16,
+    code: usize,
+    pending: String,
+    id: String,
+    age: u16,
+}
+pub(crate) fn pulse(ticks: u16) -> u8 {
+    match ticks {
+        2..=5 => 1,
+        6..=15 => 2,
+        _ => 0,
+    }
+}
+impl Ident {
+    fn push(&mut self, a: f32, i: usize) {
+        let p = TAU * (i % 2400) as f32 / 2400.;
+        self.level += a;
+        for (sum, k) in self.sum.iter_mut().zip([51., 46., 56.]) {
+            *sum += C::from_polar(a, p * k);
+        }
+        if i % 2400 != 2399 {
+            return;
+        }
+        let mag = self.sum[0].norm();
+        self.tick(
+            mag > self.level * 0.009 && mag > 2. * self.sum[1].norm().max(self.sum[2].norm()),
+        );
+        self.sum.fill(C::ZERO);
+        self.level = 0.;
+    }
+    fn tick(&mut self, on: bool) {
+        self.age = self.age.saturating_add(1);
+        if self.age >= 600 {
+            self.id.clear()
+        }
+        if self.on != on {
+            if self.on {
+                self.code = match pulse(self.run) {
+                    1 => crate::listen::symbol(self.code, false),
+                    2 => crate::listen::symbol(self.code, true),
+                    _ => 63,
+                };
+            }
+            self.on = on;
+            self.run = 0;
+        }
+        self.run = self.run.saturating_add(1);
+        if !on && self.run == 6 && self.code != 0 {
+            if self.pending.len() < 5 {
+                self.pending.push(
+                    *crate::listen::CODES
+                        .as_bytes()
+                        .get(self.code)
+                        .unwrap_or(&b'?') as char,
+                );
+            }
+            self.code = 0;
+        }
+        if !on && self.run == 17 {
+            if (2..=4).contains(&self.pending.len())
+                && self.pending.bytes().all(|b| b.is_ascii_uppercase())
+            {
+                self.id.clone_from(&self.pending);
+                self.age = 0;
+            }
+            self.pending.clear();
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Vor {
     pos: usize,
@@ -68,6 +144,9 @@ pub(super) struct Vor {
     reference: C,
     energy: [f32; 2],
     sum_am: f32,
+    previous: Option<f32>,
+    stable: u8,
+    ident: Ident,
 }
 impl Vor {
     fn push(&mut self, iq: &[C], file: &mut Option<File>) -> io::Result<Option<Update>> {
@@ -77,6 +156,7 @@ impl Vor {
             let phase = -TAU * (self.pos % 1600) as f32 / 1600.;
             let mut a = x.norm();
             self.sum_am += a;
+            self.ident.push(a, self.pos);
             let mut z = C::from_polar(a, phase * 332.);
             for j in 0..4 {
                 self.am[j] += 0.16 * (a - self.am[j]);
@@ -97,18 +177,40 @@ impl Vor {
                 let quality = (2. * self.reference.norm_sqr()
                     / (48000. * self.energy[1]).max(1e-10))
                 .clamp(0., 1.);
-                let text = if depth > 0.025 && self.energy[0] > self.sum_am * 0.01 && quality > 0.2
+                let bearing = ((self.reference * self.variable.conj()).arg() + TAU / 3200.)
+                    .to_degrees()
+                    .rem_euclid(360.);
+                let carrier = self.energy[0] > self.sum_am * 0.01;
+                let plausible = depth > 0.012 && carrier && quality > 0.12;
+                self.stable = if !plausible {
+                    0
+                } else if self
+                    .previous
+                    .is_some_and(|p| ((bearing - p + 180.).rem_euclid(360.) - 180.).abs() < 4.)
                 {
-                    let bearing = ((self.reference * self.variable.conj()).arg() + TAU / 3200.)
-                        .to_degrees()
-                        .rem_euclid(360.);
-                    format!(
-                        "VOR radial {bearing:.1} deg, coherence {:.0}%",
-                        quality * 100.
-                    )
+                    self.stable.saturating_add(1)
                 } else {
-                    "VOR searching".into()
+                    1
                 };
+                self.previous = plausible.then_some(bearing);
+                let state = if (depth > 0.025 && carrier && quality > 0.2) || self.stable >= 3 {
+                    format!("VOR radial {bearing:.1} deg")
+                } else if !carrier {
+                    "VOR searching for subcarrier".into()
+                } else if depth <= 0.012 {
+                    "VOR searching for 30 Hz modulation".into()
+                } else {
+                    "VOR searching for stable phase".into()
+                };
+                let mut text = format!(
+                    "{state}, depth {:.1}%, coherence {:.0}%",
+                    depth * 100.,
+                    quality * 100.
+                );
+                if !self.ident.id.is_empty() && carrier {
+                    text.push_str("  ID ");
+                    text.push_str(&self.ident.id);
+                }
                 if let Some(f) = file {
                     writeln!(f, "{text}")?;
                 }
@@ -468,4 +570,71 @@ fn diagnostic_points_are_bounded_across_blocks() {
         assert_eq!(points.len(), 384);
         assert!(points.iter().all(|x| x.norm_sqr().is_finite()));
     }
+}
+
+#[test]
+fn weak_vor_requires_stability_and_ident_expires() {
+    let mut v = Vor::default();
+    let one = (0..48000)
+        .map(|i| {
+            let p = TAU * (i % 1600) as f32 / 1600.;
+            C::new(
+                1. + 0.018 * p.sin() + 0.3 * (332. * p + 16. * p.sin()).cos(),
+                0.,
+            )
+        })
+        .collect::<Vec<_>>();
+    for i in 1..=3 {
+        let text = v.push(&one, &mut None).unwrap().unwrap().message;
+        assert_eq!(text.starts_with("VOR radial"), i == 3, "{text}");
+    }
+    let mut id = Ident::default();
+    // A B
+    for (on, frames) in [
+        (true, 3),
+        (false, 3),
+        (true, 10),
+        (false, 10),
+        (true, 10),
+        (false, 3),
+        (true, 3),
+        (false, 3),
+        (true, 3),
+        (false, 3),
+        (true, 3),
+        (false, 18),
+    ] {
+        for i in 0..frames * 2400 {
+            let p = TAU * (i % 2400) as f32 / 2400.;
+            id.push(
+                1. + 0.2 * (p * 46.).sin() + if on { 0.06 * (p * 51.).sin() } else { 0. },
+                i,
+            );
+        }
+    }
+    assert!(id.id.is_empty());
+    for (on, frames) in [
+        (true, 3),
+        (false, 3),
+        (true, 10),
+        (false, 10),
+        (true, 10),
+        (false, 3),
+        (true, 3),
+        (false, 3),
+        (true, 3),
+        (false, 3),
+        (true, 3),
+        (false, 18),
+    ] {
+        for i in 0..frames * 2400 {
+            let p = TAU * (i % 2400) as f32 / 2400.;
+            id.push(1. + if on { 0.06 * (p * 51.).sin() } else { 0. }, i);
+        }
+    }
+    assert_eq!(id.id, "AB");
+    for _ in 0..600 {
+        id.tick(false)
+    }
+    assert!(id.id.is_empty());
 }

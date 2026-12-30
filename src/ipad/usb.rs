@@ -50,7 +50,7 @@ struct Radio {
 fn gain(cfg: &SourceConfig) -> Result<i32> {
     ensure!(
         !cfg.bias_tee && super::valid_usb_rate(cfg.rate),
-        "Use 1.024, 2 or 2.048 MS/s with bias power off"
+        "Use 1.024, 2, 2.048 or 2.4 MS/s with bias power off"
     );
     match cfg.gain {
         None => Ok(-1),

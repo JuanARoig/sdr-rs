@@ -1,3 +1,4 @@
+import Radio.Decoders26
 import Radio.Receiver25
 import Radio.Fidelity
 import Radio.Field
@@ -16,6 +17,47 @@ open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 open Radio.ReceiverTools
 open Radio.ReceiverState
 def main : IO Unit := do
+  for air in [false, true] do
+    for now in [300001, 18446744073709551614] do
+      let fixes := [none, some (now-300001), some (now-300000), some (now-299999),
+                    some (now-12000), some (now-11999), some now, some (now+1)]
+      for a in fixes do
+        for b in fixes do
+          let count := Radio.Decoders26.recentPositions air now [a, b]
+          IO.println s!"positions26 {air} {now} {(a.map Int.ofNat).getD (-1)} {(b.map Int.ofNat).getD (-1)} {count}"
+  for t in [0,1,999,1000,8000,30000,30001] do
+    for m in [0,1000,1001,1700,1701,22000,22001] do
+      IO.println s!"credible26 {t} {m} {Radio.Decoders26.credible t m}"
+  for o in [0,11,12,24,80,1000] do
+    for n in [o,o+2,o+3,o+o/8,o+o/8+1] do
+      for ppm in [0,999,1000] do
+        IO.println s!"gain26 {o} {n} {ppm} {Radio.Decoders26.improves o n ppm}"
+  for df in [4,11,17,18] do
+    for tc in [:32] do
+      for known in [false,true] do
+        for weak in [false,true] do
+          IO.println s!"repair26 {df} {tc} {known} {weak} {Radio.Decoders26.repair df tc known weak}"
+  for a in [48,49,50,63] do
+    for b in [48,49,50,63] do
+      for c in [48,49,50,63] do
+        IO.println s!"vote26 {a} {b} {c} {(Radio.Decoders26.vote a b c).getD 256}"
+  for b in [72000,80000] do
+    for r in [b*2-1,b*2,222222,320000,1024000] do
+      for o in [0,r/2-b,r/2-b+1] do
+        IO.println s!"meteor26 {r} {b} {o} {Radio.Decoders26.meteorFits r b o}"
+  for i in [:6] do
+    for a in [i*1664-17,i*1664-16,i*1664,i*1664+16,i*1664+17] do
+      IO.println s!"sync26 {a} {Radio.Decoders26.sync a}"
+  for i in [:24] do
+    IO.println s!"pulse26 {i} {Radio.Decoders26.pulse i}"
+  for t in [999,1000,1001] do
+    for e in [999,1000,1100,2200] do
+      for n in [999,1500,2000] do
+        for c in [0,500,999,1000] do
+          IO.println s!"retained26 {t} 1000 {e} {n} {c} {Radio.Decoders26.retained t 1000 e n c}"
+  for len in [0,1,238,239,240,241] do
+    for ones in [:9] do
+      IO.println s!"acars26 {len} {ones} {Radio.Decoders26.canAppend len ones}"
   for c in [0,1,19,20,2880,11025,12000] do
     for t in [0,c/2,c*2/3,c] do
       for low in [0,c/3,c/3+1,c/2,c,2*c] do
@@ -24,7 +66,7 @@ def main : IO Unit := do
     for n in [0,1,100,15000,15001,60000] do
       let delay := (Radio.Receiver25.rewind a n).map Int.ofNat
       IO.println s!"callRewind {a} {n} {delay.getD (-1)}"
-  for hz in [0,1023999,1024000,1024001,2000000,2047999,2048000,2048001] do
+  for hz in [0,1023999,1024000,1024001,2000000,2047999,2048000,2048001,2400000,2400001] do
     IO.println s!"usb25 {hz} {Radio.Receiver25.validRate hz}"
   for n in [0,3759,3760,7519,7520,8192,32768] do
     for same in [true,false] do

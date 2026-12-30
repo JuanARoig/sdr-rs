@@ -42,11 +42,13 @@ typedef struct {
     uint64_t audio_ms;
     int32_t gain_limit, suggested;
     uint32_t calls[32];
+    uint64_t call_clock;
 } Readout;
 uint64_t sdr_device(void);
 typedef struct { float snr, clip, gain, messages, aircraft, range_nm; } SignalPoint;
 uint32_t sdr_trend(SignalPoint *points, uint32_t capacity);
 bool sdr_last_call(void);
+bool sdr_call_at(uint64_t stamp);
 bool sdr_weather(void);
 bool sdr_hold(bool hold);
 bool sdr_exclude(const uint32_t *items, uint32_t count);

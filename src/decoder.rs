@@ -15,13 +15,17 @@ use std::{collections::VecDeque, f32::consts::TAU, fs::File, io::Write};
 
 const PLOT_POINTS: usize = 384;
 mod dab;
-mod digital;
-mod fec;
+pub(crate) mod digital;
+pub(crate) mod fec;
 mod packets;
 mod program;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub enum Kind {
     Adsb,
+    Uat,
+    Acars,
+    MartinM1,
+    MartinM2,
     Ais,
     AisDual,
     Aprs,
@@ -324,6 +328,10 @@ impl Decoder {
                 (rate, Receiver::Digital(Box::new(d)))
             }
             kind @ (Kind::Adsb
+            | Kind::Uat
+            | Kind::Acars
+            | Kind::MartinM1
+            | Kind::MartinM2
             | Kind::Ais
             | Kind::AisDual
             | Kind::Aprs
@@ -335,8 +343,18 @@ impl Decoder {
                         "ADS-B requires at least 2 MS/s centered on 1090 MHz"
                     );
                 }
-                let rate = if kind == Kind::Adsb {
-                    2_000_000
+                let rate = if kind == Kind::Uat {
+                    ensure!(
+                        input >= 2_083_334 && off.unsigned_abs() <= (input - 2_083_334) / 2,
+                        "Center the 978 MHz UAT channel and use at least 2083334 samples/s"
+                    );
+                    2_083_334
+                } else if kind == Kind::Adsb {
+                    if input >= 2_400_000 && off.unsigned_abs() <= (input - 2_400_000) / 2 {
+                        2_400_000
+                    } else {
+                        2_000_000
+                    }
                 } else {
                     48_000
                 };
@@ -349,7 +367,7 @@ impl Decoder {
                         off.unsigned_abs().max(other.unsigned_abs()) + 12_500 <= input / 2,
                         "Both AIS channels must fit in the capture"
                     );
-                    signals.dual(Tap::channel(input, rate, other, Some(10000))?);
+                    signals.dual(Tap::channel(input, rate, other, Some(10000))?, shift < 0);
                 }
                 (rate, Receiver::Signals(Box::new(signals)))
             }
@@ -416,9 +434,19 @@ impl Decoder {
         let cutoff = match opt.decoder {
             Kind::Ais | Kind::AisDual => Some(10000),
             Kind::Aprs => Some(7500),
+            Kind::Acars => Some(5500),
             _ => None,
         };
+        if opt.decoder == Kind::Meteor {
+            return Ok((Tap::meteor(input, opt.meteor_baud, off)?, rx));
+        }
         Ok((Tap::channel(input, rate, off, cutoff)?, rx))
+    }
+    pub(crate) fn air_metrics(&self) -> Option<(u64, Option<f32>)> {
+        match &self.receiver {
+            Receiver::Signals(s) => s.air_metrics(),
+            _ => None,
+        }
     }
     pub fn status(&self, id: usize) -> Option<Live> {
         let state = match &self.receiver {
@@ -510,7 +538,7 @@ impl Decoder {
                 update = d.receive(iq, &self.buffer, &mut self.file)?;
                 if matches!(
                     self.opt.decoder,
-                    Kind::Adsb | Kind::Ais | Kind::AisDual | Kind::Aprs
+                    Kind::Adsb | Kind::Uat | Kind::Acars | Kind::Ais | Kind::AisDual | Kind::Aprs
                 ) {
                     frames.fill([0.; 2])
                 }
@@ -537,9 +565,10 @@ impl Decoder {
                         traffic: None,
                         instance: 0,
                         message: format!(
-                            "Meteor {} kBd, {} soft symbols, carrier {carrier:+.0} Hz",
+                            "Meteor {} kBd, {} soft symbols, carrier {carrier:+.0} Hz, {}",
                             self.opt.meteor_baud / 1000,
-                            m.total
+                            m.total,
+                            m.quality()
                         ),
                         image: Some(([160, 160], m.constellation())),
                     });
@@ -995,6 +1024,29 @@ fn meteor_error(v: C, broken: bool) -> f32 {
     (best * v.norm()).clamp(-1., 1.)
 }
 impl Meteor {
+    // Decision-directed EVM, normalized to the fitted symbol amplitude.
+    // This is a constellation measurement, never a claim of frame lock.
+    fn evm(&self) -> Option<f32> {
+        if self.points.len() < 512 || self.broken {
+            return None;
+        }
+        let mut power = 0.;
+        let mut projection = 0.;
+        for v in &self.points {
+            power += v.norm_sqr();
+            projection += (v.re.abs() + v.im.abs()) * std::f32::consts::FRAC_1_SQRT_2;
+        }
+        if !power.is_finite() || projection < 1e-4 {
+            return None;
+        }
+        Some(((power * self.points.len() as f32 / projection.powi(2) - 1.).max(0.)).sqrt())
+    }
+    fn quality(&self) -> String {
+        self.evm().map_or_else(
+            || "EVM unavailable".into(),
+            |e| format!("EVM {:.1}%", 100. * e),
+        )
+    }
     fn constellation(&self) -> Vec<u8> {
         let mut plot = vec![0u8; 160 * 160];
         for i in 0..160 {
@@ -1246,6 +1298,30 @@ mod tests {
                 .take(500)
                 .all(|s| s.norm() > 1.2)
         );
+    }
+    #[test]
+    fn low_rate_meteor_tracks_clock_and_constellation_quality() {
+        assert!(Tap::meteor(143999, 72000, 0).is_err());
+        assert!(Tap::meteor(222222, 72000, 40000).is_err());
+        assert!(Tap::new(222222, 288000, 0).is_err());
+        let mut tap = Tap::meteor(222222, 72000, 0).unwrap();
+        let mut result = vec![];
+        let mut m = Meteor::default();
+        assert_eq!(m.evm(), None);
+        let mut ticks = 0;
+        for part in vec![C::new(0.6, -0.6); 222222].chunks(1993) {
+            tap.process(part, &mut result);
+            ticks += result.len();
+            m.push(&result);
+        }
+        assert_eq!(ticks, 288000);
+        // The recovering clock can move by 0.01 tick per symbol.
+        assert!(m.total.abs_diff(72000) <= 181);
+        assert!(m.evm().unwrap() < 0.01);
+        m.points.iter_mut().step_by(2).for_each(|p| *p = C::ZERO);
+        assert!(m.evm().unwrap() > 0.9);
+        m.broken = true;
+        assert!(m.evm().is_none());
     }
     #[test]
     fn quadrant_corrections_and_scope() {

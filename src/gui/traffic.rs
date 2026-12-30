@@ -53,8 +53,10 @@ impl Display {
         }
         ui.button(if mapped {
             "Open map, targets and reports"
-        } else {
+        } else if self.board.weather() {
             "Area codes and reports"
+        } else {
+            "Reports"
         })
         .clicked()
     }
@@ -152,9 +154,9 @@ impl Display {
                             }
                         });
                         if self.board.weather() && matches_area(&self.view.codes, &r.message) {
-                            ui.colored_label(SELECT, format!("Area match  {}", r.message));
+                            ui.colored_label(SELECT, format!("Area match  {}", r.display()));
                         } else {
-                            ui.label(&r.message);
+                            ui.label(r.display().as_ref());
                         }
                         ui.separator();
                     }
@@ -362,6 +364,7 @@ impl Display {
                 ui.small("The traffic center comes from aircraft positions. Enter coordinates for receiver distances and bearings.");
             }
             if scene.receiver {
+                ui.checkbox(&mut v.coverage, "Show maximum range arcs on map");
                 ui.label("Farthest position by direction since location was set");
                 let max = scene.range.into_iter().fold(1f64, f64::max);
                 for (name, nm) in SECTORS.iter().zip(scene.range) {
@@ -468,6 +471,12 @@ impl Display {
             ],
             grid,
         );
+        for arc in &scene.coverage {
+            p.add(egui::Shape::line(
+                arc.iter().copied().map(pt).collect(),
+                Stroke::new(1.5_f32, Color32::from_rgb(99, 136, 198)),
+            ));
+        }
         let edge = rect.shrink(10.);
         for (point, label) in [
             (edge.center_top(), "N"),
@@ -500,7 +509,12 @@ impl Display {
             if let Some(end) = m.vector {
                 p.line_segment([pos, pt(end)], Stroke::new(1.8_f32, color));
             }
-            if let Some(a) = m.direction {
+            if !m.symbol.is_empty() {
+                p.add(egui::Shape::line(
+                    m.symbol.iter().copied().map(pt).collect(),
+                    Stroke::new(1.7_f32, color),
+                ));
+            } else if let Some(a) = m.direction {
                 let forward =
                     egui::Vec2::angled(a.to_radians() as f32 - std::f32::consts::FRAC_PI_2);
                 let side = forward.rot90() * 4.;
@@ -614,6 +628,7 @@ fn chart_pan_zoom_and_select_by_touch() {
         }]),
         now: 10,
         valid: 1,
+        diagnostics: String::new(),
         rejected: 0,
         unique: 1,
         reports: Default::default(),
@@ -671,6 +686,7 @@ fn tap_to_edit_altitude_and_watchlist_keeps_keyboard_focus() {
         now: 100,
         valid: 0,
         unique: 0,
+        diagnostics: String::new(),
         rejected: 0,
         tracks: Default::default(),
         reports: Default::default(),
@@ -761,6 +777,7 @@ fn full_chart_and_controls_fit_phone_width() {
         }]),
         now: 1100,
         valid: 2000,
+        diagnostics: String::new(),
         rejected: 11940,
         unique: 28,
         reports: Default::default(),

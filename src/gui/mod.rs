@@ -493,7 +493,14 @@ impl Bookmark {
             "Invalid decimation"
         );
         let rate = d.rate / d.decimate;
-        let ads = d.decoder == crate::decoder::Kind::Adsb;
+        let ads = matches!(
+            d.decoder,
+            crate::decoder::Kind::Adsb | crate::decoder::Kind::Uat
+        );
+        anyhow::ensure!(
+            d.decoder != crate::decoder::Kind::Uat || rate >= 2_083_334,
+            "UAT needs at least 2083334 samples/s"
+        );
         anyhow::ensure!(!ads || rate >= 2000000, "ADS-B needs 2 MS/s");
         anyhow::ensure!(
             tune_bookmark(&mut next.tuning, index, self, rate, true, ads),
@@ -1085,6 +1092,7 @@ impl Radio {
                 .update(&frame, self.rate, self.boards.get(&0).map(|d| &d.board));
             self.assistance = frame.assistance;
             self.tones = frame.tones;
+            self.tools.call_clock = frame.call_clock;
             self.tools.calls = frame.calls;
             self.tools.channel_hz = frame.channel_hz;
             self.details = frame.details;

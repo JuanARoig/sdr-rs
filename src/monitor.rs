@@ -347,13 +347,22 @@ impl Calls {
             .collect()
     }
     pub(crate) fn latest(&self, now: u64, available: u64) -> Option<(u32, u64)> {
-        let &(start, end) = self.done.back()?;
+        self.select(self.done.back()?.0, now, available)
+    }
+    pub(crate) fn select(&self, stamp: u64, now: u64, available: u64) -> Option<(u32, u64)> {
+        let &(start, end) = self
+            .done
+            .iter()
+            .find(|&&(start, end)| retained(stamp, start, end, now, available))?;
         let age = now.checked_sub(start)?;
         let rewind = call_delay(age, available)?;
         Some((rewind as u32, rewind - now.saturating_sub(end) + 100))
     }
 }
 
+pub(crate) fn retained(stamp: u64, start: u64, end: u64, now: u64, capacity: u64) -> bool {
+    stamp == start && start <= end && end <= now && now - start <= capacity
+}
 pub(crate) fn call_delay(age: u64, available: u64) -> Option<u64> {
     (age <= available).then(|| age.saturating_add(100).min(available))
 }
@@ -378,4 +387,14 @@ fn replay_joins_short_fades_and_rejects_expired_or_retuned_calls() {
     assert!(c.latest(1200, 1000).is_none());
     c.observe(Some(120_000_000), false, 601, 1000);
     assert!(c.latest(601, 1000).is_none());
+}
+
+#[test]
+fn transmission_selection_tracks_start_instead_of_index() {
+    let mut calls = Calls::default();
+    calls.done.extend([(1000, 1350), (1760, 2000)]);
+    assert_eq!(calls.select(1000, 2500, 2000), Some((1600, 550)));
+    assert_eq!(calls.select(1000, 2800, 2000), Some((1900, 550)));
+    assert_eq!(calls.select(1000, 3100, 2000), None);
+    assert_eq!(calls.select(1001, 2600, 2000), None);
 }

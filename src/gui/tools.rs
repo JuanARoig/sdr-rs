@@ -112,6 +112,7 @@ pub(super) struct Tools {
     pub monitor: crate::reception::Monitor,
     pub jump: Option<(PathBuf, u32)>,
     pub calls: Vec<u32>,
+    pub call_clock: u64,
     marks: Vec<(u32, Option<(bool, u64)>)>,
     pub floor: Option<f32>,
     pub field: super::field::Panel,
@@ -445,6 +446,21 @@ impl Tools {
             .clicked()
         {
             cmd = Some(Control::ReplayCall);
+        }
+        if !self.calls.is_empty() {
+            ui.collapsing("Recent transmissions", |ui| {
+                for &ms in &self.calls {
+                    let stamp = self.call_clock.saturating_sub(u64::from(ms));
+                    ui.push_id(stamp, |ui| {
+                        if ui
+                            .button(format!("Replay {:.1} s ago", f64::from(ms) / 1000.))
+                            .clicked()
+                        {
+                            cmd = Some(Control::ReplayAt(stamp));
+                        }
+                    });
+                }
+            });
         }
         if iq {
             ui.checkbox(&mut self.tune_history, "Tune recorded I/Q")

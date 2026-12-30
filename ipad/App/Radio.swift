@@ -26,7 +26,7 @@ final class Receiver: ObservableObject {
   @Published var automatic = false
   @Published var hysteresis = false
   @Published var soft = false
-  static let decoders = ["Off", "ADS-B (1090 MHz)", "Weather alerts (SAME)", "AIS", "APRS", "SSTV (Robot 36 FM)", "Dual AIS"]
+  static let decoders = ["Off", "ADS-B (1090 MHz)", "Weather alerts (SAME)", "AIS", "APRS", "SSTV (Robot 36 FM)", "Dual AIS", "UAT (978 MHz)", "ACARS", "SSTV (Martin M1 FM)", "SSTV (Martin M2 FM)", "VOR"]
   @Published var decoder: UInt8 = 0
   @Published var dcs: Int16 = 0
   @Published var synchronousAM = false
@@ -61,7 +61,7 @@ final class Receiver: ObservableObject {
       }
       if data.image_size == 0 { plot = nil }
     }
-    guard data.image_size > 0 && data.image_size <= 320 * 240 * 3 else { return }
+    guard data.image_size > 0 && data.image_size <= 320 * 256 * 3 else { return }
     let w = Int(data.image_width), h = Int(data.image_height)
     let n = Int(data.image_size), color = n == w*h*3
     var bytes = [UInt8](repeating: 0, count: n)
@@ -93,6 +93,7 @@ final class Receiver: ObservableObject {
   @Published var suggested = -1
   @Published var adaptiveBuffer = false
   @Published var priority = false
+  var callClock: UInt64 = 0
   @Published var calls: [UInt32] = []
   @Published var historyPoints: [SignalPoint] = []
   var historyVisible = false
@@ -116,7 +117,7 @@ final class Receiver: ObservableObject {
       profileMessage = "Saved gain, rate and correction for this receiver."
     } else if let values = UserDefaults.standard.array(forKey: key) as? [Int],
               values.count == 3, (-1...496).contains(values[0]),
-              [1_024_000, 2_000_000, 2_048_000].contains(values[1]), (-200...200).contains(values[2]) {
+              [1_024_000, 2_000_000, 2_048_000, 2_400_000].contains(values[1]), (-200...200).contains(values[2]) {
       gain = values[0]; usbRate = values[1]; ppm = values[2]
       profileMessage = "Restored receiver settings."
     } else { profileMessage = "No saved settings for this receiver." }
@@ -323,6 +324,7 @@ final class Receiver: ObservableObject {
       if preview != data.preview { preview = data.preview }
       let stats = "Near full scale \(data.clipped)   Slow reads \(data.stalls)   Lost I/Q \(data.lost)\nMissing audio \(data.missing)   Dropped \(data.dropped)"
       let completed = withUnsafeBytes(of: &data.calls) { Array($0.bindMemory(to: UInt32.self).prefix(while: { $0 > 0 })) }
+      callClock = data.call_clock
       if !calls.isEmpty || !completed.isEmpty { calls = completed }
       if historyVisible && trendSecond != data.samples / UInt64(max(sampleRate, 1)) {
         trendSecond = data.samples / UInt64(max(sampleRate, 1))
@@ -481,7 +483,7 @@ struct ReceiverView: View {
         Button("Stop scan", systemImage: "stop.circle") { rx.endScan() }
       } else {
         Button("Scan", systemImage: "dot.radiowaves.right") { showScan = true }
-          .disabled(!rx.tunable || rx.state != 2 || rx.second || rx.recording != nil || rx.decoder == 1 || rx.decoder == 6)
+          .disabled(!rx.tunable || rx.state != 2 || rx.second || rx.recording != nil || rx.decoder == 1 || rx.decoder == 6 || rx.decoder == 7)
           .popover(isPresented: $showScan) { ScanPanel(rx: rx) }
       }
     }.buttonStyle(.bordered)
@@ -508,12 +510,19 @@ struct ReceiverView: View {
         Text("Enable sdr-rs under Drivers. Use only one RTL-SDR driver at a time.").font(.caption)
         Group {
           LabeledContent("Sample rate") {
-            if rx.decoder == 1 { Text("2 MS/s (ADS-B)") }
+            if rx.decoder == 7 { Text("2.4 MS/s (UAT)") }
+            else if rx.decoder == 1 {
+              Picker("ADS-B rate", selection: Binding(get: { rx.usbRate == 2_400_000 ? 2_400_000 : 2_000_000 }, set: { rx.usbRate = $0 })) {
+                Text("2 MS/s").tag(2_000_000)
+                Text("2.4 MS/s").tag(2_400_000)
+              }.labelsHidden()
+            }
             else {
               Picker("Sample rate", selection: $rx.usbRate) {
                 Text("1.024 MS/s").tag(1_024_000)
                 Text("2 MS/s").tag(2_000_000)
                 Text("2.048 MS/s").tag(2_048_000)
+                Text("2.4 MS/s").tag(2_400_000)
               }.labelsHidden()
             }
           }
@@ -551,6 +560,8 @@ struct ReceiverView: View {
         rx.decoded = ""; rx.plot = nil
         if id != 0 { rx.direct = 0; rx.mode = 0 }
         if id == 1 { rx.tune(1_090_000_000) }
+        if id == 7 { rx.tune(978_000_000) }
+        if id == 8 || id == 11 { rx.mode = 2 }
         if id == 3 || id == 6 { rx.tune(161_975_000) }
       }
       if rx.decoder == 2 { Text("Experimental. Do not rely on this for warnings.").font(.caption) }
@@ -656,9 +667,9 @@ struct ReceiverView: View {
               Text(rx.message).font(.callout).foregroundStyle(.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if [1, 2, 3, 4, 6].contains(rx.decoder) {
-              Button(rx.decoder == 2 ? "SAME areas and reports" : "Map, targets and reports",
-                     systemImage: rx.decoder == 2 ? "cloud.rain" : "map") { showTraffic = true }
+            if [1, 2, 3, 4, 6, 7, 8].contains(rx.decoder) {
+              Button(rx.decoder == 2 ? "SAME areas and reports" : rx.decoder == 8 ? "ACARS reports" : "Map, targets and reports",
+                     systemImage: rx.decoder == 2 ? "cloud.rain" : rx.decoder == 8 ? "list.bullet" : "map") { showTraffic = true }
             }
             if rx.hadScan {
               Button("Scan occupancy", systemImage: "chart.bar") { showBand = true }
@@ -825,6 +836,17 @@ struct ReceiverView: View {
         Divider()
         Button("Replay last transmission") { _ = sdr_last_call(); showReplay = false }
           .disabled(rx.calls.isEmpty)
+        if !rx.calls.isEmpty {
+          Menu("Recent transmissions") {
+            let now = rx.callClock
+            ForEach(rx.calls.map { now - min(now, UInt64($0)) }, id: \.self) { start in
+              Button(String(format: "Replay %.1f s ago", Double(now - start)/1000)) {
+                _ = sdr_call_at(start)
+                showReplay = false
+              }
+            }
+          }
+        }
         if rx.calls.isEmpty { Text("Enable squelch and wait for a transmission to finish.").font(.caption) }
         Stepper("End \(rx.clipEnd) s ago", value: $rx.clipEnd, in: 0...(history-1))
           .onChange(of: rx.clipEnd) { rx.clipLength = min(rx.clipLength, history-rx.clipEnd) }

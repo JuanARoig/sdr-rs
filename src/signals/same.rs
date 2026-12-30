@@ -63,10 +63,57 @@ fn parse(header: &str, year: i32) -> Option<String> {
         _ => "Event",
     };
     Some(format!(
-        "{org} {label} ({event})  County codes {}  Expires {} UTC",
+        "{org} {label} ({event})  County codes {}  Expires {} UTC  Issued {} UTC",
         areas.join(", "),
-        end.format("%b %d %H:%M")
+        end.format("%b %d %H:%M %Y"),
+        date.format("%b %d %H:%M %Y")
     ))
+}
+// Keep the event, originator, time, duration and sender intact. Never
+// combine two different, valid sets of area codes into a new warning.
+pub(crate) fn vote(a: u8, b: u8, c: u8) -> Option<u8> {
+    if a == b || a == c {
+        Some(a)
+    } else if b == c {
+        Some(b)
+    } else {
+        None
+    }
+}
+fn consensus(a: &str, b: &str, c: &str) -> Option<String> {
+    let split = a.find('+')?;
+    if split < 19
+        || ![a, b, c].iter().all(|s| {
+            s.is_ascii()
+                && s.len() == a.len()
+                && s.starts_with(&a[..13])
+                && s.ends_with(&a[split..])
+                && s.find('+') == Some(split)
+        })
+    {
+        return None;
+    }
+    let mut result = String::with_capacity(a.len());
+    for ((x, y), z) in a.bytes().zip(b.bytes()).zip(c.bytes()) {
+        result.push(vote(x, y, z)? as char);
+    }
+    for s in [a, b, c] {
+        let mut diff = s.bytes().zip(result.bytes()).filter(|(x, y)| x != y);
+        let (x, y) = diff.next()?;
+        if x.is_ascii_digit() || !y.is_ascii_digit() || diff.next().is_some() {
+            return None;
+        }
+    }
+    Some(result)
+}
+
+#[cfg(any(feature = "gui", target_os = "ios", test))]
+pub(crate) fn expired(message: &str, now: chrono::NaiveDateTime) -> bool {
+    message
+        .split_once("  Expires ")
+        .and_then(|(_, s)| s.split_once(" UTC"))
+        .and_then(|(end, _)| chrono::NaiveDateTime::parse_from_str(end, "%b %d %H:%M %Y").ok())
+        .is_some_and(|end| end <= now)
 }
 #[derive(Default)]
 struct Path {
@@ -131,32 +178,58 @@ impl Same {
         self.phase -= 2304;
         self.index = (self.index + 1) % 8;
         let s = self.paths[self.index].bit(self.tone.high())?;
+        self.accept(s)
+    }
+    fn accept(&mut self, s: String) -> Option<String> {
         self.seen.retain(|v| self.time - v.1 < 48_000 * 20);
         if let Some((_, time, sent)) = self.seen.iter_mut().find(|v| v.0 == s) {
-            if *sent || self.time - *time < 24000 {
+            if *sent || self.time - *time < 24_000 {
                 return None;
             }
             *sent = true;
-            let now = Utc::now();
-            let day = s.split_once('+')?.1.get(5..8)?.parse::<i32>().ok()?;
-            let diff = day - now.ordinal() as i32;
-            return parse(
-                &s,
-                now.year()
-                    + if diff > 180 {
-                        -1
-                    } else if diff < -180 {
-                        1
-                    } else {
-                        0
-                    },
-            );
+            return Self::confirmed(&s);
+        }
+        for (i, (a, first, sent)) in self.seen.iter().enumerate() {
+            if *sent || self.time - first < 48_000 {
+                continue;
+            }
+            for (b, second, used) in self.seen.iter().skip(i + 1) {
+                if *used || second - first < 24_000 || self.time - second < 24_000 {
+                    continue;
+                }
+                if let Some(header) = consensus(a, b, &s)
+                    && !self.seen.iter().any(|p| p.0 == header && p.2)
+                    && let Some(alert) = Self::confirmed(&header)
+                {
+                    if self.seen.len() >= 16 {
+                        self.seen.pop_front();
+                    }
+                    self.seen.push_back((header, self.time, true));
+                    return Some(alert);
+                }
+            }
         }
         if self.seen.len() >= 16 {
             self.seen.pop_front();
         }
         self.seen.push_back((s, self.time, false));
         None
+    }
+    fn confirmed(s: &str) -> Option<String> {
+        let now = Utc::now();
+        let day = s.split_once('+')?.1.get(5..8)?.parse::<i32>().ok()?;
+        let diff = day - now.ordinal() as i32;
+        parse(
+            s,
+            now.year()
+                + if diff > 180 {
+                    -1
+                } else if diff < -180 {
+                    1
+                } else {
+                    0
+                },
+        )
     }
 }
 #[test]
@@ -187,4 +260,32 @@ fn repeated_warning() {
         }
     }
     assert_eq!(hits, 1);
+}
+
+#[test]
+fn recover_only_three_separate_erased_bursts() {
+    let h = "ZCZC-WXR-RWT-012345+0030-3652350-KXXX/NWS-";
+    let mut d = Same::new();
+    for (i, area) in ["?12345", "0?2345", "01?345"].iter().enumerate() {
+        d.time = i as u64 * 48000;
+        let s = h.replace("012345", area);
+        let r = d.accept(s.clone());
+        assert_eq!(r.is_some(), i == 2);
+        assert!(d.accept(s).is_none());
+    }
+    assert!(
+        consensus(
+            h,
+            &h.replace("012345", "012346"),
+            &h.replace("012345", "012245")
+        )
+        .is_none()
+    );
+    let alert = parse(h, 2025).unwrap();
+    let at = NaiveDate::from_ymd_opt(2026, 1, 1)
+        .unwrap()
+        .and_hms_opt(0, 20, 0)
+        .unwrap();
+    assert!(expired(&alert, at));
+    assert!(!expired(&alert, at - Duration::seconds(1)));
 }

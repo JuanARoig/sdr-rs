@@ -85,6 +85,12 @@ static F: Field = Field::new();
 // with Berlekamp-Massey, then solve the short syndrome system for magnitudes.
 pub(super) fn repair(block: &mut [u8; 255], falcon: bool) -> bool {
     let (first, gap, n) = if falcon { (120, 11, 16) } else { (1, 1, 32) };
+    decode(block, first, gap, n)
+}
+pub(crate) fn uat(block: &mut [u8; 255], short: bool) -> bool {
+    decode(block, 120, 1, if short { 12 } else { 14 })
+}
+fn decode(block: &mut [u8; 255], first: usize, gap: usize, n: usize) -> bool {
     let root = |i: usize| F.exp[((first + i) * gap) % 255];
     let mut synd = [0; 32];
     for (i, s) in synd[..n].iter_mut().enumerate() {

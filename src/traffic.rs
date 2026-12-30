@@ -3,7 +3,7 @@
 use crate::{
     decoder::Kind,
     scan::Observation,
-    signals::{Batch, Position, Report, fresh},
+    signals::{Batch, Position, Report, Track, fresh},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -31,6 +31,7 @@ pub struct View {
     pub speed: bool,
     pub trend: bool,
     pub follow: bool,
+    pub coverage: bool,
     pub lower: String,
     pub upper: String,
     pub watch: Vec<String>,
@@ -56,6 +57,7 @@ impl Default for View {
             speed: true,
             trend: true,
             follow: false,
+            coverage: false,
             lower: String::new(),
             upper: String::new(),
             watch: vec![],
@@ -80,7 +82,7 @@ impl View {
         let (l, h) = (read(&self.lower)?, read(&self.upper)?);
         (!matches!((l,h),(Some(a),Some(b)) if a>b)).then_some((l, h))
     }
-    fn watched(&self, t: &crate::signals::Track) -> bool {
+    fn watched(&self, t: &Track) -> bool {
         self.watch.iter().take(64).any(|s| {
             !s.is_empty() && (t.id.eq_ignore_ascii_case(s) || t.name.eq_ignore_ascii_case(s))
         })
@@ -120,6 +122,7 @@ pub struct Mark {
     pub corner: Option<Point>,
     pub trail: Vec<Point>,
     pub direction: Option<f64>,
+    pub symbol: Vec<Point>,
     pub vector: Option<Point>,
     pub faded: bool,
     pub watched: bool,
@@ -133,6 +136,7 @@ pub struct Scene {
     pub center: String,
     pub summary: String,
     pub range: [f64; 8],
+    pub coverage: Vec<Vec<Point>>,
     pub highlight: bool,
     pub mapped: bool,
     pub receiver: bool,
@@ -217,6 +221,18 @@ fn geographic_median(points: &[Position]) -> Option<Position> {
         .then(|| (z.atan2(x.hypot(y)).to_degrees(), y.atan2(x).to_degrees()))
 }
 
+// Count each tracked target once, using the same fix age as the map symbol.
+fn recent_position(t: &Track, now: u64, air: bool) -> bool {
+    t.pos.is_some() && fresh(now, t.fix, if air { 12_000 } else { 300_000 })
+}
+
+pub(crate) fn recent_positions(tracks: &VecDeque<Track>, now: u64, air: bool) -> usize {
+    tracks
+        .iter()
+        .filter(|t| recent_position(t, now, air))
+        .count()
+}
+
 fn estimate_traffic(b: &Batch) -> Option<Position> {
     if !center_ready(b.now, b.tracks.len()) {
         return None;
@@ -226,7 +242,7 @@ fn estimate_traffic(b: &Batch) -> Option<Position> {
     let mut points: Vec<_> = b
         .tracks
         .iter()
-        .filter(|t| fresh(b.now, t.fix, 12_000))
+        .filter(|t| recent_position(t, b.now, true))
         .filter_map(|t| t.pos)
         .filter(|&(a, b)| a.abs() <= 90. && b.abs() <= 180.)
         .collect();
@@ -291,12 +307,17 @@ pub fn matches_area(codes: &str, message: &str) -> bool {
 }
 impl Board {
     pub fn air(&self) -> bool {
-        self.data.as_ref().is_some_and(|b| b.kind == Kind::Adsb)
-    }
-    pub fn mapped(&self) -> bool {
         self.data
             .as_ref()
-            .is_some_and(|b| matches!(b.kind, Kind::Ais | Kind::AisDual | Kind::Adsb | Kind::Aprs))
+            .is_some_and(|b| matches!(b.kind, Kind::Adsb | Kind::Uat))
+    }
+    pub fn mapped(&self) -> bool {
+        self.data.as_ref().is_some_and(|b| {
+            matches!(
+                b.kind,
+                Kind::Ais | Kind::AisDual | Kind::Adsb | Kind::Uat | Kind::Aprs
+            )
+        })
     }
     pub fn weather(&self) -> bool {
         self.data.as_ref().is_some_and(|b| b.kind == Kind::Same)
@@ -329,7 +350,7 @@ impl Board {
             self.anchor = None
         }
         self.anchor = self.anchor.or_else(|| b.tracks.iter().find_map(|t| t.pos));
-        if b.kind == Kind::Adsb && self.estimate.is_none() {
+        if matches!(b.kind, Kind::Adsb | Kind::Uat) && self.estimate.is_none() {
             self.estimate = estimate_traffic(&b);
         }
         Self::resolve_ground(&mut b, self.station);
@@ -361,7 +382,7 @@ impl Board {
     pub(crate) fn active_aircraft(&self) -> usize {
         self.data
             .as_ref()
-            .filter(|b| b.kind == Kind::Adsb)
+            .filter(|b| matches!(b.kind, Kind::Adsb | Kind::Uat))
             .map_or(0, |b| {
                 b.tracks
                     .iter()
@@ -437,7 +458,11 @@ impl Board {
                     "Manual receiver location"
                 } else if self.estimate.is_some() {
                     "Estimated traffic center"
-                } else if self.data.as_ref().is_some_and(|b| b.kind == Kind::Adsb) {
+                } else if self
+                    .data
+                    .as_ref()
+                    .is_some_and(|b| matches!(b.kind, Kind::Adsb | Kind::Uat))
+                {
                     "First aircraft position"
                 } else {
                     "First reported position"
@@ -456,25 +481,30 @@ impl Board {
                 .history
                 .front()
                 .is_some_and(|e| matches_area(&v.codes, &e.message));
-        let attempts = b.valid.saturating_add(b.rejected);
-        let yield_rate = if attempts > 0 {
-            format!("   {:.1}% decoded", 100. * b.valid as f64 / attempts as f64)
-        } else {
-            String::new()
-        };
         out.summary = if out.mapped {
+            let recent = recent_positions(&b.tracks, b.now, out.air);
+            let label = if recent == 1 {
+                "a recent position"
+            } else {
+                "recent positions"
+            };
             format!(
-                "{} tracked   {:.1}/s   {} reports   {} rejected candidates   {}{} IDs{yield_rate}",
+                "{} tracked   {recent} with {label}   {rate:.1}/s   {} reports   {}{} IDs   {} rejected candidates",
                 b.tracks.len(),
-                rate,
                 b.valid,
-                b.rejected,
                 b.unique,
-                if b.unique >= 4096 { "+" } else { "" }
+                if b.unique >= 4096 { "+" } else { "" },
+                b.rejected,
             )
-        } else {
+        } else if self.weather() {
             format!("{} confirmed alerts", b.valid)
+        } else {
+            format!("{} reports", b.valid)
         };
+        if !b.diagnostics.is_empty() {
+            out.summary.push('\n');
+            out.summary.push_str(&b.diagnostics);
+        }
         if self.station == home {
             out.range = self.sectors;
         }
@@ -503,18 +533,34 @@ impl Board {
             origin = [w / 2. - delta[0], h / 2. - delta[1]];
         }
         out.origin = origin;
+        if v.coverage && out.receiver {
+            for (i, nm) in out.range.iter().enumerate() {
+                if *nm > 0. {
+                    out.coverage.push(
+                        (-4..=4)
+                            .map(|j| {
+                                add(
+                                    origin,
+                                    polar(nm * scale, 45. * i as f64 + 5.625 * f64::from(j)),
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+            }
+        }
         let project = |p: Position| {
             let (r, a) = course(anchor.unwrap_or(p), p);
             add(origin, polar(r * scale, a))
         };
-        let name = |t: &&crate::signals::Track| {
+        let name = |t: &&Track| {
             if t.name.is_empty() || b.kind == Kind::Aprs {
                 t.id.clone()
             } else {
                 t.name.clone()
             }
         };
-        let distance = |t: &&crate::signals::Track| home.zip(t.pos).map(|(a, p)| course(a, p).0);
+        let distance = |t: &&Track| home.zip(t.pos).map(|(a, p)| course(a, p).0);
         tracks.sort_by(|a, c| {
             let ord = match v.sort {
                 0 => name(a).cmp(&name(c)),
@@ -626,8 +672,9 @@ impl Board {
                 corner: None,
                 trail,
                 direction,
+                symbol: symbol(pos, direction, t.category),
                 vector,
-                faded: !fresh(b.now, t.fix, if out.air { 12000 } else { 300000 }),
+                faded: !recent_position(t, b.now, out.air),
             });
         }
         // Place the selected label first, after every visible prediction is known.
@@ -644,6 +691,57 @@ impl Board {
         out.marks.reverse();
         out
     }
+}
+// A single short path per known airborne type. Keep the ordinary dot
+// when course is unknown instead of inventing a heading.
+fn symbol(p: Point, course: Option<f64>, category: &str) -> Vec<Point> {
+    let Some(a) = course else { return vec![] };
+    let shape: &[(f64, f64)] = match category {
+        "Helicopter" => &[
+            (0., 6.),
+            (-4., 2.),
+            (4., 2.),
+            (0., 6.),
+            (0., -6.),
+            (-3., -6.),
+            (3., -6.),
+        ],
+        "Glider" => &[(0., 5.), (0., 1.), (-8., 1.), (8., 1.), (0., 1.), (0., -6.)],
+        "Heavy" | "Large" | "High vortex" => &[
+            (0., 7.),
+            (0., 3.),
+            (-8., -2.),
+            (0., 1.),
+            (8., -2.),
+            (0., 3.),
+            (0., -5.),
+            (-3., -7.),
+            (3., -7.),
+        ],
+        "Small" | "Light" | "Ultralight" | "High performance" => &[
+            (0., 7.),
+            (0., 2.),
+            (-6., 0.),
+            (0., 2.),
+            (6., 0.),
+            (0., 2.),
+            (0., -6.),
+            (-2., -6.),
+            (2., -6.),
+        ],
+        _ => return vec![],
+    };
+    let forward = polar(1., a);
+    let side = polar(1., a + 90.);
+    shape
+        .iter()
+        .map(|&(x, y)| {
+            [
+                p[0] + forward[0] * y + side[0] * x,
+                p[1] + forward[1] * y + side[1] * x,
+            ]
+        })
+        .collect()
 }
 // Separating axes of a rectangle and a finite line segment. A gap on x,
 // y or the segment normal is sufficient. Touching the padded edge counts
@@ -753,13 +851,13 @@ impl Band {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signals::Track;
 
     fn batch(now: u64, tracks: Vec<Track>) -> Box<Batch> {
         Box::new(Batch {
             now,
             kind: Kind::Adsb,
             valid: 1,
+            diagnostics: String::new(),
             rejected: 1,
             unique: tracks.len(),
             tracks: tracks.into(),
@@ -779,6 +877,30 @@ mod tests {
             fix: 1000,
             ..Default::default()
         }
+    }
+    #[test]
+    fn category_icons_and_measured_sectors() {
+        let mut b = Board::default();
+        let mut v = View {
+            coverage: true,
+            ..Default::default()
+        };
+        let mut t = flight("X", (0., 0.1));
+        t.category = "Heavy";
+        b.ingest(batch(1000, vec![t]));
+        assert!(b.scene(&v, 600., 600.).coverage.is_empty());
+        v.lat = "0".into();
+        v.lon = "0".into();
+        b.locate(v.location());
+        b.sectors = [0.; 8];
+        b.sectors[2] = 40.;
+        let s = b.scene(&v, 600., 600.);
+        assert_eq!(s.coverage.len(), 1);
+        assert_eq!(s.coverage[0][4], [400., 300.]);
+        assert_eq!(s.marks[0].symbol[0][0], s.marks[0].pos[0] + 7.);
+        assert!(symbol([0.; 2], None, "Heavy").is_empty());
+        v.coverage = false;
+        assert!(b.scene(&v, 600., 600.).coverage.is_empty());
     }
     #[test]
     fn filter_watch_follow_and_surface() {
@@ -872,6 +994,75 @@ mod tests {
         assert!(board.extent().is_none());
     }
     #[test]
+    fn recent_positions_ignore_noise_filters_and_identity_updates() {
+        for kind in [Kind::Adsb, Kind::Uat, Kind::Ais, Kind::AisDual, Kind::Aprs] {
+            let mut board = Board::default();
+            let cutoff = if matches!(kind, Kind::Adsb | Kind::Uat) {
+                12_000
+            } else {
+                300_000
+            };
+            let now = 1_000 + cutoff;
+            let mut stale = flight("A", (0., 0.));
+            stale.at = now; // A fresh identity report does not update the fix.
+            let mut current = flight("B", (0., 0.1));
+            current.fix = 1_001;
+            current.at = 1_001;
+            let mut missing = flight("C", (0., 0.2));
+            missing.pos = None;
+            missing.fix = now;
+            missing.at = now;
+            let mut b = batch(now, vec![stale, current, missing]);
+            b.kind = kind;
+            b.valid = 166;
+            b.rejected = 929_360;
+            b.diagnostics = "162 clean  4 corrected".into();
+            board.ingest(b);
+            let mut v = View::default();
+            let scene = board.scene(&v, 400., 400.);
+            assert_eq!(scene.marks.len(), 2);
+            assert_eq!(scene.marks.iter().filter(|m| !m.faded).count(), 1);
+            assert!(
+                scene
+                    .summary
+                    .starts_with("3 tracked   1 with a recent position")
+            );
+            assert!(scene.summary.contains("166 reports"));
+            assert!(scene.summary.contains("929360 rejected candidates"));
+            assert!(scene.summary.contains("162 clean  4 corrected"));
+            assert!(!scene.summary.contains('%'));
+            v.query = "unmatched".into();
+            let filtered = board.scene(&v, 400., 400.);
+            assert!(filtered.marks.is_empty());
+            assert_eq!(filtered.summary, scene.summary);
+        }
+    }
+
+    #[test]
+    fn recent_positions_expire_and_reset_without_counting_unresolved_ground_tracks() {
+        let mut board = Board::default();
+        let mut v = View::default();
+        let read = |board: &Board, v: &View| board.scene(v, 400., 400.).summary;
+        let mut ground = flight("G", (0., 0.));
+        ground.pos = None;
+        ground.surface = Some((0, 0, false));
+        board.ingest(batch(1_000, vec![ground.clone()]));
+        assert!(read(&board, &v).contains("0 with recent positions"));
+        v.lat = "0".into();
+        v.lon = "0".into();
+        board.locate(v.location());
+        assert!(read(&board, &v).contains("1 with a recent position"));
+        board.ingest(batch(13_000, vec![ground]));
+        assert!(read(&board, &v).contains("0 with recent positions"));
+        board.ingest(batch(0, vec![]));
+        assert!(read(&board, &v).starts_with("0 tracked   0 with recent positions"));
+        let mut weather = batch(0, vec![]);
+        weather.kind = Kind::Same;
+        board.ingest(weather);
+        assert_eq!(read(&board, &v), "1 confirmed alerts");
+    }
+
+    #[test]
     fn north_up_true_bearing_date_line_and_range_reset() {
         let mut v = View {
             lat: "0".into(),
@@ -887,7 +1078,7 @@ mod tests {
         assert_eq!(out.rows[0].bearing.unwrap().round(), 90.);
         assert!((out.range[2] - 12.).abs() < 1e-6);
         assert!(out.marks[0].pos[0] > 300.);
-        assert!(out.summary.contains("50.0%"));
+        assert!(out.summary.contains("1 with a recent position"));
         board.reset_range();
         board.ingest(batch(2000, vec![t]));
         assert_eq!(board.scene(&v, 600., 600.).range, [0.; 8]);

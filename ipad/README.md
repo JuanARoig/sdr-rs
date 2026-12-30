@@ -2,7 +2,7 @@
 
 [Install sdr-rs from the App Store](https://apps.apple.com/app/id6850461013) or [download the developer builds from GitHub](https://github.com/JuanARoig/sdr-rs/releases/latest).
 
-USB reception requires an M-series iPad running iPadOS 26 or later and a compatible RTL2832U receiver. The v0.25.0 source includes a DriverKit extension for Realtek USB IDs 0bda:2832 and 0bda:2838. We tested the bundled driver on an M4 iPad Pro. Apple distribution approval is pending.
+USB reception requires an M-series iPad running iPadOS 26 or later and a compatible RTL2832U receiver. The GitHub build includes a DriverKit extension for Realtek USB IDs 0bda:2832 and 0bda:2838. We tested the bundled driver on an M4 iPad Pro. Apple distribution approval is pending.
 
 ## Listen to 99.9 FM
 
@@ -26,7 +26,7 @@ Open **Receiver options** for automatic squelch, USB reconnection, WAV splitting
 
 [Receiver controls and transmission replay](../docs/v0.25.0.md)
 
-The driver handles USB transfers. sdr-rs reads I/Q from the driver’s shared memory at 1.024 MS/s by default. ADS-B requests 2 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
+The driver handles USB transfers. sdr-rs reads I/Q from the driver’s shared memory at 1.024 MS/s by default. For 1090 MHz ADS-B, stop reception and choose 2 or 2.4 MS/s under **USB receiver->Sample rate**. The 978 MHz UAT decoder selects 2.4 MS/s. RTLBridge can stay closed. The [driver interface](https://github.com/arvedviehweger/RTL-SDR-USB-iPadOS/tree/5cd0b842968fe1ef49284f14351c23d06f0fbb48/RTL-SDR/include) requires exclusive use of the sample stream.
 
 ## Network receivers
 
@@ -60,6 +60,8 @@ Run `bash ipad/check.sh` to check the C transport with a mock driver and build u
 For our development build, the provisioning profile required a vendor-only USB entitlement for Realtek (0x0bda). The driver still matched only products 0x2832 and 0x2838. The distribution configuration lists both product IDs explicitly.
 
 ## Tests
+
+On an 11-inch M4 iPad Pro, v0.26.0 played KISS99.9 clearly through the bundled driver with a Nooelec NESDR SMArt v5 at 1.024 MS/s. RDS identified the station. At 1090 MHz, the iPad received ADS-B and Mode S reports at 2 and 2.4 MS/s. The map showed two tracked aircraft, one with a recent position. We switched rates without reconnecting the receiver.
 
 On an 11-inch M4 iPad Pro, v0.25.0 played KISS99.9 clearly through the bundled driver with RTLBridge disabled. We used a Nooelec NESDR SMArt v5 at 1.024 MS/s with automatic gain. Over 67 seconds the app reported no slow reads, lost I/Q samples or missing or dropped audio frames.
 

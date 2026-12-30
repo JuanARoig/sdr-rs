@@ -272,6 +272,7 @@ pub enum Control {
     ReplayReport(u64),
     MarkRecording,
     ReplayCall,
+    ReplayAt(u64),
     TuneHistory(usize, u64, u32),
     Trigger(Option<crate::monitor::Gate>),
     SaveReplay(bool, std::path::PathBuf),
@@ -344,6 +345,7 @@ pub struct Display {
     pub history_ms: u32,
     pub audio_ms: u64,
     pub calls: Vec<u32>,
+    pub call_clock: u64,
     pub passband: Option<(f32, f32)>,
     pub requested_gain: Option<f32>,
     pub health: Health,
@@ -767,6 +769,9 @@ fn run(
     let mut calls = crate::monitor::Calls::default();
     let mut health = Health::default();
     let mut gain_guard = crate::mobile::Gain::default();
+    let mut air_gain = crate::mobile::AirGain::default();
+    let mut air_active = false;
+    let mut gain_fault = false;
     let mut dc = C::ZERO;
     let mut deadline = Instant::now();
     let mut screen = Instant::now();
@@ -1173,10 +1178,14 @@ fn run(
                         .map_or_else(|e| e.to_string(), |_| "Recording marker saved".to_string());
                     events.send(Event::Warning(note))?;
                 }
-                Control::ReplayCall => {
-                    if let Some((ms, len)) =
-                        calls.latest(report.samples * 1000 / u64::from(rate), shift.available())
-                    {
+                Control::ReplayCall | Control::ReplayAt(_) => {
+                    let now = report.samples * 1000 / u64::from(rate);
+                    let found = if let Control::ReplayAt(stamp) = cmd {
+                        calls.select(stamp, now, shift.available())
+                    } else {
+                        calls.latest(now, shift.available())
+                    };
+                    if let Some((ms, len)) = found {
                         preview = None;
                         shift.seek(ms, false);
                         shift.stop_after = Some(len * u64::from(AUDIO_RATE) / 1000);
@@ -1535,12 +1544,18 @@ fn run(
         if reopened || rtl.is_some() || old_center != tuning.center || scanner.is_some() {
             // Retuning or starting a scan must not inherit a strong station's
             // temporary gain limit. An explicit user change always wins.
-            if gain_guard.setting().is_some() && !reopened && rtl.is_none() {
+            if (gain_guard.setting().is_some() || air_gain.setting().is_some())
+                && !reopened
+                && rtl.is_none()
+            {
                 let mut auto = source_config.clone();
                 auto.center = tuning.center;
                 src.configure_hardware(&auto)?;
             }
             gain_guard = Default::default();
+            air_gain = Default::default();
+            air_active = false;
+            gain_fault = false;
         }
         if let Some(mut cfg) = rtl {
             cfg.center = if x.rig_if > 0 {
@@ -1698,11 +1713,33 @@ fn run(
             && x.rig_if == 0
             && x.plugin_source.is_none()
             && crate::mobile::enabled(&source_config);
+        // A gain trial must never disturb a second voice channel or a scan.
+        let air = if protect && !gain_fault && tuning.vfos.len() == 1 && decoders.len() == 1 {
+            decoders[0].1.air_metrics()
+        } else {
+            None
+        };
         let mut update = None;
+        if air_active != air.is_some() {
+            if (gain_guard.setting().is_some() || air_gain.setting().is_some())
+                && crate::mobile::enabled(&source_config)
+            {
+                update = Some(None);
+            }
+            air_gain = Default::default();
+            gain_guard = Default::default();
+            air_active = air.is_some();
+        }
         let n = src
             .read_observed(&mut buf[..size], |raw| {
                 if protect && update.is_none() {
-                    update = gain_guard.observe(source_config.rate, raw);
+                    update = if let Some(metrics) = air {
+                        air_gain.observe(source_config.rate, raw, metrics)
+                    } else if gain_fault {
+                        None
+                    } else {
+                        gain_guard.observe(source_config.rate, raw)
+                    };
                 }
             })
             .context("Reading I/Q");
@@ -1755,12 +1792,18 @@ fn run(
                 src.configure_hardware(&adjusted)
                     .context("Restoring automatic gain")?;
                 gain_guard.suspend();
+                air_gain = Default::default();
+                gain_fault = true;
                 events.send(Event::Warning(format!(
                     "USB gain adjustment failed ({error:#})"
                 )))?;
             }
         }
-        health.auto_gain = gain_guard.setting();
+        health.auto_gain = if air_active {
+            air_gain.setting()
+        } else {
+            gain_guard.setting()
+        };
         filters.process(iq, tuning.center)?;
         if let Some(host) = &mut companion {
             if let Some(update) = host.update_result() {
@@ -2224,6 +2267,7 @@ fn run(
                     history_hz: preview.as_ref().map(|p| p.hz),
                     history_ms: replay.available_ms(rate),
                     audio_ms: shift.available(),
+                    call_clock: report.samples * 1000 / u64::from(rate),
                     calls: calls
                         .offsets(report.samples * 1000 / u64::from(rate), shift.available()),
                     passband: tuning.vfos.first().map(|v| v.limits()),

@@ -1,8 +1,11 @@
 //! Optional signal decoders. No chart, tracking table or demodulator exists until selected.
+pub(crate) mod acars;
 pub(crate) mod ads;
+mod martin;
 pub(crate) mod packet;
 mod robot;
 pub(crate) mod same;
+mod uat;
 use crate::decoder::{Kind, Update};
 use rustfft::num_complex::Complex32 as C;
 use std::{collections::VecDeque, fs::File, io::Write};
@@ -34,6 +37,9 @@ impl Tones {
         self.buf.push_back(x)
     }
     fn high(&self) -> bool {
+        self.contrast() > 0.
+    }
+    fn contrast(&self) -> f32 {
         let [hi, lo] = self.coeff.map(|k| {
             let (mut u, mut v) = (0., 0.);
             for &x in &self.buf {
@@ -41,13 +47,20 @@ impl Tones {
             }
             u * u + v * v - k * u * v
         });
-        hi > lo
+        (hi - lo) / (hi + lo).max(1e-15)
     }
 }
 #[derive(Default, Clone)]
 pub(crate) struct Track {
     pub id: String,
     pub name: String,
+    pub category: &'static str,
+    pub source: &'static str,
+    pub db: Option<f32>,
+    pub repaired: bool,
+    pub quality: String,
+    pub quality_at: u64,
+    pub vessel: String,
     pub alt: String,
     pub status: String,
     pub ground: bool,
@@ -83,8 +96,16 @@ impl Track {
             .vertical
             .map(|v| format!("{v:+} ft/min"))
             .unwrap_or_default();
+        let strength = self.db.map(|x| format!("{x:.1} dBFS")).unwrap_or_default();
+        let repair = if self.repaired { "corrected" } else { "" };
         [
-            &self.id,
+            self.id.as_str(),
+            self.source,
+            self.category,
+            &self.quality,
+            &strength,
+            repair,
+            &self.vessel,
             &self.name,
             &self.alt,
             &self.motion,
@@ -109,6 +130,9 @@ impl Track {
             self.alt.clear();
             self.feet = None;
         }
+        if !fresh(now, self.quality_at, 30000) {
+            self.quality.clear();
+        }
         if !fresh(now, self.status_time, 30000) {
             self.status.clear();
         }
@@ -126,7 +150,10 @@ pub(crate) fn fresh(now: u64, stamp: u64, limit: u64) -> bool {
     stamp <= now && now - stamp < limit
 }
 enum Reader {
-    Air(ads::Air),
+    Acars(Box<acars::Acars>),
+    Uat(Box<uat::Uat>),
+    Martin(martin::Martin),
+    Air(Box<ads::Air>),
     Packet(packet::Packet),
     Weather(same::Same),
     Robot(robot::Robot),
@@ -145,6 +172,16 @@ pub(crate) struct Report {
     pub sample_ms: u64,
 }
 impl Report {
+    #[cfg(any(feature = "gui", target_os = "ios", test))]
+    pub fn display(&self) -> std::borrow::Cow<'_, str> {
+        if self.message.contains("  County codes ")
+            && same::expired(&self.message, chrono::Utc::now().naive_utc())
+        {
+            format!("Expired  {}", self.message).into()
+        } else {
+            self.message.as_str().into()
+        }
+    }
     pub fn new(message: String) -> Self {
         Self {
             utc: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -161,6 +198,7 @@ pub(crate) struct Batch {
     pub now: u64,
     pub valid: u64,
     pub rejected: u64,
+    pub diagnostics: String,
     pub unique: usize,
     pub reports: VecDeque<Report>,
 }
@@ -168,6 +206,7 @@ pub struct Signals {
     rx: Reader,
     kind: Kind,
     other: Option<Box<Other>>,
+    main_b: bool,
     prev: C,
     time: u64,
     rate: u32,
@@ -180,7 +219,10 @@ pub struct Signals {
 impl Signals {
     pub fn new(kind: Kind, rate: u32) -> Self {
         let rx = match kind {
-            Kind::Adsb => Reader::Air(Default::default()),
+            Kind::Adsb => Reader::Air(Box::new(ads::Air::new(rate))),
+            Kind::Uat => Reader::Uat(Box::default()),
+            Kind::Acars => Reader::Acars(Box::default()),
+            Kind::MartinM1 | Kind::MartinM2 => Reader::Martin(Default::default()),
             Kind::Sstv => Reader::Robot(Default::default()),
             Kind::Same => Reader::Weather(same::Same::new()),
             _ => Reader::Packet(packet::Packet::new(kind == Kind::Aprs)),
@@ -190,6 +232,7 @@ impl Signals {
             kind,
             rate,
             other: None,
+            main_b: false,
             prev: C::ZERO,
             time: 0,
             tracks: Default::default(),
@@ -199,7 +242,8 @@ impl Signals {
             pending: Default::default(),
         }
     }
-    pub fn dual(&mut self, tap: crate::dsp::Tap) {
+    pub fn dual(&mut self, tap: crate::dsp::Tap, main_b: bool) {
+        self.main_b = main_b;
         self.other = Some(Box::new(Other {
             tap,
             packet: packet::Packet::new(false),
@@ -208,10 +252,10 @@ impl Signals {
         }))
     }
     fn now(&self) -> u64 {
-        self.time / (self.rate as u64 / 1000)
+        self.time.saturating_mul(1000) / u64::from(self.rate)
     }
     fn record(&mut self, mut t: Track) {
-        let air = self.kind == Kind::Adsb;
+        let air = matches!(self.kind, Kind::Adsb | Kind::Uat);
         let now = self.now();
         if self.unique.len() < 4096 {
             self.unique.insert(t.id.clone());
@@ -222,9 +266,20 @@ impl Signals {
         t.alt_time = now;
         t.climb_time = now;
         t.status_time = now;
+        t.quality_at = now;
         if let Some(i) = self.tracks.iter().position(|q| q.id == t.id) {
             let mut old = self.tracks.remove(i).unwrap();
             old.expire(now, air);
+            if t.category.is_empty() {
+                t.category = old.category;
+            }
+            if t.quality.is_empty() {
+                t.quality = old.quality;
+                t.quality_at = old.quality_at;
+            }
+            if t.vessel.is_empty() {
+                t.vessel = old.vessel;
+            }
             if t.name.is_empty() {
                 t.name = old.name
             }
@@ -304,11 +359,20 @@ impl Signals {
         for (i, &x) in buf.iter().enumerate() {
             self.time += 1;
             let t = match &mut self.rx {
+                Reader::Acars(a) => a.push(x.norm()),
                 Reader::Air(air) => air.push(x.norm_sqr()),
                 rx => {
                     let audio = (x * self.prev.conj()).arg();
                     self.prev = x;
                     match rx {
+                        Reader::Uat(u) => u.push(audio),
+                        Reader::Acars(_) => unreachable!(),
+                        Reader::Martin(m) => {
+                            if let Some(u) = m.push(audio, self.kind == Kind::MartinM2, file)? {
+                                update = Some(u)
+                            }
+                            None
+                        }
                         Reader::Weather(w) => {
                             if let Some(m) = w.push(audio) {
                                 self.log(m, file)?;
@@ -326,7 +390,10 @@ impl Signals {
                     }
                 }
             };
-            if let Some(t) = t {
+            if let Some(mut t) = t {
+                if self.kind == Kind::AisDual {
+                    t.source = if self.main_b { "AIS B" } else { "AIS A" };
+                }
                 self.record(t);
                 self.log(self.tracks[0].text(), file)?;
             }
@@ -334,13 +401,14 @@ impl Signals {
                 let y = other.buf[i];
                 let audio = (y * other.prev.conj()).arg();
                 other.prev = y;
-                if let Some(t) = other.packet.push(audio) {
+                if let Some(mut t) = other.packet.push(audio) {
+                    t.source = if self.main_b { "AIS A" } else { "AIS B" };
                     self.record(t);
                     self.log(self.tracks[0].text(), file)?;
                 }
             }
         }
-        if self.kind == Kind::Sstv {
+        if matches!(self.kind, Kind::Sstv | Kind::MartinM1 | Kind::MartinM2) {
             return Ok(update);
         }
         let now = self.now();
@@ -357,13 +425,49 @@ impl Signals {
         }
         Ok(Some(self.snapshot()))
     }
+    pub(crate) fn air_metrics(&self) -> Option<(u64, Option<f32>)> {
+        if let Reader::Air(a) = &self.rx {
+            Some((
+                self.valid.saturating_sub(a.corrected),
+                self.tracks.front().and_then(|t| t.db),
+            ))
+        } else {
+            None
+        }
+    }
+    pub(crate) fn diagnostics(&self) -> String {
+        match &self.rx {
+            Reader::Packet(a) if self.kind == Kind::AisDual => {
+                let Some(b) = self.other.as_ref().map(|o| &o.packet) else {
+                    return String::new();
+                };
+                let (a, b) = if self.main_b { (b, a) } else { (a, b) };
+                format!(
+                    "AIS A  {} valid / {} rejected    B  {} valid / {} rejected",
+                    a.accepted,
+                    a.rejected(),
+                    b.accepted,
+                    b.rejected()
+                )
+            }
+            Reader::Uat(u) => format!("{} corrected  {} unsupported", u.corrected, u.unsupported),
+            Reader::Air(a) => format!(
+                "{} clean  {} corrected  {} unsupported  {} position jumps",
+                self.valid.saturating_sub(a.corrected),
+                a.corrected,
+                a.unsupported,
+                a.jumps
+            ),
+            _ => String::new(),
+        }
+    }
     pub fn finish(&mut self) -> Option<Update> {
         (!self.pending.is_empty()).then(|| self.snapshot())
     }
     fn snapshot(&mut self) -> Update {
         let now = self.now();
         self.last = now;
-        let air = self.kind == Kind::Adsb;
+        let air = matches!(self.kind, Kind::Adsb | Kind::Uat);
         self.tracks
             .retain(|t| fresh(now, t.at, if air { 60000 } else { 900000 }));
         for t in &mut self.tracks {
@@ -376,12 +480,18 @@ impl Signals {
         } else {
             format!("{} tracked", self.tracks.len())
         };
+        let details = self.diagnostics();
+        if !details.is_empty() {
+            message.push_str("  ");
+            message.push_str(&details);
+        }
         for t in self.tracks.iter().take(12) {
             message.push('\n');
             message += &t.text()
         }
         let rejected = match &self.rx {
             Reader::Air(a) => a.rejected,
+            Reader::Uat(u) => u.rejected,
             Reader::Packet(p) => {
                 p.rejected() + self.other.as_ref().map_or(0, |s| s.packet.rejected())
             }
@@ -397,6 +507,7 @@ impl Signals {
                     tracks: self.tracks.clone(),
                     now,
                     valid: self.valid,
+                    diagnostics: details,
                     rejected,
                     unique: self.unique.len(),
                     reports: std::mem::take(&mut self.pending),
@@ -408,6 +519,23 @@ impl Signals {
         }
     }
 }
+#[test]
+fn aircraft_quality_and_fractional_clocks_expire_without_motion() {
+    let mut s = Signals::new(Kind::Uat, 2_083_334);
+    s.time = 2_083_334 * 123;
+    assert_eq!(s.now(), 123000);
+    let mut t = Track::new("X".into());
+    t.quality = "NIC 8".into();
+    s.record(t);
+    for age in [29, 30] {
+        s.time = u64::from(s.rate) * (123 + age);
+        let mut t = Track::new("X".into());
+        t.name = "ID".into();
+        s.record(t);
+        assert_eq!(s.tracks[0].quality.is_empty(), age == 30);
+    }
+}
+
 #[test]
 fn bounded_tracks() {
     let mut s = Signals::new(Kind::Adsb, 2000000);

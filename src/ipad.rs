@@ -56,7 +56,7 @@ impl Window {
 }
 
 fn valid_usb_rate(rate: u32) -> bool {
-    matches!(rate, RATE | 2_000_000 | 2_048_000)
+    matches!(rate, RATE | 2_000_000 | 2_048_000 | 2_400_000)
 }
 
 fn stuck(bytes: &[u8]) -> bool {
@@ -298,6 +298,7 @@ mod model_comparison {
         let mut signals = 0;
         let mut mobile = 0;
         let mut usb25 = [0; 4];
+        let mut dec26 = [0; 10];
         let mut field = [0; 7];
         let mut fidelity = [0; 21];
         let mut tracking = [0; 11];
@@ -316,6 +317,103 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "credible26" => {
+                    assert_eq!(
+                        crate::signals::ads::credible(n(1), n(2)),
+                        v[3] == "true",
+                        "{row}"
+                    );
+                    dec26[0] += 1;
+                }
+                "gain26" => {
+                    assert_eq!(
+                        crate::mobile::better_air(n(1), n(2), n(3)),
+                        v[4] == "true",
+                        "{row}"
+                    );
+                    dec26[1] += 1;
+                }
+                "repair26" => {
+                    assert_eq!(
+                        crate::signals::ads::repair_allowed(
+                            n(1) as u8,
+                            n(2) as u8,
+                            v[3] == "true",
+                            v[4] == "true"
+                        ),
+                        v[5] == "true",
+                        "{row}"
+                    );
+                    dec26[2] += 1;
+                }
+                "vote26" => {
+                    assert_eq!(
+                        crate::signals::same::vote(n(1) as u8, n(2) as u8, n(3) as u8)
+                            .map_or(256, u64::from),
+                        n(4),
+                        "{row}"
+                    );
+                    dec26[3] += 1;
+                }
+                "meteor26" => {
+                    assert_eq!(
+                        crate::dsp::meteor_fits(n(1) as u32, n(2) as u32, n(3) as u32),
+                        v[4] == "true",
+                        "{row}"
+                    );
+                    dec26[4] += 1;
+                }
+                "sync26" => {
+                    assert_eq!(
+                        crate::rds::repair_window(n(1) as u32),
+                        v[2] == "true",
+                        "{row}"
+                    );
+                    dec26[5] += 1;
+                }
+                "pulse26" => {
+                    assert_eq!(
+                        crate::decoder::digital::pulse(n(1) as u16),
+                        n(2) as u8,
+                        "{row}"
+                    );
+                    dec26[6] += 1;
+                }
+                "retained26" => {
+                    assert_eq!(
+                        crate::monitor::retained(n(1), n(2), n(3), n(4), n(5)),
+                        v[6] == "true",
+                        "{row}"
+                    );
+                    dec26[7] += 1;
+                }
+                "acars26" => {
+                    assert_eq!(
+                        crate::signals::acars::can_append(n(1) as usize, n(2) as u32),
+                        v[3] == "true",
+                        "{row}"
+                    );
+                    dec26[8] += 1;
+                }
+                "positions26" => {
+                    let tracks = v[3..5]
+                        .iter()
+                        .map(|s| {
+                            let fix = (*s != "-1").then(|| s.parse::<u64>().unwrap());
+                            crate::signals::Track {
+                                pos: fix.map(|_| (0., 0.)),
+                                fix: fix.unwrap_or(n(2)),
+                                ..Default::default()
+                            }
+                        })
+                        .collect();
+                    assert_eq!(
+                        crate::traffic::recent_positions(&tracks, n(2), v[1] == "true"),
+                        n(5) as usize,
+                        "{row}"
+                    );
+                    dec26[9] += 1;
+                }
                 "stableReserve" => {
                     assert_eq!(
                         crate::mobile::stable_reserve(n(1) as usize, n(2) as usize, n(3) as usize),
@@ -1087,7 +1185,12 @@ mod model_comparison {
         );
         assert_eq!(receiver_tools, 356);
         assert_eq!(signals, 271);
-        assert_eq!(usb25, [168, 48, 8, 14]);
+        assert_eq!(dec26, [49, 90, 512, 64, 30, 30, 24, 144, 54, 256]);
+        println!(
+            "matched Lean: {} decoder and replay cases",
+            dec26.iter().sum::<usize>()
+        );
+        assert_eq!(usb25, [168, 48, 10, 14]);
         println!(
             "matched Lean: {} USB, buffer and transmission cases",
             usb25.iter().sum::<usize>()

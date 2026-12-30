@@ -1287,6 +1287,9 @@ fn late_join_and_retune_keep_the_session_phase() {
     }
 }
 /// Mixer and multistage anti-aliasing filter for a single complex stream.
+pub(crate) fn meteor_fits(input: u32, baud: u32, offset: u32) -> bool {
+    input / 2 >= baud && offset <= input / 2 - baud
+}
 /// Phase and FIR history persist between USB/network reads.
 pub(crate) struct Tap {
     mixer: Osc,
@@ -1309,6 +1312,26 @@ impl Tap {
     }
     pub(crate) fn new(input: u32, output: u32, offset: i32) -> anyhow::Result<Self> {
         Self::channel(input, output, offset, None)
+    }
+    // Meteor uses four internal samples/symbol. A narrower capture can
+    // contain the entire transmission even if it needs interpolation.
+    pub(crate) fn meteor(input: u32, baud: u32, offset: i32) -> anyhow::Result<Self> {
+        anyhow::ensure!(matches!(baud, 72000 | 80000), "Unknown Meteor symbol rate");
+        anyhow::ensure!(
+            meteor_fits(input, baud, offset.unsigned_abs()),
+            "Meteor needs two samples per symbol around the channel"
+        );
+        let output = baud * 4;
+        let cutoff = baud * 7 / 10;
+        if input >= output && offset.unsigned_abs() <= (input - output) / 2 {
+            return Self::channel(input, output, offset, Some(cutoff));
+        }
+        Ok(Self {
+            mixer: Osc::new(-(offset as f32), input as f32),
+            offset,
+            stages: vec![],
+            filter: Some(Resampler::new(input, 1, output, cutoff as f32, 129)),
+        })
     }
     pub(crate) fn channel(
         input: u32,

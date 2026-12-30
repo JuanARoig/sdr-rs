@@ -82,6 +82,9 @@ struct LibraryTests {
     precondition(TrackMenu.historyTitle(8) == "History dots (8)")
     precondition(TrackMenu.predictionTitle(0) == "Predicted track (Off)")
     precondition(TrackMenu.predictionTitle(3) == "Predicted track (3 min)")
+    precondition(DecoderSettings(decoder: 7, gain: -1, dcs: 0).rate == 2_400_000)
+    precondition(DecoderSettings(decoder: 11, gain: -1, dcs: 0).valid)
+    precondition(!DecoderSettings(decoder: 12, gain: -1, dcs: 0).valid)
     let profile = DecoderSettings(decoder: 1, gain: 197, dcs: 0)
     let channel = Preset(name: "ADS-B", hz: 1090000000, mode: 0, settings: profile)
     var bad = channel

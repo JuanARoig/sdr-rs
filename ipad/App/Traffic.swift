@@ -9,6 +9,7 @@ struct TrafficOptions: Encodable {
   var lower = "", upper = "", follow = false
   var watch = [String]()
   static let plans: [String] = TrafficOptions().read(11) ?? []
+  var coverage = false
   var labels = true, reverse = false, selected_only = false
 
   func data(_ action: UInt32, _ width: Double = 0, _ height: Double = 0) -> Data? {
@@ -41,6 +42,7 @@ private struct Symbol: Decodable {
   let id, label: String
   let pos: [Double]
   let corner, vector: [Double]?
+  let symbol: [[Double]]
   let direction: Double?
   let trail: [[Double]]
   let faded, watched: Bool
@@ -49,6 +51,7 @@ private struct Symbol: Decodable {
 private struct Plot: Decodable {
   let rows: [Target], marks: [Symbol]
   let origin, range: [Double]
+  let coverage: [[[Double]]]
   let spacing: Double
   let center, summary: String
   let receiver, air, highlight, invalid_limits: Bool
@@ -85,13 +88,15 @@ private struct Chart: View {
     }
     line([CGPoint(x: 0, y: center.y), CGPoint(x: size.width, y: center.y)], grid)
     line([CGPoint(x: center.x, y: 0), CGPoint(x: center.x, y: size.height)], grid)
+    for arc in plot.coverage { line(arc.map(point), .blue.opacity(0.7), 1.5) }
     if plot.receiver { dot(center, 3, .white) }
     for t in plot.marks {
       let p = point(t.pos)
       let ink: Color = t.faded ? .gray : t.id == options.selected ? .yellow : t.watched ? .pink : .mint
       for old in t.trail { dot(point(old), 1.7, .gray) }
       if let end = t.vector { line([p, point(end)], ink, 2) }
-      if let a = t.direction {
+      if !t.symbol.isEmpty { line(t.symbol.map(point), ink, 1.7) }
+      else if let a = t.direction {
         let x = sin(a * .pi/180), y = -cos(a * .pi/180)
         var path = Path()
         path.addLines([CGPoint(x: p.x+8*x, y: p.y+8*y), CGPoint(x: p.x-5*x+4*y, y: p.y-5*y-4*x),
@@ -162,7 +167,7 @@ struct TrafficPanel: View {
   var body: some View {
     NavigationStack {
       VStack {
-        if !weather {
+        if !weather && rx.decoder != 8 {
           Picker("Display", selection: $tab) {
             Text("Map").tag(0)
             Text("Targets").tag(1)
@@ -170,7 +175,7 @@ struct TrafficPanel: View {
             Text("Reports").tag(3)
           }.pickerStyle(.segmented)
         }
-        if weather || tab == 3 { history }
+        if weather || rx.decoder == 8 || tab == 3 { history }
         else {
           TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             if let plot: Plot = options.read(0, chartSize.width, chartSize.height) {
@@ -186,7 +191,7 @@ struct TrafficPanel: View {
       .onAppear { options.watch = UserDefaults.standard.stringArray(forKey: "watchIDs") ?? [] }
       .onChange(of: options.watch) { UserDefaults.standard.set(options.watch, forKey: "watchIDs") }
       .onChange(of: places) { UserDefaults.standard.set(places, forKey: "receiverLocations") }
-      .navigationTitle(weather ? "Weather reports" : "Radio tracking")
+      .navigationTitle(weather ? "Weather reports" : rx.decoder == 8 ? "ACARS reports" : "Radio tracking")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { Button("Done") { dismiss() } }
     }
@@ -339,6 +344,7 @@ struct TrafficPanel: View {
       }
       if plot.receiver {
         Section("Farthest reception by direction") {
+          Toggle("Show maximum range arcs on map", isOn: $options.coverage)
           ForEach(sectors.indices, id: \.self) { i in
             LabeledContent(sectors[i], value: String(format: "%.1f NM", plot.range[i]))
           }

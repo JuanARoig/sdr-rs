@@ -73,6 +73,134 @@ fn frame(raw: &[bool]) -> Option<Vec<u8>> {
     bytes.truncate(bytes.len() - 2);
     Some(bytes)
 }
+fn vessel(b: &[u8], ty: usize, radio: Option<usize>, size: Option<usize>) -> String {
+    let k = bits(b, ty, 8);
+    let name = match k {
+        30 => "Fishing",
+        31 | 32 => "Tug",
+        36 => "Sailing",
+        37 => "Pleasure",
+        50 => "Pilot",
+        52 => "Tug",
+        60..=69 => "Passenger",
+        70..=79 => "Cargo",
+        80..=89 => "Tanker",
+        _ => "",
+    };
+    let mut fields = vec![];
+    let call = radio
+        .map(|radio| ship_string(b, radio, 7))
+        .unwrap_or_default();
+    if !call.is_empty() {
+        fields.push(call)
+    }
+    if k != 0 {
+        fields.push(format!("{name} type {k}").trim().to_owned())
+    }
+    if let Some(size) = size {
+        let (a, bow, c, d) = (
+            bits(b, size, 9),
+            bits(b, size + 9, 9),
+            bits(b, size + 18, 6),
+            bits(b, size + 24, 6),
+        );
+        if a + bow > 0 && c + d > 0 {
+            fields.push(format!("{} x {} m", a + bow, c + d))
+        }
+    }
+    fields.join("  ")
+}
+fn mic_e(dst: &[u8], raw: &[u8], mut t: Track) -> Option<Track> {
+    let mut d = [0u8; 6];
+    for (i, &x) in dst.get(..6)?.iter().enumerate() {
+        let c = x >> 1;
+        d[i] = match c {
+            b'0'..=b'9' => c - 48,
+            b'A'..=b'J' if i < 3 => c - 65,
+            b'P'..=b'Y' => c - 80,
+            _ => return None,
+        };
+    }
+    let pos = |i: usize| dst[i] >> 1 >= b'P';
+    let north = f64::from(10 * d[0] + d[1])
+        + f64::from(10 * d[2] + d[3]) / 60.
+        + f64::from(10 * d[4] + d[5]) / 6000.;
+    let fields = raw.get(1..7)?;
+    if !fields.iter().all(|b| (28..=127).contains(b)) {
+        return None;
+    }
+    let val = |i: usize| u16::from(fields[i] - 28);
+    let deg = val(0) + if pos(4) { 100 } else { 0 };
+    let deg = match deg {
+        180..=189 => deg - 80,
+        190..=199 => deg - 190,
+        _ => deg,
+    };
+    let min = if val(1) >= 60 { val(1) - 60 } else { val(1) };
+    let east = f64::from(deg) + f64::from(min) / 60. + f64::from(val(2)) / 6000.;
+    if north > 90. || d[2] >= 6 || east > 180. || raw.len() < 9 {
+        return None;
+    }
+    t.pos = Some((
+        if pos(3) { north } else { -north },
+        if pos(5) { -east } else { east },
+    ));
+    let s = val(3) * 10 + val(4) / 10;
+    let a = val(4) % 10 * 100 + val(5);
+    let speed = if s >= 800 { s - 800 } else { s };
+    let course = if a >= 400 { a - 400 } else { a };
+    if course > 360 || speed > 799 {
+        return None;
+    }
+    t.speed = Some(speed.into());
+    if course != 0 {
+        t.course = Some((course % 360).into())
+    }
+    t.motion = format!("Mic-E  {speed} kt  {course:03}°");
+    t.name = raw[9..]
+        .iter()
+        .filter(|b| b.is_ascii_graphic() || **b == b' ')
+        .map(|&b| b as char)
+        .collect();
+    Some(t)
+}
+/// Parallel to fixed timing hypotheses. Track midpoint and symbol phase
+/// from transitions. Keep a slow envelope on both sides of the discriminator.
+#[derive(Default)]
+struct Clock {
+    fast: f32,
+    upper: f32,
+    lower: f32,
+    last: bool,
+    phase: f32,
+    path: Hdlc,
+}
+impl Clock {
+    fn advance(&mut self, x: f32, period: f32) -> Option<Vec<u8>> {
+        self.fast += 0.68 * (x - self.fast);
+        let y = self.fast;
+        self.upper += (y - self.upper) * if y > self.upper { 0.32 } else { 0.004 };
+        self.lower += (y - self.lower) * if y < self.lower { 0.32 } else { 0.004 };
+        let mid = 0.5 * (self.upper + self.lower);
+        let band = (self.upper - self.lower) * 0.055;
+        let high = if self.last {
+            y > mid - band
+        } else {
+            y > mid + band
+        };
+        if high != self.last {
+            self.last = high;
+            // Pull the next sample toward half a bit past the crossing.
+            self.phase += (0.5 * period - self.phase) * 0.55;
+        }
+        self.phase += 1.;
+        if self.phase < period {
+            return None;
+        }
+        self.phase -= period;
+        self.path.bit(high)
+    }
+}
 fn ais(b: &[u8]) -> Option<Track> {
     if b.len() < 6 {
         return None;
@@ -85,6 +213,21 @@ fn ais(b: &[u8]) -> Option<Track> {
     let mut t = Track::new(format!("{mmsi:09}"));
     match f(0, 6) {
         k @ (1..=3 | 18 | 19) if b.len() >= 21 => {
+            if k <= 3 {
+                t.status = match f(38, 4) {
+                    0 => "Under way",
+                    1 => "Anchored",
+                    2 => "Not under command",
+                    3 => "Restricted manoeuvrability",
+                    4 => "Constrained by draught",
+                    5 => "Moored",
+                    6 => "Aground",
+                    7 => "Fishing",
+                    8 => "Sailing",
+                    _ => "",
+                }
+                .to_owned();
+            }
             let i = if k <= 3 { 50 } else { 46 };
             let signed = |p, n| ((f(p, n) << (32 - n)) as i32 >> (32 - n)) as f64 / 600000.;
             let (lat, lon) = (signed(i + 39, 27), signed(i + 11, 28));
@@ -102,17 +245,33 @@ fn ais(b: &[u8]) -> Option<Track> {
                 t.motion += &format!(" {:.1}°", course as f32 / 10.)
             }
             if k == 19 && b.len() >= 33 {
-                t.name = ship_name(b, 143)
+                t.name = ship_name(b, 143);
+                if b.len() >= 39 {
+                    t.vessel = vessel(b, 263, None, Some(271))
+                }
             }
         }
-        5 if b.len() >= 53 => t.name = ship_name(b, 112),
+        5 if b.len() >= 53 => {
+            t.name = ship_name(b, 112);
+            t.vessel = vessel(b, 232, Some(70), Some(240));
+            let dest = ship_name(b, 302);
+            if !dest.is_empty() {
+                t.vessel += &format!("  Destination {dest}")
+            }
+        }
+        24 if b.len() >= 21 && f(38, 2) == 1 => {
+            t.vessel = vessel(b, 40, Some(90), (mmsi / 10_000_000 != 98).then_some(132));
+        }
         24 if b.len() >= 20 && f(38, 2) == 0 => t.name = ship_name(b, 40),
         _ => return None,
     }
     Some(t)
 }
 fn ship_name(b: &[u8], i: usize) -> String {
-    (0..20)
+    ship_string(b, i, 20)
+}
+fn ship_string(b: &[u8], i: usize, n: usize) -> String {
+    (0..n)
         .map(|j| bits(b, i + j * 6, 6) as u8)
         .take_while(|&x| x != 0)
         .map(|x| if x < 32 { (x + 64) as char } else { x as char })
@@ -196,7 +355,11 @@ fn aprs(b: &[u8]) -> Option<Track> {
     if b.get(i..i + 2)? != [3, 240] {
         return None;
     }
-    let text = std::str::from_utf8(b.get(i + 2..)?).ok()?.trim_end();
+    let raw = b.get(i + 2..)?;
+    if matches!(raw.first(), Some(b'\'' | b'`')) {
+        return mic_e(b, raw, Track::new(id));
+    }
+    let text = std::str::from_utf8(raw).ok()?.trim_end();
     if !text.is_ascii() || text.chars().any(char::is_control) {
         return None;
     }
@@ -287,6 +450,8 @@ fn aprs(b: &[u8]) -> Option<Track> {
 }
 pub(super) struct Packet {
     paths: [Hdlc; 8],
+    clock: Clock,
+    pub accepted: u64,
     tone: Option<Tones>,
     samples: u64,
     last: u64,
@@ -294,11 +459,13 @@ pub(super) struct Packet {
 }
 impl Packet {
     pub fn rejected(&self) -> u64 {
-        self.paths.iter().map(|p| p.rejected).sum()
+        self.clock.path.rejected + self.paths.iter().map(|p| p.rejected).sum::<u64>()
     }
     pub fn new(aprs: bool) -> Self {
         Self {
             paths: Default::default(),
+            clock: Default::default(),
+            accepted: 0,
             tone: aprs.then(|| Tones::new(40, 1200., 2200.)),
             samples: 0,
             last: 0,
@@ -307,17 +474,24 @@ impl Packet {
     }
     pub fn push(&mut self, x: f32) -> Option<Track> {
         self.samples += 1;
-        let (path, level) = if let Some(t) = &mut self.tone {
+        let (path, level, score, period) = if let Some(t) = &mut self.tone {
             t.add(x);
             if !self.samples.is_multiple_of(5) {
                 return None;
             }
-            ((self.samples / 5 % 8) as usize, t.high())
+            let likelihood = t.contrast();
+            (
+                (self.samples / 5 % 8) as usize,
+                likelihood > 0.,
+                likelihood,
+                8.,
+            )
         } else {
             self.avg += 0.36 * (x - self.avg);
-            ((self.samples % 5) as usize, self.avg > 0.)
+            ((self.samples % 5) as usize, self.avg > 0., x, 5.)
         };
-        let frame = self.paths[path].bit(level)?;
+        let adaptive = self.clock.advance(score, period);
+        let frame = self.paths[path].bit(level).or(adaptive)?;
         if self.samples - self.last < 48 {
             return None;
         }
@@ -327,6 +501,7 @@ impl Packet {
             ais(&frame)
         }?;
         self.last = self.samples;
+        self.accepted += 1;
         Some(report)
     }
 }
@@ -375,6 +550,85 @@ mod tests {
         }
         assert_eq!(out.len(), 1);
         out.pop().unwrap()
+    }
+    #[test]
+    fn mic_e_and_static_vessel_fields() {
+        let dst = b"490S5P".map(|x| x << 1);
+        let raw = [39, 100, 29, 103, 30, 78, 118, 62, 47];
+        let t = mic_e(&dst, &raw, Track::default()).unwrap();
+        assert_eq!(t.speed, Some(25.));
+        assert_eq!(t.course, Some(90.));
+        let (lat, lon) = t.pos.unwrap();
+        assert!((lat - 49.058333).abs() < 0.00001 && (lon + 72.029167).abs() < 0.00001);
+        assert!(mic_e(&dst, &raw[..7], Track::default()).is_none());
+        let mut b = [0u8; 53];
+        for (start, n, x) in [
+            (0, 6, 5u32),
+            (8, 30, 123456789),
+            (70, 6, 1),
+            (112, 6, 2),
+            (232, 8, 70),
+            (240, 9, 52),
+            (249, 9, 8),
+            (258, 6, 13),
+            (264, 6, 4),
+            (302, 6, 3),
+        ] {
+            for j in 0..n {
+                b[(start + j) / 8] |= (((x >> (n - 1 - j)) & 1) as u8) << (7 - (start + j) % 8);
+            }
+        }
+        let t = ais(&b).unwrap();
+        assert_eq!(t.name, "B");
+        assert_eq!(t.vessel, "A  Cargo type 70  60 x 17 m  Destination C");
+    }
+    #[test]
+    fn auxiliary_craft_do_not_inherit_mothership_bits_as_dimensions() {
+        let mut b = [0u8; 21];
+        b[0] = 24 << 2;
+        b[5] = 37;
+        b[16..20].fill(255);
+        for id in [980123456u32, 123456789] {
+            b[1..5].copy_from_slice(&((id << 2) | 1).to_be_bytes());
+            let report = ais(&b).unwrap();
+            assert_eq!(report.vessel.contains(" x "), id == 123456789);
+        }
+    }
+    #[test]
+    fn biased_ais_and_drifting_afsk() {
+        for afsk in [false, true] {
+            let mut b = vec![0; 21];
+            b[0] = 4;
+            b[1..5].copy_from_slice(&(123456789u32 << 2).to_be_bytes());
+            if afsk {
+                b = b"APRS   N0CALL ".iter().map(|x| x << 1).collect();
+                b[13] = 0x63;
+                b.extend([3, 240]);
+                b.extend(b"!4903.50N/07201.75W-Test");
+            }
+            let mut d = Packet::new(afsk);
+            let mut level = false;
+            let mut phase = 0f32;
+            for (i, bit) in wire(b).into_iter().enumerate() {
+                level ^= !bit;
+                let len = if afsk {
+                    40 + usize::from(i % 6 == 0)
+                } else {
+                    5 + usize::from(i % 67 == 0)
+                };
+                for _ in 0..len {
+                    phase += std::f32::consts::TAU * if level { 1208. } else { 2208. } / 48000.;
+                    d.push(if afsk {
+                        phase.sin()
+                    } else if level {
+                        1.8
+                    } else {
+                        0.2
+                    });
+                }
+            }
+            assert_eq!(d.accepted, 1, "afsk {afsk}");
+        }
     }
     #[test]
     fn dual_ais_one_capture_two_ships() {

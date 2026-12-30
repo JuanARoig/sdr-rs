@@ -587,7 +587,7 @@ SDRReceiver::HandleScalarCommand(uint32_t selector, uint64_t arg, uint64_t *resu
             if (live && RTLSDR_StopStream(t) == -1) { r = -1; break; }
             if (selector == kRTLSDRMethodSetCenterFreq)
                 r = RTL2832Radio_SetCenterFreq(d, arg);
-            else if (arg == 1024000 || arg == 2048000 || arg == 2000000)
+            else if (arg == 1024000 || arg == 2048000 || arg == 2000000 || arg == 2400000)
                 r = RTL2832Radio_SetSampleRate(d, (uint32_t)arg);
             else r = -1;
             if (live && !r) r = RTL2832Radio_ResetBuffer(d);

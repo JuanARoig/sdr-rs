@@ -35,10 +35,10 @@ theorem returnToLive (age endAge n d : Nat) (h : rewind age n = some d)
   omega
 
 def validRate (hz : Nat) : Bool :=
-  hz == 1024000 || hz == 2000000 || hz == 2048000
+  hz == 1024000 || hz == 2000000 || hz == 2048000 || hz == 2400000
 
 theorem rateRange (hz : Nat) (ok : validRate hz = true) :
-    1024000 ≤ hz ∧ hz ≤ 2048000 := by
+    1024000 ≤ hz ∧ hz ≤ 2400000 := by
   simp [validRate] at ok
   omega
 

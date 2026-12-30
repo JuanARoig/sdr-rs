@@ -344,3 +344,120 @@ mod tests {
         assert!(pressure(250, 40_000).0);
     }
 }
+
+// 1090 MHz only. Compare equal 4-second windows after the tuner settles.
+// Sparse traffic cannot start a trial. An inconclusive trial restores Auto.
+#[derive(Default)]
+pub(crate) struct AirGain {
+    samples: u64,
+    clipped: u64,
+    clean: u64,
+    start: u64,
+    peak: Option<f32>,
+    trial: Option<u64>,
+    setting: Option<u16>,
+    cooldown: u8,
+    settling: bool,
+}
+pub(crate) fn better_air(old: u64, new: u64, ppm: u64) -> bool {
+    old >= 12 && ppm < 1000 && new.saturating_sub(old) >= (old / 8).max(3)
+}
+impl AirGain {
+    pub fn setting(&self) -> Option<f32> {
+        self.setting.map(|db| db as f32 / 10.)
+    }
+    pub fn observe(
+        &mut self,
+        rate: u32,
+        iq: &[rustfft::num_complex::Complex32],
+        (count, db): (u64, Option<f32>),
+    ) -> Option<Option<f32>> {
+        if count < self.start {
+            self.start = count;
+            self.samples = 0;
+            self.clipped = 0;
+            self.trial = None;
+        }
+        self.samples += iq.len() as u64;
+        if self.settling {
+            if self.samples >= u64::from(rate) / 2 {
+                self.settling = false;
+                self.samples = 0;
+                self.start = count;
+                self.clean = count;
+            }
+            return None;
+        }
+        self.clipped += iq
+            .iter()
+            .filter(|x| x.re.abs() >= 0.99 || x.im.abs() >= 0.99)
+            .count() as u64;
+        if count > self.clean
+            && let Some(power) = db
+        {
+            self.peak = Some(power.max(self.peak.unwrap_or(power)));
+        }
+        self.clean = count;
+        let hot = self.samples >= u64::from(rate) && self.clipped * 1000 >= self.samples * 5;
+        if !hot && self.samples < u64::from(rate) * 4 {
+            return None;
+        }
+        let ppm = self.clipped * 1_000_000 / self.samples;
+        let reports = count.saturating_sub(self.start);
+        let peak = self.peak.take();
+        self.samples = 0;
+        self.clipped = 0;
+        self.start = count;
+        let previous = self.setting;
+        if hot {
+            self.trial = None;
+            self.setting = Some(match previous {
+                Some(n) if n <= 197 => n.saturating_sub(77),
+                Some(n) => n - 77,
+                None => 254,
+            });
+            self.cooldown = 3;
+        } else if let Some(before) = self.trial.take() {
+            if !better_air(before, reports, ppm) {
+                self.setting = None;
+            }
+            self.cooldown = 8;
+        } else if self.cooldown != 0 {
+            self.cooldown -= 1;
+        } else if self.setting.is_some() {
+            if reports < 3 || peak.is_some_and(|d| d < -20.) {
+                self.setting = None;
+                self.cooldown = 3;
+            }
+        } else if reports >= 12
+            && let Some(level) = peak
+        {
+            let proposed = if ppm >= 1000 || level > -1. {
+                Some(328)
+            } else if level < -6. {
+                Some(434)
+            } else {
+                None
+            };
+            if proposed.is_some() {
+                self.trial = Some(reports);
+                self.setting = proposed;
+            }
+        }
+        self.settling = self.setting != previous;
+        self.settling.then(|| self.setting())
+    }
+}
+#[test]
+fn air_gain_measures_useful_traffic_and_rolls_back() {
+    let mut g = AirGain::default();
+    let quiet = vec![rustfft::num_complex::Complex32::new(0.02, 0.); 4000];
+    assert_eq!(g.observe(1000, &quiet, (4, Some(-20.))), None);
+    assert_eq!(g.observe(1000, &quiet, (24, Some(-12.))), Some(Some(43.4)));
+    assert_eq!(g.observe(1000, &quiet[..500], (26, None)), None);
+    assert_eq!(g.observe(1000, &quiet, (47, Some(-6.))), Some(None));
+    assert!(better_air(20, 24, 0));
+    assert!(!better_air(20, 24, 1000));
+    assert!(!better_air(9, 35, 0));
+    assert!(!better_air(u64::MAX, u64::MAX, 0));
+}

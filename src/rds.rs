@@ -111,16 +111,38 @@ fn special_call(pi: u16) -> Option<&'static str> {
 struct Phase {
     previous: C,
     bits: u128,
+    weak: u128,
+}
+pub(crate) fn repair_window(age: u32) -> bool {
+    let period = age.saturating_add(832) / 1664;
+    (1..=4).contains(&period) && age.abs_diff(period * 1664) <= 16
 }
 impl Phase {
-    fn symbol(&mut self, x: C) -> Option<[u16; 4]> {
-        let bit = (x * self.previous.conj()).re < 0.;
+    fn symbol(&mut self, x: C, pi: Option<u16>, age: u32) -> Option<[u16; 4]> {
+        let delta = x * self.previous.conj();
+        let bit = delta.re < 0.;
+        self.weak = (self.weak << 1) | u128::from(delta.re.abs() < 0.3 * delta.im.abs());
         self.previous = x;
         self.bits = (self.bits << 1) | bit as u128;
+        Self::group(self.bits).or_else(|| self.recover(pi?, age))
+    }
+    // Only try a questionable symbol in C/D after an independently acquired
+    // station. Never repair the station ID, segment index or block offsets.
+    fn recover(&self, pi: u16, age: u32) -> Option<[u16; 4]> {
+        let mask = self.weak & ((1u128 << 52) - 1);
+        if !repair_window(age) || !mask.is_power_of_two() || mask.trailing_zeros() % 26 < 10 {
+            return None;
+        }
+        let g = Self::group(self.bits ^ mask)?;
+        let kind = g[1] >> 11;
+        (g[0] == pi && matches!(kind, 0 | 1 | 4 | 5) && (mask.trailing_zeros() < 26 || kind == 4))
+            .then_some(g)
+    }
+    fn group(bits: u128) -> Option<[u16; 4]> {
         let mut group = [0u16; 4];
         // The newest 26-bit block must be D, then C or C', B, A.
         for (i, offset) in [0x1b4, 0x168, 0x198, 0xfc].into_iter().enumerate() {
-            let block = ((self.bits >> (26 * i)) & 0x3ffffff) as u32;
+            let block = ((bits >> (26 * i)) & 0x3ffffff) as u32;
             let rem = remainder(block);
             if !(rem == offset || (i == 1 && rem == 0x350)) {
                 return None;
@@ -445,7 +467,7 @@ impl Decoder {
         }
         // Several phases can recover one group. Groups are 104 bits
         // (1664 ticks) apart. Allow for clock and phase drift.
-        if let Some(group) = self.phases[self.phase].symbol(symbol)
+        if let Some(group) = self.phases[self.phase].symbol(symbol, self.pi, self.age)
             && (self.pi.is_none() || self.age >= GROUP_GUARD)
         {
             self.decode(group);
@@ -845,4 +867,27 @@ fn extended_fields_follow_valid_groups() {
     assert!(
         r.details.tags.is_empty() && r.details.frequencies.is_empty() && r.details.clock.is_empty()
     );
+}
+
+#[test]
+fn only_recover_weak_text_in_synchronized_groups() {
+    let data = [0x1234, 0x2000, 0x4142, 0x4344];
+    let mut bits = 0;
+    for (value, offset) in data.into_iter().zip([0xfc, 0x198, 0x168, 0x1b4]) {
+        let word = u32::from(value) << 10;
+        bits = (bits << 26) | u128::from(word | (remainder(word) ^ offset));
+    }
+    let mut p = Phase {
+        bits: bits ^ (1 << 15),
+        weak: 1 << 15,
+        ..Default::default()
+    };
+    assert!(Phase::group(p.bits).is_none());
+    assert_eq!(p.recover(data[0], 1667), Some(data));
+    assert!(p.recover(9, 1664).is_none() && p.recover(data[0], 1740).is_none());
+    p.weak |= 1 << 13;
+    assert!(p.recover(data[0], 1664).is_none());
+    p.weak = 1 << 90;
+    p.bits = bits ^ p.weak;
+    assert!(p.recover(data[0], 1664).is_none());
 }

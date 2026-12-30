@@ -70,8 +70,8 @@ struct DecoderSettings: Codable, Equatable {
   var decoder: UInt8
   var gain: Int
   var dcs: Int16
-  var rate: Int { decoder == 1 ? 2_000_000 : 1_024_000 }
-  var valid: Bool { decoder <= 6 && (-1...496).contains(gain) && (-511...512).contains(dcs) }
+  var rate: Int { decoder == 7 ? 2_400_000 : (decoder == 1 ? 2_000_000 : 1_024_000) }
+  var valid: Bool { decoder <= 11 && (-1...496).contains(gain) && (-511...512).contains(dcs) }
 }
 
 struct Preset: Codable, Equatable, Identifiable {

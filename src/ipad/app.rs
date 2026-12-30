@@ -134,6 +134,11 @@ impl Dial {
             4 => Kind::Aprs,
             5 => Kind::Sstv,
             6 => Kind::AisDual,
+            7 => Kind::Uat,
+            8 => Kind::Acars,
+            9 => Kind::MartinM1,
+            10 => Kind::MartinM2,
+            11 => Kind::Vor,
             _ => bail!("Unknown decoder"),
         };
         if self.mode == 0 && self.dcs != 0 {
@@ -141,7 +146,10 @@ impl Dial {
             s.tuning.vfos[0].dcs = Some(self.dcs);
         }
         s.extra.decoder_vfo = 1;
-        if self.decoder == 1 {
+        if self.decoder == 7 {
+            ensure!(rate >= 2_083_334, "UAT needs at least 2083334 samples/s");
+        }
+        if matches!(self.decoder, 1 | 7) {
             ensure!(rate >= 2_000_000, "ADS-B needs 2 MS/s");
             if input != Input::Wav {
                 s.source.rate = rate;
@@ -185,6 +193,10 @@ unsafe extern "C" fn sdr_trend(out: *mut crate::reception::Point, capacity: u32)
     })
 }
 #[unsafe(no_mangle)]
+extern "C" fn sdr_call_at(stamp: u64) -> bool {
+    apply(|p| p.send(Control::ReplayAt(stamp)))
+}
+#[unsafe(no_mangle)]
 extern "C" fn sdr_last_call() -> bool {
     apply(|p| p.send(Control::ReplayCall))
 }
@@ -222,6 +234,11 @@ unsafe extern "C" fn sdr_begin_at(
         };
         let rate = match address {
             Some(path) if input == Input::Wav => hound::WavReader::open(path)?.spec().sample_rate,
+            _ if dial.decoder == 7
+                || (dial.decoder == 1 && dial.usb_rate == 2_400_000 && input == Input::Rtl) =>
+            {
+                2_400_000
+            }
             _ if dial.decoder == 1 => 2_000_000,
             _ if input == Input::Rtl && dial.usb_rate != 0 => dial.usb_rate,
             _ => super::RATE,
@@ -474,6 +491,7 @@ pub struct Readout {
     gain_limit: i32,
     suggested: i32,
     calls: [u32; 32],
+    call_clock: u64,
 }
 
 fn text(dst: &mut [u8], s: &str) {
@@ -559,6 +577,7 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                 p.monitor.update(&d, p.rate, Some(&p.board));
                 text(&mut out.issue, p.monitor.issue);
                 out.audio_ms = d.audio_ms;
+                out.call_clock = d.call_clock;
                 out.calls.fill(0);
                 for (to, from) in out.calls.iter_mut().zip(&d.calls) {
                     *to = *from;
@@ -926,6 +945,34 @@ fn aircraft_rate_is_opt_in() {
             .unwrap()
             .is_some()
     );
+    for (id, hz) in [
+        (1, 1_090_000_000),
+        (7, 978_000_000),
+        (8, 131_550_000),
+        (9, 145_800_000),
+        (10, 145_800_000),
+        (11, 113_000_000),
+    ] {
+        d.decoder = id;
+        d.hz = hz;
+        let rate = if matches!(id, 1 | 7) {
+            2_400_000
+        } else {
+            1_024_000
+        };
+        if id == 7 {
+            assert!(d.settings(Input::Rtl, 2_000_000).is_err());
+        }
+        let s = d.settings(Input::Rtl, rate).unwrap();
+        assert!(
+            crate::decoder::Decoder::new(&s.extra, rate, &s.tuning)
+                .unwrap()
+                .is_some()
+        );
+        if matches!(id, 1 | 7) {
+            assert_eq!(s.tuning.vfos[0].offset, 0);
+        }
+    }
     d.decoder = 0;
     let mut hf = d;
     hf.hz = 7_100_000;
@@ -974,7 +1021,7 @@ unsafe extern "C" fn sdr_traffic(
     #[derive(serde::Serialize)]
     struct Line<'a> {
         utc: &'a str,
-        message: &'a str,
+        message: std::borrow::Cow<'a, str>,
         matched: bool,
         stamp: u64,
     }
@@ -991,7 +1038,7 @@ unsafe extern "C" fn sdr_traffic(
                     .map(|r| Line {
                         utc: &r.utc,
                         stamp: r.sample_ms,
-                        message: &r.message,
+                        message: r.display(),
                         matched: p.board.weather()
                             && crate::traffic::matches_area(&v.codes, &r.message),
                     })
@@ -1057,6 +1104,7 @@ fn ipad_traffic_query_copies_selected_reports_and_plot() {
             now: 1500,
             valid: 2,
             unique: 1,
+            diagnostics: String::new(),
             rejected: 0,
             tracks: std::collections::VecDeque::from([Track {
                 id: "123ABC".into(),

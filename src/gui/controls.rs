@@ -3352,6 +3352,10 @@ impl Radio {
             for (id, label) in [
                 (Kind::Off, "Off"),
                 (Kind::Adsb, "ADS-B"),
+                (Kind::Uat, "ADS-B UAT"),
+                (Kind::Acars, "ACARS"),
+                (Kind::MartinM1, "SSTV Martin M1"),
+                (Kind::MartinM2, "SSTV Martin M2"),
                 (Kind::Ais, "AIS"),
                 (Kind::AisDual, "Dual AIS"),
                 (Kind::Aprs, "APRS"),
@@ -3385,10 +3389,17 @@ impl Radio {
         );
         Self::auxiliary(ui, t, colors, &mut x.decoder_vfo);
         match x.decoder {
+            Kind::Uat => {
+                ui.small("978 MHz downlink. Use 2.4 MS/s and center the VFO.");
+            }
+            Kind::Acars => {
+                ui.small("VHF ACARS. Tune an AM data channel.");
+            }
+            Kind::MartinM1 | Kind::MartinM2 => {
+                ui.small("Martin color SSTV over FM. Save images as PPM.");
+            }
             Kind::Adsb => {
-                ui.small(
-                    "1090 MHz, 2 MS/s or higher. Center the VFO. DF17 aircraft and position log.",
-                );
+                ui.small("1090 MHz. Center the VFO. Use 2 or 2.4 MS/s for ADS-B and Mode S.");
             }
             Kind::AisDual => {
                 ui.small("Tune to 161.975 or 162.025 MHz. Both channels must fit in the capture.");
@@ -3400,7 +3411,7 @@ impl Radio {
                 ui.small("1200 baud AFSK. Tune the local APRS frequency.");
             }
             Kind::Same => {
-                ui.small("NOAA Weather Radio, NFM. Requires two matching headers. Experimental, do not rely on it for warnings.");
+                ui.small("NOAA Weather Radio, NFM. Checks repeated headers. Experimental. Use official sources for warnings.");
             }
             Kind::Sstv => {
                 ui.small("Robot 36 over FM. Save images as PPM.");
