@@ -100,8 +100,57 @@ impl ScanRange {
 pub(crate) struct Noise {
     pub density: Option<f32>,
     ticks: u64,
+    probe: Option<crate::dsp::Spectrum>,
+    guard: Option<f32>,
+    carry: Option<f32>,
 }
+
+const PROBE_BINS: usize = 256;
+
+fn full_band(median: f32, bins: usize) -> f32 {
+    median + 10. * (bins as f32 / (1.5 * std::f32::consts::LN_2)).log10()
+}
+
+// Ignore ordinary median jitter. A broad rise must protect the current
+// block, before the channel detector can mistake it for a transmission.
+pub(crate) fn guarded_density(slow: f32, peak: f32, carry: f32, elapsed_ms: f32) -> (f32, f32) {
+    // The maximum of several short-window medians skews high. Reserve
+    // 1 dB of the normal 8 dB margin to avoid delaying weak AM attacks.
+    let current = if peak >= slow + 3. { peak - 1. } else { slow };
+    let gate = current.max(carry);
+    (gate, current.max(gate - elapsed_ms))
+}
+
 impl Noise {
+    pub fn guard_block(&mut self, iq: &[rustfft::num_complex::Complex32], rate: u32) {
+        let probe = self
+            .probe
+            .get_or_insert_with(|| crate::dsp::Spectrum::new(PROBE_BINS));
+        let mut peak = f32::NEG_INFINITY;
+        // Use samples already in this read. One probe per millisecond,
+        // shared by all automatic channels, including the entire group.
+        for part in iq.chunks((rate as usize / 1000).max(PROBE_BINS)) {
+            probe.feed(part);
+            if probe.ready() {
+                peak = peak.max(probe.median_power_db());
+            }
+        }
+        let Some(slow) = self.density else { return };
+        let peak = full_band(peak, PROBE_BINS);
+        // Channel power falls more slowly than the RF input. Keep a new
+        // peak through the next block, then release by 1 dB per ms.
+        let elapsed = 1000. * iq.len() as f32 / rate.max(1) as f32;
+        let (gate, carry) = guarded_density(slow, peak, self.carry.unwrap_or(slow), elapsed);
+        self.guard = Some(gate);
+        self.carry = (carry > slow).then_some(carry);
+    }
+
+    pub fn clear_guard(&mut self) {
+        self.probe = None;
+        self.guard = None;
+        self.carry = None;
+    }
+
     pub fn due(&mut self, n: usize, rate: u32) -> bool {
         self.ticks += n as u64;
         if self.density.is_some() && self.ticks < u64::from(rate) / 10 {
@@ -116,13 +165,13 @@ impl Noise {
             return;
         }
         let middle = *bins.select_nth_unstable_by(n / 2, f32::total_cmp).1;
-        let db = middle + 10. * (n as f32 / (1.5 * std::f32::consts::LN_2)).log10();
+        let db = full_band(middle, n);
         if db.is_finite() {
             self.density = Some(self.density.map_or(db, |prev| prev + 0.20 * (db - prev)));
         }
     }
     pub fn threshold(&self, bw: u32, rate: u32) -> f32 {
-        self.density.map_or(0., |noise| {
+        self.guard.or(self.density).map_or(0., |noise| {
             (noise + 10. * (bw.max(1) as f32 / rate.max(1) as f32).log10() + 8.).clamp(-119., 0.)
         })
     }
@@ -657,6 +706,37 @@ fn changing_threshold_does_not_retune() {
     assert_eq!(scan.hz, range.start);
     scan.direction(true);
     assert_eq!(scan.status(), "Tuning");
+}
+
+#[test]
+fn broadband_guard_tracks_steps_and_releases_without_changing_the_scanner_estimate() {
+    use rustfft::num_complex::Complex32 as C;
+    let mut floor = Noise::default();
+    floor.observe(vec![-90.; 4096]);
+    let base = floor.density.unwrap();
+    let before = floor.threshold(10000, 1024000);
+    let mut rng = 32u32;
+    let mut sample = || {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        (rng as i32 as f32) / (i32::MAX as f32)
+    };
+    let loud = (0..10240)
+        .map(|_| C::new(sample(), sample()) * 0.05)
+        .collect::<Vec<_>>();
+    floor.guard_block(&loud, 1024000);
+    let high = floor.threshold(10000, 1024000);
+    assert!(high > before + 20.);
+    let tone = (0..10240)
+        .map(|i| C::from_polar(0.25, i as f32 * std::f32::consts::FRAC_PI_2))
+        .collect::<Vec<_>>();
+    for _ in 0..6 {
+        floor.guard_block(&tone, 1024000);
+    }
+    assert_eq!(floor.threshold(10000, 1024000), before);
+    assert_eq!(floor.density, Some(base));
+    floor.guard_block(&loud, 1024000);
+    floor.clear_guard();
+    assert_eq!(floor.threshold(10000, 1024000), before);
 }
 
 #[test]

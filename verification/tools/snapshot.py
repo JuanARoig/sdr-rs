@@ -134,6 +134,8 @@ def files():
         "tools/adapters.py",
         "tools/receiver_check.py",
         "tools/fidelity.py",
+        "tools/audio_compare.py",
+        "tools/decoder_bench.py",
         "drivers/panel.cpp",
         "drivers/bridge.cpp",
         "drivers/rtsa.cpp",

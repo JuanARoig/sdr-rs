@@ -17,6 +17,10 @@ use std::{
 
 #[derive(Default)]
 struct Panel {
+    monitoring: bool,
+    group: String,
+    gate: f32,
+    speech: bool,
     monitor: crate::reception::Monitor,
     board: crate::traffic::Board,
     band: crate::traffic::Band,
@@ -58,6 +62,8 @@ pub struct Dial {
     relative: i32,
     secondary_mode: u32,
     secondary_level: f32,
+    bandwidth: u32,
+    secondary_bandwidth: u32,
     automatic: bool,
     hysteresis: bool,
     soft: bool,
@@ -111,6 +117,11 @@ impl Dial {
             s.source.digital_agc = self.digital_agc;
             s.source.adaptive_buffer = self.adaptive_buffer;
         }
+        // Validate the requested filter before checking either edge of a recording.
+        let primary = &mut s.tuning.vfos[0];
+        if self.decoder == 0 {
+            primary.bandwidth = super::channel_width(primary.mode, self.bandwidth)?;
+        }
         if input == Input::Wav {
             super::restore_capture(&mut s, self.replay_center, self.hz, rate)?;
         }
@@ -163,6 +174,7 @@ impl Dial {
             self.relative,
             self.secondary_mode,
             self.secondary_level,
+            self.secondary_bandwidth,
             rate,
         )?;
         if let Some(second) = s.tuning.vfos.get_mut(1) {
@@ -170,6 +182,34 @@ impl Dial {
             second.auto_nr = self.auto_nr && self.decoder == 0 && second.mode != Mode::RAW;
         }
         Ok(s)
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sdr_group(lines: *const c_char, gate: f32, speech: bool) -> u32 {
+    if lines.is_null() {
+        return 0;
+    }
+    let mut center = 0;
+    if apply(|p| {
+        ensure!(p.session.is_none(), "Stop first");
+        // SAFETY: the caller keeps a NUL-terminated UTF-8 string alive for this call.
+        let input = unsafe { CStr::from_ptr(lines) }.to_str()?.trim();
+        if !input.is_empty() {
+            center = crate::aviation::midpoint(input)?.try_into()?;
+            ensure!(
+                (24_000_000..=2_000_000_000).contains(&center),
+                "Invalid capture center"
+            );
+        }
+        p.group = input.to_string();
+        p.gate = gate;
+        p.speech = speech;
+        Ok(())
+    }) {
+        center
+    } else {
+        0
     }
 }
 
@@ -245,6 +285,16 @@ unsafe extern "C" fn sdr_begin_at(
         };
         let mut settings = dial.settings(input, rate)?;
         settings.audio = audio;
+        settings.extra.air_voice = p.speech;
+        if !p.group.is_empty() && input != Input::Wav {
+            ensure!(
+                dial.decoder == 0 && dial.secondary_mode == u32::MAX,
+                "Turn off the decoder and second channel"
+            );
+            super::restore_capture(&mut settings, dial.hz, dial.hz, rate)?;
+            settings.extra.monitor_group = p.group.clone();
+            settings.extra.group_gate = p.gate;
+        }
         if let Some(address) = address {
             settings.source.address = address.to_owned();
         }
@@ -262,6 +312,7 @@ unsafe extern "C" fn sdr_begin_at(
         let mut monitor = std::mem::take(&mut p.monitor);
         monitor.reset();
         *p = Panel {
+            monitoring: !settings.extra.monitor_group.is_empty(),
             monitor,
             rate,
             input: Some(input),
@@ -291,12 +342,24 @@ impl Panel {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn sdr_chart(visible: bool) {
+    PANEL.with_borrow(|p| {
+        if let Some(s) = &p.session {
+            let _ = s.commands.send(Control::AircraftView(visible));
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn sdr_adjust(dial: Dial, gain_changed: bool) -> bool {
     apply(|p| {
         let Some(input) = p.input else {
             bail!("Receiver stopped")
         };
-        let settings = dial.settings(input, p.rate)?;
+        let mut settings = dial.settings(input, p.rate)?;
+        if p.monitoring {
+            super::restore_capture(&mut settings, dial.hz, dial.hz, p.rate)?;
+        }
         if p.scanning {
             return p.send(Control::ScanVolume(dial.volume));
         }
@@ -492,6 +555,8 @@ pub struct Readout {
     suggested: i32,
     calls: [u32; 32],
     call_clock: u64,
+    call_hz: [u64; 32],
+    activity: [u8; 512],
 }
 
 fn text(dst: &mut [u8], s: &str) {
@@ -578,6 +643,11 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
                 text(&mut out.issue, p.monitor.issue);
                 out.audio_ms = d.audio_ms;
                 out.call_clock = d.call_clock;
+                text(&mut out.activity, &d.activity);
+                out.call_hz.fill(0);
+                for (to, from) in out.call_hz.iter_mut().zip(&d.call_hz) {
+                    *to = *from;
+                }
                 out.calls.fill(0);
                 for (to, from) in out.calls.iter_mut().zip(&d.calls) {
                     *to = *from;
@@ -645,40 +715,90 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
     })
 }
 
+#[cfg(test)]
+fn test_dial(volume: f32) -> Dial {
+    Dial {
+        hz: 99_900_000,
+        mode: 1,
+        replay_center: 99_655_000,
+        volume,
+        gain: -1,
+        relative: 0,
+        secondary_mode: u32::MAX,
+        secondary_level: 0.,
+        bandwidth: 0,
+        secondary_bandwidth: 0,
+        automatic: false,
+        hysteresis: false,
+        soft: false,
+        decoder: 0,
+        dcs: 0,
+        sync_am: false,
+        notch: false,
+        afc: false,
+        reduction: 0,
+        auto_nr: false,
+        usb_rate: 0,
+        direct: 0,
+        ppm: 0,
+        digital_agc: false,
+        adjacent: false,
+        multipath: false,
+        adaptive_buffer: false,
+        priority: false,
+    }
+}
+
+#[test]
+fn ipad_channel_widths_keep_the_dial_and_respect_capture_edges() {
+    let mut d = test_dial(0.4);
+    let base = d.settings(Input::Rtl, super::RATE).unwrap();
+    for (i, mode) in Mode::ALL.iter().enumerate() {
+        d.mode = i as u32;
+        for width in [0, mode.min_bandwidth(), mode.max_bandwidth()] {
+            d.bandwidth = width;
+            let s = d.settings(Input::Rtl, super::RATE).unwrap();
+            let v = &s.tuning.vfos[0];
+            assert_eq!(
+                v.bandwidth,
+                if width == 0 { mode.bandwidth() } else { width }
+            );
+            assert_eq!(s.tuning.center, base.tuning.center);
+            assert_eq!(v.offset, base.tuning.vfos[0].offset);
+        }
+        for width in [mode.min_bandwidth() - 1, mode.max_bandwidth() + 1, u32::MAX] {
+            d.bandwidth = width;
+            assert!(d.settings(Input::Rtl, super::RATE).is_err());
+        }
+    }
+    d.mode = 1;
+    d.bandwidth = 150_000;
+    d.secondary_mode = 2;
+    d.secondary_bandwidth = 6000;
+    d.relative = -245000;
+    let pair = d.settings(Input::Rtl, super::RATE).unwrap();
+    assert_eq!(pair.tuning.vfos[0].bandwidth, 150_000);
+    assert_eq!(pair.tuning.vfos[1].bandwidth, 6000);
+    d.secondary_bandwidth = 46_001;
+    assert!(d.settings(Input::Rtl, super::RATE).is_err());
+    d.secondary_mode = u32::MAX;
+    d.replay_center = d.hz - 430_000;
+    assert!(d.settings(Input::Wav, super::RATE).is_ok());
+    d.bandwidth = 180_000;
+    assert!(d.settings(Input::Wav, super::RATE).is_err());
+    d.decoder = 1;
+    d.mode = 0;
+    assert_eq!(
+        d.settings(Input::Rtl, 2_000_000).unwrap().tuning.vfos[0].bandwidth,
+        Mode::NFM.bandwidth()
+    );
+}
+
 #[test]
 fn ipad_controls_rewind_and_scan_a_running_demo() {
     use std::time::{Duration, Instant};
-    fn dial(volume: f32) -> Dial {
-        Dial {
-            hz: 99_900_000,
-            mode: 1,
-            replay_center: 99_655_000,
-            volume,
-            gain: -1,
-            relative: 0,
-            secondary_mode: u32::MAX,
-            secondary_level: 0.,
-            automatic: false,
-            hysteresis: false,
-            soft: false,
-            decoder: 0,
-            dcs: 0,
-            sync_am: false,
-            notch: false,
-            afc: false,
-            reduction: 0,
-            auto_nr: false,
-            usb_rate: 0,
-            direct: 0,
-            ppm: 0,
-            digital_agc: false,
-            adjacent: false,
-            multipath: false,
-            adaptive_buffer: false,
-            priority: false,
-        }
-    }
-    let mut automatic = dial(0.5);
+
+    let mut automatic = test_dial(0.5);
     automatic.auto_nr = true;
     automatic.reduction = 35;
     let configured = automatic.settings(Input::Demo, super::RATE).unwrap();
@@ -728,7 +848,7 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
     // SAFETY: Readout contains only integers, floats, booleans and arrays.
     let mut out: Readout = unsafe { std::mem::zeroed() };
     // SAFETY: Demo has no file argument.
-    assert!(unsafe { sdr_begin(1, dial(0.4), false, std::ptr::null()) });
+    assert!(unsafe { sdr_begin(1, test_dial(0.4), false, std::ptr::null()) });
     until(&mut out, |r| r.state == 2);
     assert!(sdr_history(15, true));
     until(&mut out, |r| r.available >= 200);
@@ -744,8 +864,8 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
     assert!(!sdr_scan(99900000, 99800000, 1, -40., false));
     assert!(sdr_scan(99800000, 99900000, 100000, 0., false));
     until(&mut out, |r| r.scanning && r.scan_hz == 99800000);
-    assert!(!sdr_adjust(dial(f32::NAN), false));
-    assert!(sdr_adjust(dial(0.), false));
+    assert!(!sdr_adjust(test_dial(f32::NAN), false));
+    assert!(sdr_adjust(test_dial(0.), false));
     assert!(sdr_scan(0, 0, 1, 0., false));
     until(&mut out, |r| r.scanning && r.scan_hz == 99900000);
     assert!(sdr_scan(0, 0, 0, 0., false));
@@ -779,6 +899,8 @@ fn saved_scan_replays_the_actual_offset_even_after_adjustment() -> Result<()> {
         relative: 0,
         secondary_mode: u32::MAX,
         secondary_level: 0.,
+        bandwidth: 0,
+        secondary_bandwidth: 0,
         automatic: false,
         hysteresis: false,
         soft: false,
@@ -918,6 +1040,8 @@ fn aircraft_rate_is_opt_in() {
         relative: 0,
         secondary_mode: u32::MAX,
         secondary_level: 0.,
+        bandwidth: 0,
+        secondary_bandwidth: 0,
         automatic: false,
         hysteresis: false,
         soft: false,
@@ -1029,7 +1153,7 @@ unsafe extern "C" fn sdr_traffic(
         let result = match action {
             0 => {
                 p.board.locate(v.location());
-                serde_json::to_vec(&p.board.scene(&v, w.clamp(1., 10000.), h.clamp(1., 10000.)))
+                serde_json::to_vec(&*p.board.cached(&v, w.clamp(1., 10000.), h.clamp(1., 10000.)))
             }
             1 => serde_json::to_vec(
                 &p.board

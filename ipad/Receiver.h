@@ -9,6 +9,7 @@ typedef struct {
     int32_t gain, relative;
     uint32_t secondary_mode;
     float secondary_level;
+    uint32_t bandwidth, secondary_bandwidth; // Hz. Zero uses the mode default.
     bool automatic, hysteresis, soft;
     uint8_t decoder;
     int16_t dcs;
@@ -43,12 +44,15 @@ typedef struct {
     int32_t gain_limit, suggested;
     uint32_t calls[32];
     uint64_t call_clock;
+    uint64_t call_hz[32];
+    uint8_t activity[512];
 } Readout;
 uint64_t sdr_device(void);
 typedef struct { float snr, clip, gain, messages, aircraft, range_nm; } SignalPoint;
 uint32_t sdr_trend(SignalPoint *points, uint32_t capacity);
 bool sdr_last_call(void);
 bool sdr_call_at(uint64_t stamp);
+void sdr_chart(bool visible);
 bool sdr_weather(void);
 bool sdr_hold(bool hold);
 bool sdr_exclude(const uint32_t *items, uint32_t count);
@@ -59,6 +63,7 @@ bool sdr_image(uint8_t *dest, uint32_t n);
 // Main thread only. Source 0 is USB, 1 demo, 2 a stereo I/Q WAV, 3 rtl_tcp, 4 SDR++ server.
 // For network sources file is a NUL-terminated host:port. UINT32_MAX disables channel 2.
 // States are idle (0), opening (1), running (2) and stopping (3).
+uint32_t sdr_group(const char *lines, float gate, bool speech);
 bool sdr_begin(uint32_t source, Dial dial, bool audio, const char *file);
 bool sdr_begin_at(uint32_t source, Dial dial, bool audio, const char *file, uint32_t ms);
 bool sdr_mark(void);

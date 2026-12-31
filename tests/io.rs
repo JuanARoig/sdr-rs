@@ -23,6 +23,142 @@ fn run(settings: Settings, options: RunOptions) -> Result<Report> {
     }
 }
 #[test]
+fn automatic_squelch_rejects_broadband_steps_without_delaying_am() -> Result<()> {
+    // Raise the broadband floor between read boundaries, then key an AM tone.
+    // Also render the same call against a constant loud background as a timing reference.
+    let dir = std::env::temp_dir().join(format!("sdr-rs-squelch-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let source = dir.join("noise.cu8");
+    let rate = 1_024_000;
+    let mut rng = 73u32;
+    let mut bytes = Vec::new();
+    let mut reference = Vec::new();
+    let start = rate * 3 / 4;
+    let end = rate * 7 / 8;
+    for i in 0..rate {
+        let high = (rate / 4 + 177..rate / 2 + 227).contains(&i) || i >= 5 * rate / 8 + 197;
+        let amp = if !high {
+            4.
+        } else if i < rate / 2 {
+            16.
+        } else {
+            50.
+        };
+        let x = if (start..end).contains(&i) {
+            let t = std::f32::consts::TAU * (i % 2048) as f32 / rate as f32;
+            C::from_polar(0.36 + 0.12 * (1000. * t).sin(), -312500. * t)
+        } else {
+            C::ZERO
+        };
+        for signal in [x.re, x.im] {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            let noise = (rng >> 24) as f32 / 127.5 - 1.;
+            bytes.push((127.5 + amp * noise + signal * 127.5).round() as u8);
+            reference.push((127.5 + 50. * noise + signal * 127.5).round() as u8);
+        }
+    }
+    for group in [false, true] {
+        let mut s = Settings {
+            audio: false,
+            ..Default::default()
+        };
+        s.source.kind = Input::Raw;
+        s.source.format = Format::Cu8;
+        s.source.address = source.to_string_lossy().into_owned();
+        s.source.rate = rate;
+        s.source.center = 119_612_500;
+        s.tuning.center = s.source.center;
+        s.extra.air_voice = true;
+        if group {
+            s.extra.monitor_group =
+                "119.300 CH Tower\n119.200 AM Clearance\n120.025 CH Ground".into();
+        }
+        let v = &mut s.tuning.vfos[0];
+        v.set_mode(Mode::AM);
+        v.auto_squelch = true;
+        v.offset = -312500;
+        let render = |input: &[u8]| -> Result<Vec<i16>> {
+            fs::write(&source, input)?;
+            let audio = dir.join(format!("{group}.wav"));
+            let r = run(
+                s.clone(),
+                RunOptions {
+                    record: Paths {
+                        audio: Some(audio.clone()),
+                        iq: None,
+                    },
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(r.frames, 48000);
+            let pcm = hound::WavReader::open(&audio)?
+                .into_samples::<i16>()
+                .collect::<Result<Vec<_>, _>>()?;
+            fs::remove_file(audio)?;
+            Ok(pcm)
+        };
+        let fixed = render(&reference)?;
+        let stepped = render(&bytes)?;
+        let onset = |samples: &[i16]| {
+            samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|x| x[0].abs_diff(0) > 8)
+                .unwrap()
+        };
+        assert!(
+            stepped[..72000].iter().all(|&x| x == 0),
+            "noise opened group={group}"
+        );
+        let first = onset(&stepped);
+        // Compare the first audible sample to the same call at steady gain.
+        // Bound both runs independently so a block of added latency cannot pass.
+        let limit = if group { 36600 } else { 36480 };
+        assert!(
+            first <= limit && onset(&fixed) <= limit && first.abs_diff(onset(&fixed)) <= 2,
+            "group={group}, stepped={first}, steady={}",
+            onset(&fixed)
+        );
+        assert!(stepped[74000..83000].iter().any(|x| x.abs_diff(0) > 256));
+    }
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn direct_aircraft_and_group_channels_keep_the_signal_meter_live() -> Result<()> {
+    let mut settings = Settings {
+        audio: false,
+        ..Default::default()
+    };
+    settings.extra.monitor_group = "99.940 AM Tower\n100.245 WFM Music".into();
+    settings.extra.group_gate = -32.;
+    let sample = |s| {
+        run(
+            s,
+            RunOptions {
+                seconds: Some(0.125),
+                ..Default::default()
+            },
+        )
+    };
+    let report = sample(settings.clone())?;
+    assert_eq!(report.frames, 6000);
+    assert!(report.levels[0] > -40., "{:?}", report.levels);
+    settings.extra.monitor_group.clear();
+    settings.extra.decoder = sdr_rs::decoder::Kind::Adsb;
+    settings.extra.decoder_vfo = 1;
+    settings.tuning.vfos[0].offset = 0;
+    settings.tuning.vfos[0].set_mode(Mode::RAW);
+    settings.source.rate = 2_000_000;
+    let report = sample(settings)?;
+    assert_eq!(report.frames, 6000);
+    assert!(report.levels[0] > -40., "{:?}", report.levels);
+    Ok(())
+}
+
+#[test]
 fn record_replay_and_refuse_overwrite() -> Result<()> {
     let temp = std::env::temp_dir().join(format!(
         "sdr-rs-test-{}-{:?}",

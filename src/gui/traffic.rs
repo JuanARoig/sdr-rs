@@ -26,6 +26,30 @@ fn input_menu(ui: &mut Ui, label: &'static str, content: impl FnOnce(&mut Ui)) {
         .ui(ui, content);
 }
 
+fn history(ui: &mut Ui, points: &[[f64; 2]], unit: &str) {
+    if points.len() < 2 {
+        return;
+    }
+    let low = points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let high = points
+        .iter()
+        .map(|p| p[1])
+        .fold(f64::NEG_INFINITY, f64::max);
+    ui.small(format!("{low:.0} to {high:.0} {unit} (60 s)"));
+    let (area, p) = ui.allocate_painter(vec2(ui.available_width(), 28.), egui::Sense::hover());
+    let rect = area.rect.shrink(2.);
+    let xy = |v: [f64; 2]| {
+        Pos2::new(
+            rect.right() - rect.width() * (v[0] / 60.) as f32,
+            rect.bottom() - rect.height() * ((v[1] - low) / (high - low).max(0.01)) as f32,
+        )
+    };
+    for pair in points.windows(2) {
+        if pair[0][0] - pair[1][0] <= 6. {
+            p.line_segment([xy(pair[0]), xy(pair[1])], Stroke::new(1.4_f32, GREEN));
+        }
+    }
+}
 impl Display {
     pub fn restart(&mut self) {
         self.board = Board::default();
@@ -42,7 +66,7 @@ impl Display {
         let mapped = self.board.mapped();
         let scene = self
             .board
-            .scene(&self.view, ui.available_width() as f64, 210.);
+            .cached(&self.view, ui.available_width() as f64, 210.);
         ui.small(&scene.summary);
         if mapped {
             self.plot(ui, &scene, 210.);
@@ -165,6 +189,12 @@ impl Display {
         }
         let v = &mut self.view;
         if self.tab == 3 {
+            if self.board.air() {
+                ui.collapsing("Airports and runways",|ui|{
+                    ui.small("One per line. Name, latitude and longitude separated by spaces. Add a second pair for the other runway end.");
+                    ui.add(egui::TextEdit::multiline(&mut v.runways).desired_rows(3).char_limit(4096).hint_text("FIELD 40.12 -90.34"));
+                });
+            }
             ui.heading("Manual receiver location");
             ui.horizontal_wrapped(|ui| {
                 ui.add(
@@ -278,6 +308,25 @@ impl Display {
                 ui.checkbox(&mut v.labels, "Labels");
                 if self.board.air() {
                     input_menu(ui, "Aircraft", |ui| {
+                        ui.horizontal(|ui| {
+                            for (i, s) in ["All", "Airborne", "Ground"].into_iter().enumerate() {
+                                ui.selectable_value(&mut v.phase, i as u8, s);
+                            }
+                        });
+                        ui.checkbox(&mut v.watched_only, "Watched only");
+                        ui.checkbox(&mut v.connected, "Connect history dots");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut v.category)
+                                .desired_width(175.)
+                                .hint_text("Category, e.g. Heavy")
+                                .char_limit(32),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut v.within)
+                                .desired_width(175.)
+                                .hint_text("Within NM of receiver")
+                                .char_limit(8),
+                        );
                         ui.label("Altitude in feet");
                         for (title, field) in [("Min", &mut v.lower), ("Max", &mut v.upper)] {
                             ui.horizontal(|ui| {
@@ -352,9 +401,17 @@ impl Display {
                 }
             });
         }
-        let h = (ui.available_height() - 104.).max(92.);
-        let scene = self.board.scene(v, ui.available_width() as f64, h as f64);
+        let extra = if self.board.air() && !v.selected.is_empty() {
+            90.
+        } else {
+            0.
+        };
+        let h = (ui.available_height() - 104. - extra).max(92.);
+        let scene = self.board.cached(v, ui.available_width() as f64, h as f64);
         ui.small(&scene.summary);
+        if !scene.warning.is_empty() {
+            ui.colored_label(SELECT, &scene.warning);
+        }
         if scene.invalid_limits {
             ui.colored_label(SELECT, "Check the aircraft altitude limits");
         }
@@ -365,12 +422,13 @@ impl Display {
             }
             if scene.receiver {
                 ui.checkbox(&mut v.coverage, "Show maximum range arcs on map");
-                ui.label("Farthest position by direction since location was set");
+                ui.label("Maximum and median distance in NM by direction");
                 let max = scene.range.into_iter().fold(1f64, f64::max);
-                for (name, nm) in SECTORS.iter().zip(scene.range) {
+                for ((name, nm), median) in SECTORS.iter().zip(scene.range).zip(scene.typical) {
+                    let suffix = median.map_or_else(String::new, |n| format!("  median {n:.1}"));
                     ui.add(
                         egui::ProgressBar::new((nm / max) as f32)
-                            .text(format!("{name}  {nm:.1} NM")),
+                            .text(format!("{name}  {nm:.1} NM{suffix}")),
                     );
                 }
                 if ui.button("Export range CSV").clicked() {
@@ -388,7 +446,7 @@ impl Display {
                 if !self.info.is_empty() {
                     ui.small(&self.info);
                 }
-                if ui.button("Reset maxima").clicked() {
+                if ui.button("Reset range").clicked() {
                     self.board.reset_range()
                 }
             }
@@ -438,6 +496,12 @@ impl Display {
             ));
             if let Some(row) = scene.rows.iter().find(|r| r.id == self.view.selected) {
                 ui.label(&row.detail);
+                if scene.air {
+                    ui.columns(2, |cols| {
+                        history(&mut cols[0], &scene.altitudes, "ft");
+                        history(&mut cols[1], &scene.levels, "dBFS");
+                    });
+                }
             }
         }
         close
@@ -471,6 +535,18 @@ impl Display {
             ],
             grid,
         );
+        for field in &scene.fields {
+            let start = pt(field.start);
+            p.circle_filled(start, 2., DIM);
+            p.line_segment([start, pt(field.end)], Stroke::new(3_f32, DIM));
+            p.text(
+                start,
+                Align2::LEFT_BOTTOM,
+                &field.label,
+                FontId::monospace(11.),
+                DIM,
+            );
+        }
         for arc in &scene.coverage {
             p.add(egui::Shape::line(
                 arc.iter().copied().map(pt).collect(),
@@ -503,6 +579,12 @@ impl Display {
             } else {
                 GREEN
             };
+            for &[a, b, c, d, alpha] in &m.links {
+                p.line_segment(
+                    [pt([a, b]), pt([c, d])],
+                    Stroke::new(1.4_f32, color.gamma_multiply(alpha as f32)),
+                );
+            }
             for &point in &m.trail {
                 p.circle_filled(pt(point), 1.5, DIM);
             }

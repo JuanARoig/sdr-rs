@@ -57,7 +57,7 @@
   [
     "desktopScanAttribution",
     "desktop",
-    "fn tools::<impl at src/gui/tools.rs:831:1: 831:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:837:1: 837:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -68,7 +68,7 @@
   [
     "desktopBookmarkAttribution",
     "desktop",
-    "fn tools::<impl at src/gui/tools.rs:831:1: 831:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:837:1: 837:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -145,7 +145,7 @@
   [
     "androidScanAttribution",
     "android",
-    "fn tools::<impl at src/gui/tools.rs:831:1: 831:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:837:1: 837:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -156,7 +156,7 @@
   [
     "androidBookmarkAttribution",
     "android",
-    "fn tools::<impl at src/gui/tools.rs:831:1: 831:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
+    "fn tools::<impl at src/gui/tools.rs:837:1: 837:11>::tools_tick(_1: &mut gui::Radio, _2: &eframe::egui::Context) -> () {",
     [
       59
     ],
@@ -211,7 +211,7 @@
   [
     "desktopCaptureBeforeMix",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:785:1: 785:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:798:1: 798:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -244,7 +244,7 @@
   [
     "androidCaptureBeforeMix",
     "android",
-    "fn dsp::<impl at src/dsp.rs:785:1: 785:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:798:1: 798:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       5
     ],
@@ -322,7 +322,7 @@
   [
     "modeSaveBeforeRecall",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:300:1: 300:9>::set_mode(_1: &mut dsp::Vfo, _2: dsp::Mode) -> () {",
+    "fn dsp::<impl at src/dsp.rs:303:1: 303:9>::set_mode(_1: &mut dsp::Vfo, _2: dsp::Mode) -> () {",
     [
       6
     ],
@@ -387,7 +387,7 @@
   [
     "meteorCorrection",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:1026:1: 1026:12>::push(_1: &mut Meteor, _2: &[rustfft::num_complex::Complex<f32>]) -> std::vec::Vec<u8> {",
+    "fn decoder::<impl at src/decoder.rs:1043:1: 1043:12>::push(_1: &mut Meteor, _2: &[rustfft::num_complex::Complex<f32>]) -> std::vec::Vec<u8> {",
     [
       38
     ],
@@ -500,12 +500,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1654
+      1695
     ],
     [
-      1700,
-      1713,
-      1814
+      1759,
+      1772,
+      1895
     ]
   ],
   [
@@ -536,7 +536,7 @@
   [
     "voiceHeader",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:652:1: 652:12>::link(_1: &mut Speech, _2: LsfFrame) -> std::option::Option<std::string::String> {",
+    "fn decoder::<impl at src/decoder.rs:669:1: 669:12>::link(_1: &mut Speech, _2: LsfFrame) -> std::option::Option<std::string::String> {",
     [
       1
     ],
@@ -548,7 +548,7 @@
   [
     "segmentBeforeVoice",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:652:1: 652:12>::stream(_1: &mut Speech, _2: StreamFrame) -> std::option::Option<std::string::String> {",
+    "fn decoder::<impl at src/decoder.rs:669:1: 669:12>::stream(_1: &mut Speech, _2: StreamFrame) -> std::option::Option<std::string::String> {",
     [
       8
     ],
@@ -583,11 +583,11 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1390,
-      2114
+      1396,
+      2199
     ],
     [
-      1398
+      1404
     ]
   ],
   [
@@ -613,7 +613,7 @@
       79,
       180,
       187,
-      1255
+      1259
     ]
   ],
   [
@@ -621,14 +621,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1799,
-      1906,
-      2078,
-      2131
+      1863,
+      1991,
+      2163,
+      2216
     ],
     [
-      2245,
-      2264
+      2330,
+      2349
     ]
   ],
   [
@@ -636,17 +636,17 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1715,
-      2063
+      1774,
+      2148
     ],
     [
-      2067
+      2152
     ]
   ],
   [
     "passbandBeforeSkipping",
     "desktop",
-    "fn scan::<impl at src/scan.rs:171:1: 171:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
+    "fn scan::<impl at src/scan.rs:220:1: 220:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
     [
       1
     ],
@@ -736,7 +736,7 @@
   [
     "scanValidation",
     "desktop",
-    "fn scan::<impl at src/scan.rs:171:1: 171:13>::new(_1: scan::ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
+    "fn scan::<impl at src/scan.rs:220:1: 220:13>::new(_1: scan::ScanRange, _2: usize, _3: u32, _4: &Tuning, _5: bool) -> std::result::Result<Scanner, anyhow::Error> {",
     [
       0
     ],
@@ -749,12 +749,12 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1856,
-      2053,
-      2058
+      1941,
+      2138,
+      2143
     ],
     [
-      2059
+      2144
     ]
   ],
   [
@@ -823,13 +823,13 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1810,
-      1917,
-      2089,
-      2142
+      1874,
+      2002,
+      2174,
+      2227
     ],
     [
-      2309
+      2394
     ]
   ],
   [
@@ -958,7 +958,7 @@
   [
     "saveBeforeStart",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:540:1: 540:11>::start(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:549:1: 549:11>::start(_1: &mut gui::Radio) -> () {",
     [
       45
     ],
@@ -987,13 +987,14 @@
     [
       220,
       294,
-      462,
-      685,
-      1503,
-      1799,
-      1906,
-      2078,
-      2131
+      463,
+      686,
+      1544,
+      1863,
+      1891,
+      1991,
+      2163,
+      2216
     ]
   ],
   [
@@ -1021,7 +1022,7 @@
   [
     "stopBeforeJoin",
     "desktop",
-    "fn engine::<impl at src/engine.rs:433:1: 433:22>::drop(_1: &mut Session) -> () {",
+    "fn engine::<impl at src/engine.rs:436:1: 436:22>::drop(_1: &mut Session) -> () {",
     [
       0
     ],
@@ -1043,7 +1044,7 @@
   [
     "persistOrder",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:540:1: 540:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:722:23: 722:47}) -> std::result::Result<(), anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:549:1: 549:11>::store::{closure#0}(_1: {closure@src/gui/mod.rs:732:23: 732:47}) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -1098,14 +1099,14 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1547
+      1588
     ],
     [
-      1799,
-      1906,
-      2078,
-      2131,
-      2298
+      1863,
+      1991,
+      2163,
+      2216,
+      2383
     ]
   ],
   [
@@ -1114,10 +1115,10 @@
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
       294,
-      685
+      686
     ],
     [
-      1547
+      1588
     ]
   ],
   [
@@ -1212,10 +1213,10 @@
     "desktop",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1913
+      1998
     ],
     [
-      1925
+      2010
     ]
   ],
   [
@@ -1301,10 +1302,10 @@
     "android",
     "fn engine::run(_1: engine::Settings, _2: RunOptions, _3: std::sync::mpsc::Receiver<engine::Control>, _4: &std::sync::mpsc::Sender<engine::Event>, _5: SyncSender<engine::Display>, _6: std::option::Option<Rig>) -> std::result::Result<engine::Report, anyhow::Error> {",
     [
-      1924
+      2009
     ],
     [
-      1936
+      2021
     ]
   ],
   [
@@ -2117,7 +2118,7 @@
   [
     "desktopCorrectionBeforeMix",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:785:1: 785:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:798:1: 798:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       11
     ],
@@ -2128,7 +2129,7 @@
   [
     "desktopFractionalBank",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:455:1: 455:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
+    "fn dsp::<impl at src/dsp.rs:458:1: 458:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
     [
       13
     ],
@@ -2140,7 +2141,7 @@
   [
     "desktopLookbackWrite",
     "desktop",
-    "fn quality::<impl at src/dsp/quality.rs:410:1: 410:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
+    "fn quality::<impl at src/dsp/quality.rs:430:1: 430:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
     [
       3
     ],
@@ -2218,7 +2219,7 @@
   [
     "desktopActivityDuration",
     "desktop",
-    "fn traffic::<impl at src/traffic.rs:801:1: 801:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
+    "fn traffic::<impl at src/traffic.rs:1091:1: 1091:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
     [
       0
     ],
@@ -2229,7 +2230,7 @@
   [
     "desktopActivityIndex",
     "desktop",
-    "fn traffic::<impl at src/traffic.rs:801:1: 801:10>::timeline(_1: &traffic::Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
+    "fn traffic::<impl at src/traffic.rs:1091:1: 1091:10>::timeline(_1: &traffic::Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
     [
       11
     ],
@@ -2262,26 +2263,27 @@
   [
     "desktopTrackExpiry",
     "desktop",
-    "fn signals::<impl at src/signals.rs:83:1: 83:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
+    "fn signals::<impl at src/signals.rs:86:1: 86:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
     [
       3,
       9,
       13,
-      16,
-      19,
-      25
+      18,
+      21,
+      24,
+      30
     ],
     [
       11,
-      15,
-      18,
-      27
+      20,
+      23,
+      32
     ]
   ],
   [
     "desktopReportBound",
     "desktop",
-    "fn signals::<impl at src/signals.rs:219:1: 219:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
+    "fn signals::<impl at src/signals.rs:237:1: 237:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -2292,18 +2294,18 @@
   [
     "desktopTargetRange",
     "desktop",
-    "fn traffic::<impl at src/traffic.rs:308:1: 308:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
     [
-      51
+      74
     ],
     [
-      53
+      76
     ]
   ],
   [
     "desktopReportFilter",
     "desktop",
-    "fn traffic::<impl at src/traffic.rs:308:1: 308:11>::export(_1: &Board, _2: &str, _3: bool) -> std::vec::Vec<u8> {",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::export(_1: &Board, _2: &str, _3: bool) -> std::vec::Vec<u8> {",
     [
       0
     ],
@@ -2314,7 +2316,7 @@
   [
     "desktopMeteorWidth26",
     "desktop",
-    "fn dsp::<impl at src/dsp.rs:1300:1: 1300:9>::meteor(_1: u32, _2: u32, _3: i32) -> std::result::Result<Tap, anyhow::Error> {",
+    "fn dsp::<impl at src/dsp.rs:1335:1: 1335:9>::meteor(_1: u32, _2: u32, _3: i32) -> std::result::Result<Tap, anyhow::Error> {",
     [
       9
     ],
@@ -2337,9 +2339,11 @@
   [
     "desktopCallSelection26",
     "desktop",
-    "fn monitor::<impl at src/monitor.rs:307:1: 307:11>::select(_1: &Calls, _2: u64, _3: u64, _4: u64) -> std::option::Option<(u32, u64)> {",
+    "fn monitor::<impl at src/monitor.rs:309:1: 309:11>::select(_1: &Calls, _2: u64, _3: u64, _4: u64) -> std::option::Option<(u32, u64)> {",
     [
-      1
+      1,
+      17,
+      23
     ],
     [
       9
@@ -2379,16 +2383,83 @@
     ]
   ],
   [
-    "desktopAirChecksum",
+    "desktopNoiseProbe27",
     "desktop",
-    "fn ads::<impl at src/signals/ads.rs:143:1: 143:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    "fn dsp::<impl at src/dsp.rs:1192:1: 1192:14>::median_power_db(_1: &mut Spectrum) -> f32 {",
     [
-      123,
-      152,
-      180
+      0
     ],
     [
-      184
+      11
+    ]
+  ],
+  [
+    "desktopNoiseLevel27",
+    "desktop",
+    "fn scan::<impl at src/scan.rs:124:1: 124:11>::guard_block(_1: &mut Noise, _2: &[rustfft::num_complex::Complex<f32>], _3: u32) -> () {",
+    [
+      16
+    ],
+    [
+      19
+    ]
+  ],
+  [
+    "desktopGroupCapture27",
+    "desktop",
+    "fn aviation::<impl at src/aviation.rs:101:1: 101:10>::new(_1: &options::Options, _2: &dsp::Vfo, _3: u64, _4: u32, _5: u64) -> std::result::Result<Bank, anyhow::Error> {",
+    [
+      30
+    ],
+    [
+      45
+    ]
+  ],
+  [
+    "desktopSpeechDetection27",
+    "desktop",
+    "fn quality::<impl at src/dsp/quality.rs:383:1: 383:12>::voice(_1: &mut SyncAm, _2: rustfft::num_complex::Complex<f32>, _3: f32) -> f32 {",
+    [
+      0
+    ],
+    [
+      1
+    ]
+  ],
+  [
+    "desktopAircraftCache27",
+    "desktop",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    [
+      8
+    ],
+    [
+      28,
+      30
+    ]
+  ],
+  [
+    "desktopGroupPriority27",
+    "desktop",
+    "fn aviation::<impl at src/aviation.rs:101:1: 101:10>::process(_1: &mut Bank, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>, _4: usize, _5: &Noise, _6: u32) -> () {",
+    [
+      28
+    ],
+    [
+      33
+    ]
+  ],
+  [
+    "desktopAirChecksum",
+    "desktop",
+    "fn ads::<impl at src/signals/ads.rs:292:1: 292:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    [
+      160,
+      190,
+      250
+    ],
+    [
+      254
     ]
   ],
   [
@@ -2405,13 +2476,13 @@
   [
     "desktopTrackLimit",
     "desktop",
-    "fn signals::<impl at src/signals.rs:219:1: 219:13>::record(_1: &mut Signals, _2: Track) -> () {",
+    "fn signals::<impl at src/signals.rs:237:1: 237:13>::record(_1: &mut Signals, _2: Track) -> () {",
     [
-      75,
-      81
+      92,
+      98
     ],
     [
-      85
+      183
     ]
   ],
   [
@@ -2517,7 +2588,7 @@
   [
     "androidCorrectionBeforeMix",
     "android",
-    "fn dsp::<impl at src/dsp.rs:785:1: 785:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:798:1: 798:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>) -> () {",
     [
       11
     ],
@@ -2528,7 +2599,7 @@
   [
     "androidFractionalBank",
     "android",
-    "fn dsp::<impl at src/dsp.rs:455:1: 455:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
+    "fn dsp::<impl at src/dsp.rs:458:1: 458:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
     [
       13
     ],
@@ -2540,7 +2611,7 @@
   [
     "androidLookbackWrite",
     "android",
-    "fn quality::<impl at src/dsp/quality.rs:410:1: 410:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
+    "fn quality::<impl at src/dsp/quality.rs:430:1: 430:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
     [
       3
     ],
@@ -2618,7 +2689,7 @@
   [
     "androidActivityDuration",
     "android",
-    "fn traffic::<impl at src/traffic.rs:801:1: 801:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
+    "fn traffic::<impl at src/traffic.rs:1091:1: 1091:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
     [
       0
     ],
@@ -2629,7 +2700,7 @@
   [
     "androidActivityIndex",
     "android",
-    "fn traffic::<impl at src/traffic.rs:801:1: 801:10>::timeline(_1: &traffic::Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
+    "fn traffic::<impl at src/traffic.rs:1091:1: 1091:10>::timeline(_1: &traffic::Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
     [
       11
     ],
@@ -2662,26 +2733,27 @@
   [
     "androidTrackExpiry",
     "android",
-    "fn signals::<impl at src/signals.rs:83:1: 83:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
+    "fn signals::<impl at src/signals.rs:86:1: 86:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
     [
       3,
       9,
       13,
-      16,
-      19,
-      25
+      18,
+      21,
+      24,
+      30
     ],
     [
       11,
-      15,
-      18,
-      27
+      20,
+      23,
+      32
     ]
   ],
   [
     "androidReportBound",
     "android",
-    "fn signals::<impl at src/signals.rs:219:1: 219:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
+    "fn signals::<impl at src/signals.rs:237:1: 237:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -2692,18 +2764,18 @@
   [
     "androidTargetRange",
     "android",
-    "fn traffic::<impl at src/traffic.rs:308:1: 308:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
     [
-      51
+      74
     ],
     [
-      53
+      76
     ]
   ],
   [
     "androidReportFilter",
     "android",
-    "fn traffic::<impl at src/traffic.rs:308:1: 308:11>::export(_1: &Board, _2: &str, _3: bool) -> std::vec::Vec<u8> {",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::export(_1: &Board, _2: &str, _3: bool) -> std::vec::Vec<u8> {",
     [
       0
     ],
@@ -2714,7 +2786,7 @@
   [
     "androidMeteorWidth26",
     "android",
-    "fn dsp::<impl at src/dsp.rs:1300:1: 1300:9>::meteor(_1: u32, _2: u32, _3: i32) -> std::result::Result<Tap, anyhow::Error> {",
+    "fn dsp::<impl at src/dsp.rs:1335:1: 1335:9>::meteor(_1: u32, _2: u32, _3: i32) -> std::result::Result<Tap, anyhow::Error> {",
     [
       9
     ],
@@ -2737,9 +2809,11 @@
   [
     "androidCallSelection26",
     "android",
-    "fn monitor::<impl at src/monitor.rs:307:1: 307:11>::select(_1: &Calls, _2: u64, _3: u64, _4: u64) -> std::option::Option<(u32, u64)> {",
+    "fn monitor::<impl at src/monitor.rs:309:1: 309:11>::select(_1: &Calls, _2: u64, _3: u64, _4: u64) -> std::option::Option<(u32, u64)> {",
     [
-      1
+      1,
+      17,
+      23
     ],
     [
       9
@@ -2779,16 +2853,83 @@
     ]
   ],
   [
-    "androidAirChecksum",
+    "androidNoiseProbe27",
     "android",
-    "fn ads::<impl at src/signals/ads.rs:143:1: 143:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    "fn dsp::<impl at src/dsp.rs:1192:1: 1192:14>::median_power_db(_1: &mut Spectrum) -> f32 {",
     [
-      123,
-      152,
-      180
+      0
     ],
     [
-      184
+      11
+    ]
+  ],
+  [
+    "androidNoiseLevel27",
+    "android",
+    "fn scan::<impl at src/scan.rs:124:1: 124:11>::guard_block(_1: &mut Noise, _2: &[rustfft::num_complex::Complex<f32>], _3: u32) -> () {",
+    [
+      16
+    ],
+    [
+      19
+    ]
+  ],
+  [
+    "androidGroupCapture27",
+    "android",
+    "fn aviation::<impl at src/aviation.rs:101:1: 101:10>::new(_1: &options::Options, _2: &dsp::Vfo, _3: u64, _4: u32, _5: u64) -> std::result::Result<Bank, anyhow::Error> {",
+    [
+      30
+    ],
+    [
+      45
+    ]
+  ],
+  [
+    "androidSpeechDetection27",
+    "android",
+    "fn quality::<impl at src/dsp/quality.rs:383:1: 383:12>::voice(_1: &mut SyncAm, _2: rustfft::num_complex::Complex<f32>, _3: f32) -> f32 {",
+    [
+      0
+    ],
+    [
+      1
+    ]
+  ],
+  [
+    "androidAircraftCache27",
+    "android",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    [
+      8
+    ],
+    [
+      28,
+      30
+    ]
+  ],
+  [
+    "androidGroupPriority27",
+    "android",
+    "fn aviation::<impl at src/aviation.rs:101:1: 101:10>::process(_1: &mut Bank, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut std::vec::Vec<[f32; 2]>, _4: usize, _5: &Noise, _6: u32) -> () {",
+    [
+      28
+    ],
+    [
+      33
+    ]
+  ],
+  [
+    "androidAirChecksum",
+    "android",
+    "fn ads::<impl at src/signals/ads.rs:292:1: 292:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    [
+      160,
+      190,
+      250
+    ],
+    [
+      254
     ]
   ],
   [
@@ -2805,13 +2946,13 @@
   [
     "androidTrackLimit",
     "android",
-    "fn signals::<impl at src/signals.rs:219:1: 219:13>::record(_1: &mut Signals, _2: Track) -> () {",
+    "fn signals::<impl at src/signals.rs:237:1: 237:13>::record(_1: &mut Signals, _2: Track) -> () {",
     [
-      75,
-      81
+      92,
+      98
     ],
     [
-      85
+      183
     ]
   ],
   [
@@ -2917,7 +3058,7 @@
   [
     "ipadCorrectionBeforeMix",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:785:1: 785:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:798:1: 798:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
     [
       11
     ],
@@ -2928,7 +3069,7 @@
   [
     "ipadFractionalBank",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:455:1: 455:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
+    "fn dsp::<impl at src/dsp.rs:458:1: 458:15>::push(_1: &mut Resampler, _2: rustfft::num_complex::Complex<f32>, _3: impl FnMut(C)) -> () {",
     [
       13
     ],
@@ -2940,7 +3081,7 @@
   [
     "ipadLookbackWrite",
     "ipad",
-    "fn quality::<impl at src/dsp/quality.rs:410:1: 410:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
+    "fn quality::<impl at src/dsp/quality.rs:430:1: 430:10>::step(_1: &mut quality::Gate, _2: rustfft::num_complex::Complex<f32>, _3: bool) -> (rustfft::num_complex::Complex<f32>, bool) {",
     [
       3
     ],
@@ -3018,7 +3159,7 @@
   [
     "ipadActivityDuration",
     "ipad",
-    "fn traffic::<impl at src/traffic.rs:801:1: 801:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
+    "fn traffic::<impl at src/traffic.rs:1091:1: 1091:10>::cell(_1: u64, _2: u32) -> std::option::Option<usize> {",
     [
       0
     ],
@@ -3029,7 +3170,7 @@
   [
     "ipadActivityIndex",
     "ipad",
-    "fn traffic::<impl at src/traffic.rs:801:1: 801:10>::timeline(_1: &Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
+    "fn traffic::<impl at src/traffic.rs:1091:1: 1091:10>::timeline(_1: &Band, _2: u32) -> BTreeMap<u64, [u8; 30]> {",
     [
       11
     ],
@@ -3062,26 +3203,27 @@
   [
     "ipadTrackExpiry",
     "ipad",
-    "fn signals::<impl at src/signals.rs:83:1: 83:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
+    "fn signals::<impl at src/signals.rs:86:1: 86:11>::expire(_1: &mut Track, _2: u64, _3: bool) -> () {",
     [
       3,
       9,
       13,
-      16,
-      19,
-      25
+      18,
+      21,
+      24,
+      30
     ],
     [
       11,
-      15,
-      18,
-      27
+      20,
+      23,
+      32
     ]
   ],
   [
     "ipadReportBound",
     "ipad",
-    "fn signals::<impl at src/signals.rs:219:1: 219:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
+    "fn signals::<impl at src/signals.rs:237:1: 237:13>::log(_1: &mut Signals, _2: std::string::String, _3: &mut std::option::Option<File>) -> std::result::Result<(), anyhow::Error> {",
     [
       10
     ],
@@ -3092,18 +3234,18 @@
   [
     "ipadTargetRange",
     "ipad",
-    "fn traffic::<impl at src/traffic.rs:308:1: 308:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
     [
-      51
+      74
     ],
     [
-      53
+      76
     ]
   ],
   [
     "ipadReportFilter",
     "ipad",
-    "fn traffic::<impl at src/traffic.rs:308:1: 308:11>::export(_1: &Board, _2: &str, _3: bool) -> Vec<u8> {",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::export(_1: &Board, _2: &str, _3: bool) -> Vec<u8> {",
     [
       0
     ],
@@ -3114,7 +3256,7 @@
   [
     "ipadMeteorWidth26",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:1300:1: 1300:9>::meteor(_1: u32, _2: u32, _3: i32) -> std::result::Result<Tap, anyhow::Error> {",
+    "fn dsp::<impl at src/dsp.rs:1335:1: 1335:9>::meteor(_1: u32, _2: u32, _3: i32) -> std::result::Result<Tap, anyhow::Error> {",
     [
       9
     ],
@@ -3137,9 +3279,11 @@
   [
     "ipadCallSelection26",
     "ipad",
-    "fn monitor::<impl at src/monitor.rs:307:1: 307:11>::select(_1: &Calls, _2: u64, _3: u64, _4: u64) -> std::option::Option<(u32, u64)> {",
+    "fn monitor::<impl at src/monitor.rs:309:1: 309:11>::select(_1: &Calls, _2: u64, _3: u64, _4: u64) -> std::option::Option<(u32, u64)> {",
     [
-      1
+      1,
+      17,
+      23
     ],
     [
       9
@@ -3179,16 +3323,83 @@
     ]
   ],
   [
-    "ipadAirChecksum",
+    "ipadNoiseProbe27",
     "ipad",
-    "fn ads::<impl at src/signals/ads.rs:143:1: 143:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    "fn dsp::<impl at src/dsp.rs:1192:1: 1192:14>::median_power_db(_1: &mut Spectrum) -> f32 {",
     [
-      123,
-      152,
-      180
+      0
     ],
     [
-      184
+      11
+    ]
+  ],
+  [
+    "ipadNoiseLevel27",
+    "ipad",
+    "fn scan::<impl at src/scan.rs:124:1: 124:11>::guard_block(_1: &mut Noise, _2: &[rustfft::num_complex::Complex<f32>], _3: u32) -> () {",
+    [
+      16
+    ],
+    [
+      19
+    ]
+  ],
+  [
+    "ipadGroupCapture27",
+    "ipad",
+    "fn aviation::<impl at src/aviation.rs:101:1: 101:10>::new(_1: &options::Options, _2: &dsp::Vfo, _3: u64, _4: u32, _5: u64) -> std::result::Result<Bank, anyhow::Error> {",
+    [
+      30
+    ],
+    [
+      45
+    ]
+  ],
+  [
+    "ipadSpeechDetection27",
+    "ipad",
+    "fn quality::<impl at src/dsp/quality.rs:383:1: 383:12>::voice(_1: &mut SyncAm, _2: rustfft::num_complex::Complex<f32>, _3: f32) -> f32 {",
+    [
+      0
+    ],
+    [
+      1
+    ]
+  ],
+  [
+    "ipadAircraftCache27",
+    "ipad",
+    "fn traffic::<impl at src/traffic.rs:478:1: 478:11>::ingest(_1: &mut Board, _2: Box<Batch>) -> () {",
+    [
+      8
+    ],
+    [
+      28,
+      30
+    ]
+  ],
+  [
+    "ipadGroupPriority27",
+    "ipad",
+    "fn aviation::<impl at src/aviation.rs:101:1: 101:10>::process(_1: &mut Bank, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>, _4: usize, _5: &Noise, _6: u32) -> () {",
+    [
+      28
+    ],
+    [
+      33
+    ]
+  ],
+  [
+    "ipadAirChecksum",
+    "ipad",
+    "fn ads::<impl at src/signals/ads.rs:292:1: 292:9>::push(_1: &mut Air, _2: f32) -> std::option::Option<Track> {",
+    [
+      160,
+      190,
+      250
+    ],
+    [
+      254
     ]
   ],
   [
@@ -3205,13 +3416,13 @@
   [
     "ipadTrackLimit",
     "ipad",
-    "fn signals::<impl at src/signals.rs:219:1: 219:13>::record(_1: &mut Signals, _2: Track) -> () {",
+    "fn signals::<impl at src/signals.rs:237:1: 237:13>::record(_1: &mut Signals, _2: Track) -> () {",
     [
-      75,
-      81
+      92,
+      98
     ],
     [
-      85
+      183
     ]
   ],
   [
@@ -3250,7 +3461,7 @@
   [
     "desktopDecoderBookmark",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:475:1: 475:14>::restore(_1: &gui::Bookmark, _2: &mut engine::Settings, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:484:1: 484:14>::restore(_1: &gui::Bookmark, _2: &mut engine::Settings, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
     [
       7
     ],
@@ -3272,7 +3483,7 @@
   [
     "desktopBookmarkLock",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:540:1: 540:11>::recall(_1: &mut gui::Radio, _2: usize) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:549:1: 549:11>::recall(_1: &mut gui::Radio, _2: usize) -> () {",
     [
       0
     ],
@@ -3283,7 +3494,7 @@
   [
     "desktopPreviousLock",
     "desktop",
-    "fn gui::<impl at src/gui/mod.rs:540:1: 540:11>::previous(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:549:1: 549:11>::previous(_1: &mut gui::Radio) -> () {",
     [
       0
     ],
@@ -3294,7 +3505,7 @@
   [
     "desktopScanExclusions",
     "desktop",
-    "fn scan::<impl at src/scan.rs:171:1: 171:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
+    "fn scan::<impl at src/scan.rs:220:1: 220:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
     [
       34
     ],
@@ -3774,7 +3985,7 @@
   [
     "desktopSpeechPhase",
     "desktop",
-    "fn decoder::<impl at src/decoder.rs:652:1: 652:12>::trace(_1: &Speech) -> std::vec::Vec<f32> {",
+    "fn decoder::<impl at src/decoder.rs:669:1: 669:12>::trace(_1: &Speech) -> std::vec::Vec<f32> {",
     [
       5
     ],
@@ -3798,7 +4009,7 @@
   [
     "androidDecoderBookmark",
     "android",
-    "fn gui::<impl at src/gui/mod.rs:475:1: 475:14>::restore(_1: &gui::Bookmark, _2: &mut engine::Settings, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
+    "fn gui::<impl at src/gui/mod.rs:484:1: 484:14>::restore(_1: &gui::Bookmark, _2: &mut engine::Settings, _3: usize) -> std::result::Result<u32, anyhow::Error> {",
     [
       7
     ],
@@ -3820,7 +4031,7 @@
   [
     "androidBookmarkLock",
     "android",
-    "fn gui::<impl at src/gui/mod.rs:540:1: 540:11>::recall(_1: &mut gui::Radio, _2: usize) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:549:1: 549:11>::recall(_1: &mut gui::Radio, _2: usize) -> () {",
     [
       0
     ],
@@ -3831,7 +4042,7 @@
   [
     "androidPreviousLock",
     "android",
-    "fn gui::<impl at src/gui/mod.rs:540:1: 540:11>::previous(_1: &mut gui::Radio) -> () {",
+    "fn gui::<impl at src/gui/mod.rs:549:1: 549:11>::previous(_1: &mut gui::Radio) -> () {",
     [
       0
     ],
@@ -3842,7 +4053,7 @@
   [
     "androidScanExclusions",
     "android",
-    "fn scan::<impl at src/scan.rs:171:1: 171:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
+    "fn scan::<impl at src/scan.rs:220:1: 220:13>::search(_1: &mut Scanner, _2: &[f32], _3: &Tuning, _4: u32) -> () {",
     [
       34
     ],
@@ -4322,7 +4533,7 @@
   [
     "androidSpeechPhase",
     "android",
-    "fn decoder::<impl at src/decoder.rs:652:1: 652:12>::trace(_1: &Speech) -> std::vec::Vec<f32> {",
+    "fn decoder::<impl at src/decoder.rs:669:1: 669:12>::trace(_1: &Speech) -> std::vec::Vec<f32> {",
     [
       5
     ],
@@ -4369,36 +4580,36 @@
   [
     "ipadReceiverBeforeStart",
     "ipad",
-    "fn sdr_begin_at::{closure#0}(_1: {closure@src/ipad/app.rs:219:11: 219:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
+    "fn sdr_begin_at::{closure#0}(_1: {closure@src/ipad/app.rs:259:11: 259:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
     [
       55
     ],
     [
-      84
+      105
     ]
   ],
   [
     "ipadReceiverBeforeAdjustment",
     "ipad",
-    "fn sdr_adjust::{closure#0}(_1: {closure@src/ipad/app.rs:295:11: 295:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
+    "fn sdr_adjust::{closure#0}(_1: {closure@src/ipad/app.rs:355:11: 355:14}, _2: &mut app::Panel) -> std::result::Result<(), anyhow::Error> {",
     [
       4
     ],
     [
-      10,
-      14,
-      18
+      15,
+      19,
+      23
     ]
   ],
   [
     "ipadSettingsFromReceiver",
     "ipad",
-    "fn app::<impl at src/ipad/app.rs:81:1: 81:10>::settings(_1: &app::Dial, _2: source::Input, _3: u32) -> std::result::Result<Settings, anyhow::Error> {",
+    "fn app::<impl at src/ipad/app.rs:87:1: 87:10>::settings(_1: &app::Dial, _2: source::Input, _3: u32) -> std::result::Result<Settings, anyhow::Error> {",
     [
       23
     ],
     [
-      129
+      136
     ]
   ],
   [
@@ -4536,7 +4747,7 @@
   [
     "ipadCaptureBeforeMix",
     "ipad",
-    "fn dsp::<impl at src/dsp.rs:785:1: 785:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
+    "fn dsp::<impl at src/dsp.rs:798:1: 798:13>::process(_1: &mut Channel, _2: &[rustfft::num_complex::Complex<f32>], _3: &mut Vec<[f32; 2]>) -> () {",
     [
       5
     ],

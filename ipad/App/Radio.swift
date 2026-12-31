@@ -13,6 +13,30 @@ struct SDRApp: App {
 final class Receiver: ObservableObject {
   static let modes = ["NFM", "WFM", "AM", "USB", "LSB", "DSB", "CW", "RAW"]
   static let widths = [12500, 180000, 10000, 2700, 2700, 5400, 500, 40000]
+  @Published private var primaryWidths = Receiver.widths
+  @Published private var secondWidths = Receiver.widths
+  var bandwidth: Int {
+    decoder == 0 && !scanning && !groupEnabled ? primaryWidths[mode] : Self.widths[mode]
+  }
+  var secondaryBandwidth: Int { secondWidths[secondaryMode] }
+  var canResize: Bool {
+    !locked && !reconnecting && !scanning && decoder == 0 && !groupEnabled && (state == 0 || state == 2)
+  }
+
+  func recallWidth(_ value: Int?) {
+    primaryWidths[mode] = value ?? Self.widths[mode]
+  }
+
+  func setWidth(_ value: Int, secondChannel: Bool = false) {
+    guard canResize, ChannelWidth.range(secondChannel ? secondaryMode : mode).contains(value) else { return }
+    let old = secondChannel ? secondaryBandwidth : bandwidth
+    guard value != old else { return }
+    if secondChannel { secondWidths[secondaryMode] = value } else { primaryWidths[mode] = value }
+    if active && !sdr_adjust(dial, false) {
+      if secondChannel { secondWidths[secondaryMode] = old } else { primaryWidths[mode] = old }
+    }
+  }
+
   @Published var mode = 1
   @Published var source = 0
   @Published var address = ""
@@ -83,7 +107,7 @@ final class Receiver: ObservableObject {
   @Published var diagnostic = ""
   var reconnecting: Bool { retry.time != nil }
   var tunable: Bool {
-    RadioLibrary.canTune(source: source, locked: locked, scanning: scanning, reconnecting: reconnecting)
+    !(groupEnabled && active) && RadioLibrary.canTune(source: source, locked: locked, scanning: scanning, reconnecting: reconnecting)
   }
   @Published var hz = 99_900_000
   @Published var volume = 0.45
@@ -94,6 +118,18 @@ final class Receiver: ObservableObject {
   @Published var adaptiveBuffer = false
   @Published var priority = false
   var callClock: UInt64 = 0
+  @Published var groupEnabled = false
+  @Published var groupText = ""
+  @Published var groupGate = -55.0
+  @Published var airVoice = false
+  @Published var groupActivity = ""
+  var callFrequencies: [UInt64] = []
+  func callLabel(_ age: UInt64) -> String {
+    let time = String(format: "%.1f s ago", Double(age)/1000)
+    guard let i = calls.firstIndex(of: UInt32(clamping: age)), callFrequencies.indices.contains(i),
+          callFrequencies[i] > 0 else { return time }
+    return String(format: "%.6f MHz  ", Double(callFrequencies[i])/1e6) + time
+  }
   @Published var calls: [UInt32] = []
   @Published var historyPoints: [SignalPoint] = []
   var historyVisible = false
@@ -149,7 +185,9 @@ final class Receiver: ObservableObject {
   var dial: Dial {
     Dial(hz: UInt32(hz), mode: UInt32(mode), replay_center: UInt32(center), volume: muted ? 0 : Float(volume), gain: Int32(gain),
          relative: Int32(secondaryOffset), secondary_mode: second ? UInt32(secondaryMode) : UInt32.max,
-         secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder, dcs: dcs,
+         secondary_level: muted ? 0 : Float(secondaryVolume),
+         bandwidth: UInt32(bandwidth), secondary_bandwidth: UInt32(secondaryBandwidth),
+         automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder, dcs: dcs,
          sync_am: synchronousAM, notch: notch, afc: afc, reduction: UInt8(reduction),
          auto_nr: autoReduction, usb_rate: UInt32(usbRate), direct: UInt32(direct),
          ppm: Int32(ppm), digital_agc: digitalAGC, adjacent: adjacent, multipath: multipath, adaptive_buffer: adaptiveBuffer, priority: priority)
@@ -170,11 +208,22 @@ final class Receiver: ObservableObject {
       return
     }
     guard !active else { return }
+    groupActivity = ""
+    let group = groupEnabled && replay == nil
+    let input = group ? groupText : ""
+    let middle = input.withCString { sdr_group($0, Float(groupGate), airVoice) }
+    if group {
+      guard !second, decoder == 0, direct == 0, middle > 0 else {
+        message = "Enter up to six group channels. Turn off second channel, decoder and direct sampling."
+        return
+      }
+      hz = Int(middle)
+    }
     data = Readout()
     gainLimit = -1
     calls = []; historyPoints = []; trendSecond = nil; suggested = -1
     decoded = ""; plot = nil; hadScan = false; held = false; weather = false
-    center = replayCenter ?? Int(sdr_capture_center(UInt32(hz), source == 0 && direct != 0))
+    center = group ? hz : replayCenter ?? Int(sdr_capture_center(UInt32(hz), source == 0 && direct != 0))
     delay = 0
     paused = false
     preview = 0
@@ -234,7 +283,7 @@ final class Receiver: ObservableObject {
   }
 
   func tune(_ newHz: Int, origin: Int? = nil) {
-    guard !locked else { return }
+    guard !locked, !(groupEnabled && active) else { return }
     let hf = source == 0 && direct != 0
     guard (hf ? 500_000...28_800_000 : 24_000_000...1_766_000_000).contains(newHz) else {
       message = hf ? "Tune between 0.5 and 28.8 MHz." : "Tune between 24 and 1766 MHz."
@@ -325,6 +374,11 @@ final class Receiver: ObservableObject {
       let stats = "Near full scale \(data.clipped)   Slow reads \(data.stalls)   Lost I/Q \(data.lost)\nMissing audio \(data.missing)   Dropped \(data.dropped)"
       let completed = withUnsafeBytes(of: &data.calls) { Array($0.bindMemory(to: UInt32.self).prefix(while: { $0 > 0 })) }
       callClock = data.call_clock
+      if !completed.isEmpty { callFrequencies = withUnsafeBytes(of: &data.call_hz) { Array($0.bindMemory(to: UInt64.self).prefix(completed.count)) } }
+      if groupEnabled {
+        let status = withUnsafeBytes(of: &data.activity) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+        if status != groupActivity { groupActivity = status }
+      }
       if !calls.isEmpty || !completed.isEmpty { calls = completed }
       if historyVisible && trendSecond != data.samples / UInt64(max(sampleRate, 1)) {
         trendSecond = data.samples / UInt64(max(sampleRate, 1))
@@ -383,16 +437,149 @@ final class Receiver: ObservableObject {
   }
 }
 
+private struct WidthControl: View {
+  let mode: Int
+  let width: Int
+  let apply: (Int) -> Void
+  @State private var presented = false
+  @State private var typed = ""
+  @State private var preview: Int?
+  @FocusState private var entering: Bool
+  private var limits: ClosedRange<Int> { ChannelWidth.range(mode) }
+
+  private var valid: Int? {
+    guard let v = Int(typed), limits.contains(v) else { return nil }
+    return v
+  }
+
+  private func commit(_ value: Int) {
+    entering = false
+    let bounded = min(limits.upperBound, max(limits.lowerBound, value))
+    apply(bounded)
+    typed = String(bounded)
+    preview = nil
+  }
+
+  // Use the finger position even on a fast drag. Only the release changes the DSP filter.
+  private var slider: some View {
+    GeometryReader { frame in
+      let length = max(1, frame.size.width - 30)
+      let fraction = Double((preview ?? width) - limits.lowerBound) / Double(limits.upperBound - limits.lowerBound)
+      ZStack(alignment: .leading) {
+        Capsule().fill(.secondary.opacity(0.3)).frame(height: 6)
+        Capsule().fill(.tint).frame(width: length * fraction + 15, height: 6)
+        Circle().fill(.white).frame(width: 30, height: 30).shadow(color: .black.opacity(0.3), radius: 2)
+          .offset(x: length * fraction)
+      }
+      .frame(height: 44)
+      .contentShape(Rectangle())
+      .gesture(DragGesture(minimumDistance: 0)
+        .onChanged { value in
+          let hz = ChannelWidth.slider(mode, fraction: (value.location.x - 15) / length)
+          preview = hz
+          typed = String(hz)
+        }
+        .onEnded { value in
+          commit(ChannelWidth.slider(mode, fraction: (value.location.x - 15) / length))
+        })
+    }
+    .frame(height: 44)
+    .accessibilityRepresentation {
+      Slider(value: Binding(get: { Double(width) }, set: { commit(Int($0.rounded())) }),
+             in: Double(limits.lowerBound)...Double(limits.upperBound))
+      .accessibilityLabel("Filter bandwidth")
+      .accessibilityValue(ChannelWidth.label(preview ?? width))
+    }
+  }
+
+  var body: some View {
+    Button("Bandwidth \(ChannelWidth.label(width))") {
+      typed = String(width)
+      preview = nil
+      presented = true
+    }
+    .monospacedDigit().fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+    .popover(isPresented: $presented) {
+      VStack(alignment: .leading, spacing: 14) {
+        HStack {
+          Text("\(Receiver.modes[mode]) bandwidth").font(.headline)
+          Spacer()
+          Button("Done") {
+            if let value = valid { commit(value); presented = false }
+          }.buttonStyle(.borderedProminent).disabled(valid == nil)
+        }
+        HStack {
+          TextField("Bandwidth in Hz", text: $typed).textFieldStyle(.roundedBorder)
+            .keyboardType(.numbersAndPunctuation).monospacedDigit()
+            .focused($entering).submitLabel(.done)
+            .onSubmit { if let value = valid { commit(value) } }
+          Text("Hz")
+        }
+        if valid == nil {
+          Text("Enter \(limits.lowerBound) to \(limits.upperBound) Hz").font(.caption)
+        }
+        slider
+        HStack {
+          Stepper(ChannelWidth.label(preview ?? width), onIncrement: { commit(width + ChannelWidth.step(mode)) },
+                  onDecrement: { commit(width - ChannelWidth.step(mode)) })
+        }
+        Button("Reset to \(ChannelWidth.label(Receiver.widths[mode]))") { commit(Receiver.widths[mode]) }
+      }
+      .padding().frame(width: 320)
+      .presentationCompactAdaptation(.popover)
+      .onChange(of: width) { typed = String(width) }
+    }
+  }
+}
+
 struct ReceiverView: View {
   @StateObject private var rx = Receiver()
   @Environment(\.scenePhase) private var phase
   @State private var edit = false
   @State private var input = ""
   @State private var step = 100000
+  @State private var graphWidth: Int?
   @State private var showHelp = false
   @State private var showTraffic = false
   @State private var showBand = false
   @State private var tracking = TrafficOptions()
+  @State private var groupName = ""
+  @AppStorage("channelGroups") private var groupList = Data()
+  private var channelGroups: [String:String] { (try? JSONDecoder().decode([String:String].self, from: groupList)) ?? [:] }
+  private var groupPanel: some View {
+    DisclosureGroup("Airband and channel groups") {
+      Toggle("AM speech filter and longer squelch hold", isOn: $rx.airVoice)
+      Toggle("Monitor group instead of first channel", isOn: $rx.groupEnabled)
+      if rx.groupEnabled {
+        Text("One frequency per line, up to six within the same capture. Use MHz and AM, CH, NFM or WFM. CH accepts 8.33 and 25 kHz aviation designators. AM interrupts FM.").font(.caption)
+        Text("118.100 AM Tower\n118.350 AM Ground").font(.caption.monospaced())
+        TextEditor(text: $rx.groupText).frame(minHeight: 96).autocorrectionDisabled()
+          .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary)).accessibilityLabel("Group frequencies")
+        TextField("Airport or group", text: $groupName)
+        HStack {
+          Menu("Load") {
+            ForEach(channelGroups.keys.sorted(), id: \.self) { key in
+              Button(key) { groupName = key; rx.groupText = channelGroups[key] ?? "" }
+            }
+          }.disabled(channelGroups.isEmpty)
+          Button("Save") {
+            var list = channelGroups
+            list[groupName] = rx.groupText
+            if let encoded = try? JSONEncoder().encode(list) { groupList = encoded }
+          }.disabled(groupName.isEmpty || groupName.count > 48 || rx.groupText.isEmpty || rx.groupText.utf8.count > 2048 || (channelGroups.count >= 64 && channelGroups[groupName] == nil))
+          Button("Remove") {
+            var list = channelGroups
+            list.removeValue(forKey: groupName)
+            if let encoded = try? JSONEncoder().encode(list) { groupList = encoded }
+          }.disabled(channelGroups[groupName] == nil)
+        }.buttonStyle(.bordered)
+        if !rx.automatic {
+          LabeledContent("Group gate", value: "\(Int(rx.groupGate)) dBFS")
+          Slider(value: $rx.groupGate, in: -119...0, step: 1)
+        }
+      }
+    }.disabled(rx.active)
+  }
   @AppStorage("plan") private var plan = 7
   @AppStorage("timestamps") private var timestamps = false
   @AppStorage("measure") private var measure = false
@@ -426,8 +613,8 @@ struct ReceiverView: View {
         .textFieldStyle(.roundedBorder).disabled(rx.active)
     }
     ViewThatFits {
-      HStack { tuning; Spacer(); stepChoice }
-      VStack { tuning; stepChoice }
+      HStack { tuning; Spacer(); widthChoice; stepChoice }
+      VStack { tuning; HStack { widthChoice; Spacer(); stepChoice } }
     }
     modes.disabled(rx.scanning)
     if let previous = rx.previous {
@@ -437,7 +624,8 @@ struct ReceiverView: View {
   }
 
   private var spectrum: some View {
-    Spectrum(trace: rx.trace, hz: rx.hz, mode: rx.mode, bandwidth: Receiver.widths[rx.mode],
+    Spectrum(trace: rx.trace, hz: rx.hz, mode: rx.mode, bandwidth: rx.bandwidth,
+      resize: rx.canResize ? { rx.setWidth($0) } : nil, draft: $graphWidth,
       step: step, rate: rx.sampleRate, second: rx.second ? rx.secondaryOffset : nil,
       capture: rx.active ? rx.center : Int(sdr_capture_center(UInt32(rx.hz), rx.source == 0 && rx.direct != 0)),
       calls: rewindWaterfall && history > 0 && rx.state == 2 ? rx.calls : [],
@@ -558,7 +746,7 @@ struct ReceiverView: View {
       }.disabled(rx.active || rx.locked || rx.reconnecting)
       .onChange(of: rx.decoder) { _, id in
         rx.decoded = ""; rx.plot = nil
-        if id != 0 { rx.direct = 0; rx.mode = 0 }
+        if id != 0 { rx.groupEnabled = false; rx.direct = 0; rx.mode = 0 }
         if id == 1 { rx.tune(1_090_000_000) }
         if id == 7 { rx.tune(978_000_000) }
         if id == 8 || id == 11 { rx.mode = 2 }
@@ -578,6 +766,7 @@ struct ReceiverView: View {
         }.disabled(rx.scanning)
       }
       if rx.mode != 7 && rx.decoder == 0 {
+        groupPanel
         DisclosureGroup("Signal processing") {
           Toggle("Reject adjacent carrier (experimental)", isOn: $rx.adjacent).onChange(of: rx.adjacent) { rx.adjust() }
           if rx.mode == 1 {
@@ -678,7 +867,8 @@ struct ReceiverView: View {
               Image(decorative: plot, scale: 1).resizable().scaledToFit().frame(height: 240)
             }
             if !rx.decoded.isEmpty { Text(rx.decoded).font(.callout.monospacedDigit()).textSelection(.enabled) }
-            secondaryControls.disabled(rx.scanning)
+            if rx.active && !rx.groupActivity.isEmpty { Text(rx.groupActivity).font(.caption.monospacedDigit()) }
+            secondaryControls.disabled(rx.scanning || rx.groupEnabled)
             stats
             spectrum.frame(height: max(230, area.size.height - (area.size.width > 620 ? 356 : 460)))
             gainChoice.disabled(rx.scanning)
@@ -773,6 +963,7 @@ struct ReceiverView: View {
         }
         Button("Cancel", role: .cancel) {}
       }
+      .onChange(of: showTraffic) { _, visible in sdr_chart(visible) }
       .fullScreenCover(isPresented: $showTraffic) { TrafficPanel(options: $tracking, weather: rx.decoder == 2, rx: rx) }
       .sheet(isPresented: $showBand) { OccupancyPanel() }
       .sheet(isPresented: $showHelp) { help }
@@ -840,7 +1031,7 @@ struct ReceiverView: View {
           Menu("Recent transmissions") {
             let now = rx.callClock
             ForEach(rx.calls.map { now - min(now, UInt64($0)) }, id: \.self) { start in
-              Button(String(format: "Replay %.1f s ago", Double(now - start)/1000)) {
+              Button(rx.callLabel(now - start)) {
                 _ = sdr_call_at(start)
                 showReplay = false
               }
@@ -956,6 +1147,9 @@ struct ReceiverView: View {
         Picker("Channel 2 mode", selection: $rx.secondaryMode) {
           ForEach(Receiver.modes.indices, id: \.self) { i in Text(Receiver.modes[i]).tag(i) }
         }.pickerStyle(.segmented)
+        WidthControl(mode: rx.secondaryMode, width: rx.secondaryBandwidth) {
+          rx.setWidth($0, secondChannel: true)
+        }.disabled(!rx.canResize)
         Stepper("Offset \(rx.secondaryOffset) Hz", value: $rx.secondaryOffset, in: -650000...150000, step: step)
         Slider(value: Binding(get: { Double(rx.secondaryOffset) }, set: { rx.secondaryOffset = Int($0) }),
                in: -650000...150000, step: 1000)
@@ -991,11 +1185,18 @@ struct ReceiverView: View {
     }.buttonStyle(.bordered).disabled(!rx.tunable)
   }
 
+  @ViewBuilder private var widthChoice: some View {
+    if rx.decoder == 0 && !rx.groupEnabled {
+      WidthControl(mode: rx.mode, width: graphWidth ?? rx.bandwidth) { rx.setWidth($0) }
+        .disabled(!rx.canResize)
+    }
+  }
+
   private var stepChoice: some View {
     Picker("Step", selection: $step) {
       ForEach([100, 1000, 5000, 12500, 25000, 50000, 100000, 200000, 1_000_000], id: \.self) {
         value in
-        Text(value == 100 ? "100 Hz" : "\(Double(value)/1000,format:.number) kHz").tag(value)
+        Text("Step \(ChannelWidth.label(value))").tag(value)
       }
     }.disabled(!rx.tunable)
   }

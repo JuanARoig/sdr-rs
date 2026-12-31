@@ -5,7 +5,7 @@ mod martin;
 pub(crate) mod packet;
 mod robot;
 pub(crate) mod same;
-mod uat;
+pub(crate) mod uat;
 use crate::decoder::{Kind, Update};
 use rustfft::num_complex::Complex32 as C;
 use std::{collections::VecDeque, fs::File, io::Write};
@@ -58,11 +58,14 @@ pub(crate) struct Track {
     pub source: &'static str,
     pub db: Option<f32>,
     pub repaired: bool,
+    pub clean_at: Option<u64>,
     pub quality: String,
     pub quality_at: u64,
     pub vessel: String,
     pub alt: String,
     pub status: String,
+    pub intent: Option<String>,
+    pub intent_at: u64,
     pub ground: bool,
     pub airborne: bool,
     pub surface: Option<(u32, u32, bool)>,
@@ -111,6 +114,7 @@ impl Track {
             &self.motion,
             &climb,
             &self.status,
+            self.intent.as_deref().unwrap_or_default(),
             &p,
         ]
         .into_iter()
@@ -124,11 +128,15 @@ impl Track {
             self.pos = None;
             self.surface = None;
             self.ground = false;
+            self.airborne = false;
             self.trail.clear()
         }
         if !fresh(now, self.alt_time, if air { 30000 } else { 900000 }) {
             self.alt.clear();
             self.feet = None;
+        }
+        if !fresh(now, self.intent_at, 15000) {
+            self.intent = None;
         }
         if !fresh(now, self.quality_at, 30000) {
             self.quality.clear();
@@ -210,11 +218,21 @@ pub struct Signals {
     prev: C,
     time: u64,
     rate: u32,
-    tracks: VecDeque<Track>,
+    // Move a pointer rather than every string and trail when changing recency.
+    tracks: VecDeque<Box<Track>>,
     last: u64,
     valid: u64,
+    fixes: u64,
     unique: std::collections::BTreeSet<String>,
     pending: VecDeque<Report>,
+}
+// Full chunks lower to interleaved SIMD loads and vector multiply/add
+// on arm64 and x86_64. Retain scalar ordering (no fused rounding).
+fn powers(block: &[C], dst: &mut [f32]) {
+    assert_eq!(block.len(), dst.len());
+    for (x, y) in block.iter().zip(dst) {
+        *y = x.re * x.re + x.im * x.im;
+    }
 }
 impl Signals {
     pub fn new(kind: Kind, rate: u32) -> Self {
@@ -238,6 +256,7 @@ impl Signals {
             tracks: Default::default(),
             last: 0,
             valid: 0,
+            fixes: 0,
             unique: Default::default(),
             pending: Default::default(),
         }
@@ -257,8 +276,12 @@ impl Signals {
     fn record(&mut self, mut t: Track) {
         let air = matches!(self.kind, Kind::Adsb | Kind::Uat);
         let now = self.now();
-        if self.unique.len() < 4096 {
+        if self.unique.len() < 4096 && !self.unique.contains(&t.id) {
             self.unique.insert(t.id.clone());
+        }
+        if !t.repaired {
+            t.clean_at = Some(now);
+            self.fixes += u64::from(t.pos.is_some());
         }
         t.at = now;
         t.fix = now;
@@ -266,10 +289,17 @@ impl Signals {
         t.alt_time = now;
         t.climb_time = now;
         t.status_time = now;
+        t.intent_at = now;
         t.quality_at = now;
-        if let Some(i) = self.tracks.iter().position(|q| q.id == t.id) {
-            let mut old = self.tracks.remove(i).unwrap();
+        let mut slot = self
+            .tracks
+            .iter()
+            .position(|q| q.id == t.id)
+            .and_then(|i| self.tracks.remove(i));
+        if let Some(prev) = &mut slot {
+            let mut old = std::mem::take(&mut **prev);
             old.expire(now, air);
+            t.clean_at = t.clean_at.or(old.clean_at);
             if t.category.is_empty() {
                 t.category = old.category;
             }
@@ -289,6 +319,10 @@ impl Signals {
             }
             // A transition between surface and airborne cannot inherit a fix or motion.
             let change = t.ground && !old.ground || t.airborne && old.ground;
+            if !change && t.intent.is_none() {
+                t.intent = old.intent;
+                t.intent_at = old.intent_at;
+            }
             if change {
                 old.pos = None;
                 old.surface = None;
@@ -314,6 +348,7 @@ impl Signals {
             if t.pos.is_none() && !t.ground {
                 t.surface = old.surface;
                 t.ground = old.ground;
+                t.airborne |= old.airborne && !t.ground;
                 t.pos = old.pos;
                 t.fix = old.fix;
             } else if let Some(p) = old.pos
@@ -329,9 +364,11 @@ impl Signals {
             }
         }
         if self.tracks.len() >= 128 {
-            self.tracks.pop_back();
+            slot = self.tracks.pop_back();
         }
-        self.tracks.push_front(t);
+        let mut slot = slot.unwrap_or_default();
+        *slot = t;
+        self.tracks.push_front(slot);
     }
     fn log(&mut self, message: String, file: &mut Option<File>) -> anyhow::Result<()> {
         if let Some(f) = file {
@@ -356,55 +393,73 @@ impl Signals {
             other.tap.process(iq, &mut other.buf);
         }
         let mut update = None;
-        for (i, &x) in buf.iter().enumerate() {
-            self.time += 1;
-            let t = match &mut self.rx {
-                Reader::Acars(a) => a.push(x.norm()),
-                Reader::Air(air) => air.push(x.norm_sqr()),
-                rx => {
-                    let audio = (x * self.prev.conj()).arg();
-                    self.prev = x;
-                    match rx {
-                        Reader::Uat(u) => u.push(audio),
-                        Reader::Acars(_) => unreachable!(),
-                        Reader::Martin(m) => {
-                            if let Some(u) = m.push(audio, self.kind == Kind::MartinM2, file)? {
-                                update = Some(u)
-                            }
-                            None
-                        }
-                        Reader::Weather(w) => {
-                            if let Some(m) = w.push(audio) {
-                                self.log(m, file)?;
-                            }
-                            None
-                        }
-                        Reader::Robot(r) => {
-                            if let Some(u) = r.push(audio, file)? {
-                                update = Some(u)
-                            }
-                            None
-                        }
-                        Reader::Packet(p) => p.push(audio),
-                        Reader::Air(_) => unreachable!(),
+        if matches!(self.rx, Reader::Air(_)) {
+            let mut power = [0.; 1024];
+            for chunk in buf.chunks(power.len()) {
+                let slice = &mut power[..chunk.len()];
+                powers(chunk, slice);
+                for &p in slice.iter() {
+                    self.time += 1;
+                    let Reader::Air(air) = &mut self.rx else {
+                        unreachable!()
+                    };
+                    if let Some(t) = air.push(p) {
+                        self.record(t);
+                        self.log(self.tracks[0].text(), file)?;
                     }
                 }
-            };
-            if let Some(mut t) = t {
-                if self.kind == Kind::AisDual {
-                    t.source = if self.main_b { "AIS B" } else { "AIS A" };
-                }
-                self.record(t);
-                self.log(self.tracks[0].text(), file)?;
             }
-            if let Some(other) = &mut self.other {
-                let y = other.buf[i];
-                let audio = (y * other.prev.conj()).arg();
-                other.prev = y;
-                if let Some(mut t) = other.packet.push(audio) {
-                    t.source = if self.main_b { "AIS A" } else { "AIS B" };
+        } else {
+            for (i, &x) in buf.iter().enumerate() {
+                self.time += 1;
+                let t = match &mut self.rx {
+                    Reader::Acars(a) => a.push(x.norm()),
+                    Reader::Air(_) => unreachable!(),
+                    rx => {
+                        let audio = (x * self.prev.conj()).arg();
+                        self.prev = x;
+                        match rx {
+                            Reader::Uat(u) => u.push(audio),
+                            Reader::Acars(_) => unreachable!(),
+                            Reader::Martin(m) => {
+                                if let Some(u) = m.push(audio, self.kind == Kind::MartinM2, file)? {
+                                    update = Some(u)
+                                }
+                                None
+                            }
+                            Reader::Weather(w) => {
+                                if let Some(m) = w.push(audio) {
+                                    self.log(m, file)?;
+                                }
+                                None
+                            }
+                            Reader::Robot(r) => {
+                                if let Some(u) = r.push(audio, file)? {
+                                    update = Some(u)
+                                }
+                                None
+                            }
+                            Reader::Packet(p) => p.push(audio),
+                            Reader::Air(_) => unreachable!(),
+                        }
+                    }
+                };
+                if let Some(mut t) = t {
+                    if self.kind == Kind::AisDual {
+                        t.source = if self.main_b { "AIS B" } else { "AIS A" };
+                    }
                     self.record(t);
                     self.log(self.tracks[0].text(), file)?;
+                }
+                if let Some(other) = &mut self.other {
+                    let y = other.buf[i];
+                    let audio = (y * other.prev.conj()).arg();
+                    other.prev = y;
+                    if let Some(mut t) = other.packet.push(audio) {
+                        t.source = if self.main_b { "AIS A" } else { "AIS B" };
+                        self.record(t);
+                        self.log(self.tracks[0].text(), file)?;
+                    }
                 }
             }
         }
@@ -425,12 +480,20 @@ impl Signals {
         }
         Ok(Some(self.snapshot()))
     }
-    pub(crate) fn air_metrics(&self) -> Option<(u64, Option<f32>)> {
+    pub(crate) fn air_metrics(&self) -> Option<crate::mobile::AirWindow> {
         if let Reader::Air(a) = &self.rx {
-            Some((
-                self.valid.saturating_sub(a.corrected),
-                self.tracks.front().and_then(|t| t.db),
-            ))
+            let now = self.now();
+            Some(crate::mobile::AirWindow {
+                clean: self.valid.saturating_sub(a.corrected),
+                power: self.tracks.front().and_then(|t| t.db),
+                fixes: self.fixes,
+                aircraft: self
+                    .tracks
+                    .iter()
+                    .take_while(|t| fresh(now, t.at, 4000))
+                    .filter(|t| t.clean_at.is_some_and(|v| fresh(now, v, 4000)))
+                    .count() as u64,
+            })
         } else {
             None
         }
@@ -452,11 +515,12 @@ impl Signals {
             }
             Reader::Uat(u) => format!("{} corrected  {} unsupported", u.corrected, u.unsupported),
             Reader::Air(a) => format!(
-                "{} clean  {} corrected  {} unsupported  {} position jumps",
+                "{} clean  {} corrected  {} unsupported  {} position jumps  {} overlaps",
                 self.valid.saturating_sub(a.corrected),
                 a.corrected,
                 a.unsupported,
-                a.jumps
+                a.jumps,
+                a.recovered
             ),
             _ => String::new(),
         }
@@ -504,7 +568,7 @@ impl Signals {
             traffic: if cfg!(any(feature = "gui", target_os = "ios", test)) {
                 Some(Box::new(Batch {
                     kind: self.kind,
-                    tracks: self.tracks.clone(),
+                    tracks: self.tracks.iter().map(|t| (**t).clone()).collect(),
                     now,
                     valid: self.valid,
                     diagnostics: details,
@@ -594,5 +658,19 @@ fn identity_does_not_renew_aircraft_fields() {
         assert_eq!(t.vertical.is_some(), time < 10);
         assert_eq!(t.feet.is_some(), time < 30);
         assert_eq!(t.status.is_empty(), time >= 30);
+    }
+}
+
+#[test]
+fn aircraft_powers_cover_unaligned_vectors_and_tail() {
+    let input: Vec<_> = (0..1030)
+        .map(|i| C::new(i as f32 / 997., -(i as f32) / 337.))
+        .collect();
+    for len in [0, 1, 4, 7, 64, 1023, 1024] {
+        let mut dst = vec![0.; len];
+        powers(&input[1..len + 1], &mut dst);
+        for (x, got) in input[1..].iter().zip(dst) {
+            assert_eq!(got, x.norm_sqr());
+        }
     }
 }

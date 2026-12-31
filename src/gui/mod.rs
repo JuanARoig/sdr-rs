@@ -127,12 +127,16 @@ struct Bookmark {
 struct Preferences {
     #[serde(skip)]
     import_notes: Vec<String>,
+    groups: std::collections::BTreeMap<String, String>,
+    group_name: String,
+    group_text: String,
     instances: instances::Manager,
     receivers: devices::Profiles,
     theme: u8,
     resource_dir: String,
     places: std::collections::BTreeMap<String, (f64, f64)>,
     watch_ids: Vec<String>,
+    runways: String,
     stamps: bool,
     band_colors: std::collections::BTreeMap<String, [u8; 4]>,
     digit_tuning: bool,
@@ -189,12 +193,16 @@ impl Default for Preferences {
         Self {
             theme: 0,
             import_notes: vec![],
+            groups: Default::default(),
+            group_name: String::new(),
+            group_text: String::new(),
             instances: Default::default(),
             receivers: Default::default(),
             resource_dir: String::new(),
             band_colors: Default::default(),
             places: Default::default(),
             watch_ids: vec![],
+            runways: String::new(),
             stamps: false,
             digit_tuning: false,
             colors: vec![channel_color(0)],
@@ -285,6 +293,7 @@ struct Radio {
     layout_epoch: u64,
     boards: std::collections::BTreeMap<usize, traffic::Display>,
     full_board: Option<usize>,
+    reduced_spectrum: bool,
     band: crate::traffic::Band,
     band_minutes: u32,
     decoded: std::collections::BTreeMap<usize, String>,
@@ -603,6 +612,7 @@ impl Radio {
             layout_epoch: 0,
             boards: Default::default(),
             full_board: None,
+            reduced_spectrum: false,
             band: Default::default(),
             band_minutes: 5,
             decoded: Default::default(),
@@ -951,6 +961,9 @@ impl Radio {
                         if panel.view.watch != self.prefs.watch_ids {
                             panel.view.watch.clone_from(&self.prefs.watch_ids);
                         }
+                        if panel.view.runways != self.prefs.runways {
+                            panel.view.runways.clone_from(&self.prefs.runways);
+                        }
                         panel.board.ingest(data);
                     } else {
                         self.boards.remove(&u.instance);
@@ -1093,6 +1106,8 @@ impl Radio {
             self.assistance = frame.assistance;
             self.tones = frame.tones;
             self.tools.call_clock = frame.call_clock;
+            self.tools.call_hz = frame.call_hz;
+            self.tools.activity = frame.activity;
             self.tools.calls = frame.calls;
             self.tools.channel_hz = frame.channel_hz;
             self.details = frame.details;
@@ -1154,9 +1169,11 @@ impl Radio {
             self.throughput = 0.;
             self.recording = Paths::default();
         }
-        ctx.request_repaint_after(Duration::from_millis(
-            1000 / self.prefs.settings.fft_fps.max(25) as u64,
-        ));
+        ctx.request_repaint_after(Duration::from_millis(if self.reduced_spectrum {
+            80
+        } else {
+            1000 / self.prefs.settings.fft_fps.max(25) as u64
+        }));
     }
     fn recall(&mut self, i: usize) {
         if !self.tools.field.unlocked() {
@@ -1253,6 +1270,14 @@ impl Radio {
 }
 impl eframe::App for Radio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let full = self
+            .full_board
+            .is_some_and(|id| self.boards.get(&id).is_some_and(|d| d.board.air()))
+            && self.session.is_some();
+        if full != self.reduced_spectrum {
+            self.reduced_spectrum = full;
+            self.send(Control::AircraftView(full));
+        }
         if self.full_board.is_none()
             && !ctx.wants_keyboard_input()
             && ctx.memory(|m| m.top_modal_layer().is_none())
@@ -1321,6 +1346,9 @@ impl eframe::App for Radio {
                             std::path::Path::new(&self.prefs.record_dir),
                             &mut self.prefs.places,
                         );
+                        if d.view.runways != self.prefs.runways {
+                            self.prefs.runways.clone_from(&d.view.runways);
+                        }
                         if d.view.watch != self.prefs.watch_ids {
                             self.prefs.watch_ids.clone_from(&d.view.watch);
                         }

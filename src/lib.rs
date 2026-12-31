@@ -3,6 +3,7 @@ mod android_usb;
 pub mod archive;
 #[cfg(feature = "audio")]
 pub mod audio;
+pub mod aviation;
 #[cfg(any(feature = "gui", target_os = "ios", test))]
 mod bandplans;
 pub mod dcs;

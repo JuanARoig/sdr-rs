@@ -442,7 +442,24 @@ impl Decoder {
         }
         Ok((Tap::channel(input, rate, off, cutoff)?, rx))
     }
-    pub(crate) fn air_metrics(&self) -> Option<(u64, Option<f32>)> {
+    // When the audio channel is bypassed, meter the actual decoder passband.
+    pub(crate) fn signal_level(&self) -> Option<f32> {
+        if self.buffer.is_empty() {
+            return None;
+        }
+        let mut sums = [0f32; 8];
+        for block in self.buffer.chunks(8) {
+            for (sum, x) in sums.iter_mut().zip(block) {
+                *sum += x.norm_sqr();
+            }
+        }
+        let mean = sums.iter().sum::<f32>() / self.buffer.len() as f32;
+        Some(10. * mean.max(1e-15).log10())
+    }
+    pub(crate) fn aircraft(&self) -> bool {
+        matches!(self.opt.decoder, Kind::Adsb | Kind::Uat)
+    }
+    pub(crate) fn air_metrics(&self) -> Option<crate::mobile::AirWindow> {
         match &self.receiver {
             Receiver::Signals(s) => s.air_metrics(),
             _ => None,

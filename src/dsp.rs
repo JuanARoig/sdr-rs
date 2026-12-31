@@ -138,6 +138,8 @@ pub struct Vfo {
     #[serde(default)]
     pub sync_am: bool,
     #[serde(default)]
+    pub air_voice: bool,
+    #[serde(default)]
     pub auto_notch: bool,
     #[serde(default)]
     pub adjacent: bool,
@@ -279,6 +281,7 @@ impl Default for Vfo {
             decay_ms: 10000. / 48.,
             carrier_agc: true,
             sync_am: false,
+            air_voice: false,
             auto_notch: false,
             adjacent: false,
             multipath: false,
@@ -570,11 +573,17 @@ impl Detector {
         self.level += (power - self.level) * (60. / rate);
         // A faster power estimate gates audio independently of the meter.
         if config.squelch > -120. {
-            self.sense += (power - self.sense) * (600. / rate);
+            let attack = if config.mode == Mode::AM && config.air_voice && power > self.sense {
+                1400.
+            } else {
+                600.
+            };
+            self.sense += (power - self.sense) * (attack / rate);
             self.power += (self.sense - self.power) * (600. / rate);
         }
         match config.mode {
             Mode::RAW => x,
+            Mode::AM if config.air_voice => C::new(self.am.voice(x, rate), 0.),
             Mode::AM if config.sync_am => C::new(self.am.step(x, rate), 0.),
             Mode::AM => C::new(x.norm(), 0.),
             Mode::CW if strength != 0 => {
@@ -729,8 +738,9 @@ impl Detector {
                     config.ctcss,
                     self.ctcss.as_ref().and_then(|c| c.tone),
                 );
+        let speech = config.air_voice && config.mode == Mode::AM;
         let threshold = config.squelch
-            - if self.open && config.hysteresis {
+            - if self.open && (config.hysteresis || speech) {
                 3.
             } else {
                 0.
@@ -741,6 +751,9 @@ impl Detector {
         self.open = above && !tone_closed && !config.muted;
         if gated && !config.muted && !tone_closed {
             (x, self.open) = self.gate.step(x, above);
+            if speech && above {
+                self.gate.speech_hold();
+            }
         } else if !self.gate.history_empty() {
             self.gate = Default::default();
         }
@@ -926,7 +939,7 @@ impl Channel {
                 self.adjacent = None;
                 self.echo = None;
             }
-            if config.sync_am != c.sync_am {
+            if config.sync_am != c.sync_am || config.air_voice != c.air_voice {
                 self.detector.am = Default::default();
             }
             if config.stereo != c.stereo {
@@ -1220,18 +1233,40 @@ impl Spectrum {
     pub fn feed(&mut self, input: &[C]) {
         self.filled = (self.filled + input.len()).min(self.history.len());
         let n = self.buf.len();
-        for &x in &input[input.len().saturating_sub(n)..] {
-            self.history[self.cursor] = x;
-            self.cursor = (self.cursor + 1) % n;
-        }
+        let tail = &input[input.len().saturating_sub(n)..];
+        let first = tail.len().min(n - self.cursor);
+        self.history[self.cursor..self.cursor + first].copy_from_slice(&tail[..first]);
+        self.history[..tail.len() - first].copy_from_slice(&tail[first..]);
+        self.cursor = (self.cursor + tail.len()) % n;
     }
-    pub fn bins(&mut self) -> Vec<f32> {
+    fn transform(&mut self) {
         let n = self.buf.len();
         for (i, x) in self.buf.iter_mut().enumerate() {
             *x = self.history[(i + self.cursor) % n] * self.window[i];
         }
         self.fft
             .process_with_scratch(&mut self.buf, &mut self.scratch);
+    }
+
+    // For the squelch detector the ordering of the bins does not matter.
+    // Reuse the transform buffer, with just one logarithm per observation.
+    pub(crate) fn median_power_db(&mut self) -> f32 {
+        self.transform();
+        for x in &mut self.buf {
+            x.re = x.norm_sqr();
+        }
+        let mid = self.buf.len() / 2;
+        let power = self
+            .buf
+            .select_nth_unstable_by(mid, |a, b| a.re.total_cmp(&b.re))
+            .1
+            .re;
+        10. * power.max(1e-16).log10()
+    }
+
+    pub fn bins(&mut self) -> Vec<f32> {
+        self.transform();
+        let n = self.buf.len();
         self.buf.rotate_left(n / 2);
         self.buf
             .iter()
@@ -1371,6 +1406,15 @@ impl Tap {
     }
     pub(crate) fn process(&mut self, input: &[C], out: &mut Vec<C>) {
         out.clear();
+        if self.offset == 0
+            && self.mixer.step == Complex64::ONE
+            && self.mixer.value == Complex64::ONE
+            && self.stages.is_empty()
+            && self.filter.is_none()
+        {
+            out.extend_from_slice(input);
+            return;
+        }
         'sample: for &s in input {
             let mut x = if self.offset == 0
                 && self.mixer.step == Complex64::ONE

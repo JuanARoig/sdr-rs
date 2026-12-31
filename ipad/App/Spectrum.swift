@@ -66,6 +66,14 @@ struct Spectrum: View {
   let hz: Int
   let mode: Int
   let bandwidth: Int
+  let resize: ((Int) -> Void)?
+  private enum Motion {
+    case pending, ignore, pan(Int), edge(ChannelWidth.Grip)
+  }
+  @GestureState private var touching = false
+  @State private var motion = Motion.pending
+  @Binding var draft: Int?
+  private var shownWidth: Int { draft ?? bandwidth }
   let step: Int
   let rate: Int
   let second: Int?
@@ -75,9 +83,6 @@ struct Spectrum: View {
   let tune: (Int, Int?, Bool) -> Void
   @State private var zoom = 1.0
   @GestureState private var magnification = 1.0
-  @State private var verticalDrag = false
-  @State private var origin: Int?
-  @State private var pinching = false
   private let span = 1_024_000
   private var inputSpan: Int { rate > 0 ? rate : span }
   private var visibleSpan: Int { Int(Double(inputSpan) / min(16, max(1, zoom * magnification))) }
@@ -90,6 +95,35 @@ struct Spectrum: View {
     return width * (0.5 + CGFloat(delta) / CGFloat(visibleSpan))
   }
 
+  private func handle(at point: CGPoint, width: CGFloat, height: CGFloat) -> Int? {
+    guard resize != nil, !measure, point.y >= 0, point.y <= height, width > 0 else { return nil }
+    let scale = width / CGFloat(visibleSpan)
+    let shift = CGFloat(sdr_channel_shift(UInt32(mode), UInt32(bandwidth)))
+    let middle = width / 2 + scale * (CGFloat(hz - center) + shift)
+    let half = scale * CGFloat(bandwidth) / 2
+    // For narrow signals, leave the rest of the carrier available for tuning.
+    guard half >= 22 || abs(point.y - height / 2) <= 22 else { return nil }
+    return ChannelWidth.edge(mode, x: point.x, left: middle-half, right: middle+half)
+  }
+
+  private func handles(_ c: inout GraphicsContext, _ middle: CGFloat, _ bw: CGFloat,
+                       _ height: CGFloat, _ width: CGFloat, _ color: Color) {
+    for side in [-1, 1] {
+      if (mode == 3 && side < 0) || (mode == 4 && side > 0) { continue }
+      let x = middle + CGFloat(side) * bw / 2
+      rule(&c, x, 0, x, height, color.opacity(0.6))
+      let length = min(28, height)
+      let grip = CGRect(x: x-2, y: (height-length)/2, width: 4, height: length)
+      c.fill(Path(roundedRect: grip, cornerRadius: 2), with: .color(color))
+    }
+    if let draft {
+      let x = min(width - 60, max(60, middle))
+      c.fill(Path(roundedRect: CGRect(x:x-55, y:3, width:110, height:26), cornerRadius:7), with: .color(.black.opacity(0.85)))
+      c.draw(Text(ChannelWidth.label(draft)).font(.callout.monospacedDigit().bold()).foregroundStyle(.white),
+             at: CGPoint(x:x, y:16))
+    }
+  }
+
   var body: some View {
     GeometryReader { frame in
       let axis: CGFloat = plan < 0 ? 29 : 52
@@ -98,9 +132,9 @@ struct Spectrum: View {
       Canvas { c, size in
         let w = size.width
         let marker = w * (0.5 + CGFloat(hz - center) / CGFloat(visibleSpan))
-        let shift = CGFloat(sdr_channel_shift(UInt32(mode), UInt32(bandwidth)))
+        let shift = CGFloat(sdr_channel_shift(UInt32(mode), UInt32(shownWidth)))
         let passband = marker + w * shift / CGFloat(visibleSpan)
-        let bw = max(2, w * CGFloat(bandwidth) / CGFloat(visibleSpan))
+        let bw = max(2, w * CGFloat(shownWidth) / CGFloat(visibleSpan))
         let mint = appearance == 1 ? Color(red: 0, green: 0.39, blue: 0.34) : Color(red: 0.28, green: 0.93, blue: 0.80)
         if let offset = second {
           let mark = marker + w * CGFloat(offset) / CGFloat(visibleSpan)
@@ -137,6 +171,7 @@ struct Spectrum: View {
         signal.addLine(to: CGPoint(x: x(w, 0), y: h))
         c.fill(signal, with: .color(.cyan.opacity(0.11)))
         rule(&c, marker, 0, marker, h, mint)
+        if resize != nil && !measure { handles(&c, passband, bw, h, w, mint) }
         if measure { drawCursors(&c, w, h) }
         if let latest = trace.times.first {
           for age in calls {
@@ -157,37 +192,32 @@ struct Spectrum: View {
       }
       .background(appearance == 1 ? Color.white : (appearance == 2 ? Color.black : Color(red: 0.023, green: 0.06, blue: 0.106)))
       .clipShape(RoundedRectangle(cornerRadius: 16))
-      .onTapGesture { point in
-        let delta = (point.x / max(frame.size.width, 1) - 0.5) * CGFloat(visibleSpan)
-        if measure && point.y <= h {
-          pins[next] = center + Int(delta.rounded())
-          next = 1 - next
-          return
-        }
-        let frequency = Int((Double(center) + Double(delta)).rounded() / 1000.0 + 0.5) * 1000
-        if let replay, point.y > h + axis {
-          let row = Int((point.y - h - axis) * CGFloat(Trace.height) / max(1, frame.size.height - h - axis))
-          replay(row, frequency)
-        } else { tune(frequency, nil, point.y <= h) }
-      }
       .simultaneousGesture(
         MagnifyGesture().updating($magnification) { value, state, _ in state = value.magnification }
-          .onChanged { _ in pinching = true }
-          .onEnded { value in
-            zoom = min(16, max(1, zoom * value.magnification))
-            pinching = false
-          })
+          .onChanged { _ in motion = .ignore; draft = nil }
+          .onEnded { value in zoom = min(16, max(1, zoom * value.magnification)) })
       .simultaneousGesture(
-        DragGesture(minimumDistance: 10)
+        DragGesture(minimumDistance: 0)
+          .updating($touching) { _, down, _ in down = true }
           .onChanged { value in
-            if origin == nil && abs(value.translation.height) >= abs(value.translation.width) { verticalDrag = true }
-            guard !(measure && value.startLocation.y <= h), !pinching, !verticalDrag, abs(value.translation.width) > 1.5 * abs(value.translation.height) else { return }
-            let start = origin ?? hz
-            origin = start
-            let next = RadioLibrary.drag(start, value.translation.width, frame.size.width, visibleSpan, step)
-            if next != hz { tune(next, start, false) }
+            move(value, width: frame.size.width, height: h)
           }
-          .onEnded { _ in origin = nil; verticalDrag = false })
+          .onEnded { value in
+            defer { motion = .pending; draft = nil }
+            switch motion {
+            case .edge(let grip):
+              // Commit once, from the final touch coordinate, even if a preview frame was missed.
+              if grip.frequency == hz && grip.mode == mode && !measure && draft != nil {
+                resize?(grip.width(at: value.translation.width))
+              }
+            case .pending:
+              if hypot(value.translation.width, value.translation.height) < 10 {
+                tap(value.startLocation, size: frame.size, h: h, axis: axis)
+              }
+            case .pan, .ignore: break
+            }
+          })
+      .onChange(of: touching) { if !touching { motion = .pending; draft = nil } }
       .onContinuousHover { phase in
         if case let .active(point) = phase { pointerY = point.y } else { pointerY = nil }
       }
@@ -216,9 +246,52 @@ struct Spectrum: View {
       let loaded: BandPlan? = plan >= 0 ? TrafficOptions().read(12, Double(plan)) : nil
       bands = loaded?.bands ?? []
     }
+    .onChange(of: mode) { motion = touching ? .ignore : .pending; draft = nil }
     .onChange(of: measure) { pins = [nil, nil]; next = 0 }
     .accessibilityLabel("Spectrum and waterfall")
   }
+  private func tap(_ point: CGPoint, size: CGSize, h: CGFloat, axis: CGFloat) {
+    let delta = (point.x / max(size.width, 1) - 0.5) * CGFloat(visibleSpan)
+    if measure && point.y <= h {
+      pins[next] = center + Int(delta.rounded())
+      next = 1 - next
+      return
+    }
+    if handle(at: point, width: size.width, height: h) != nil { return }
+    let frequency = Int((Double(center) + Double(delta)).rounded() / 1000.0 + 0.5) * 1000
+    if let replay, point.y > h + axis {
+      let row = Int((point.y - h - axis) * CGFloat(Trace.height) / max(1, size.height - h - axis))
+      replay(row, frequency)
+    } else { tune(frequency, nil, point.y <= h) }
+  }
+
+  // A touch has one owner until lift. A resize must never finish as a tap or a pan.
+  private func move(_ value: DragGesture.Value, width: CGFloat, height: CGFloat) {
+    let dx = value.translation.width, dy = value.translation.height
+    if case .pending = motion {
+      if let edge = handle(at: value.startLocation, width: width, height: height) {
+        motion = .edge(ChannelWidth.Grip(frequency: hz, mode: mode, start: bandwidth,
+                                         side: edge, pixels: width, span: visibleSpan))
+      } else {
+        guard hypot(dx, dy) >= 10 else { return }
+        motion = (measure && value.startLocation.y <= height) || abs(dx) <= 1.5 * abs(dy)
+          ? .ignore : .pan(hz)
+      }
+    }
+    switch motion {
+    case .edge(let grip):
+      if draft == nil {
+        if abs(dy) > 6 && abs(dy) > abs(dx) { motion = .ignore; return }
+        guard abs(dx) >= 1 else { return }
+      }
+      draft = grip.width(at: dx)
+    case .pan(let start):
+      let next = RadioLibrary.drag(start, dx, width, visibleSpan, step)
+      if next != hz { tune(next, start, false) }
+    case .pending, .ignore: break
+    }
+  }
+
   private func drawBands(_ c: inout GraphicsContext, _ width: CGFloat, _ y: CGFloat) {
     for band in bands {
       guard let (left, right) = band.window(center, visibleSpan) else { continue }

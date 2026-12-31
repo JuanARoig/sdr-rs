@@ -9,6 +9,9 @@ struct TrafficOptions: Encodable {
   var lower = "", upper = "", follow = false
   var watch = [String]()
   static let plans: [String] = TrafficOptions().read(11) ?? []
+  var connected = false, watched_only = false
+  var category = "", within = "", runways = ""
+  var phase = 0
   var coverage = false
   var labels = true, reverse = false, selected_only = false
 
@@ -44,11 +47,16 @@ private struct Symbol: Decodable {
   let corner, vector: [Double]?
   let symbol: [[Double]]
   let direction: Double?
-  let trail: [[Double]]
+  let links, trail: [[Double]]
   let faded, watched: Bool
   var labelWidth: Double { Double(label.split(separator: "\n").map(\.count).max() ?? 0) * 8 + 8 }
 }
+private struct Field: Decodable { let label: String; let start, end: [Double] }
 private struct Plot: Decodable {
+  let fields: [Field]
+  let warning: String
+  let typical: [Double?]
+  let altitudes, levels: [[Double]]
   let rows: [Target], marks: [Symbol]
   let origin, range: [Double]
   let coverage: [[[Double]]]
@@ -63,6 +71,32 @@ private struct ReportLine: Decodable {
 }
 
 private func point(_ p: [Double]) -> CGPoint { CGPoint(x: p[0], y: p[1]) }
+
+private struct FlightHistory: View {
+  let points: [[Double]]
+  let unit: String
+  var body: some View {
+    if points.count > 1 {
+      let low = points.map { $0[1] }.min() ?? 0
+      let high = points.map { $0[1] }.max() ?? low
+      VStack {
+        Text(String(format: "%.0f to %.0f %@ (60 s)", low, high, unit)).font(.caption)
+        Canvas { context, size in
+          var path = Path()
+          var last = Double.infinity
+          for item in points {
+            let x = size.width * (1 - item[0]/60)
+            let y = 1 + (size.height-2) * (high-item[1])/max(0.01,high-low)
+            let p = CGPoint(x:x,y:y)
+            if last-item[0] > 6 { path.move(to:p) } else { path.addLine(to:p) }
+            last = item[0]
+          }
+          context.stroke(path, with:.color(.cyan),lineWidth:1.5)
+        }.frame(height:28)
+      }
+    }
+  }
+}
 
 private struct Chart: View {
   var plot: Plot
@@ -88,11 +122,20 @@ private struct Chart: View {
     }
     line([CGPoint(x: 0, y: center.y), CGPoint(x: size.width, y: center.y)], grid)
     line([CGPoint(x: center.x, y: 0), CGPoint(x: center.x, y: size.height)], grid)
+    for field in plot.fields {
+      let a = point(field.start)
+      dot(a, 2, .gray)
+      line([a, point(field.end)], .gray, 3)
+      g.draw(Text(field.label).font(.caption2.monospaced()).foregroundStyle(.gray), at: a, anchor: .bottomLeading)
+    }
     for arc in plot.coverage { line(arc.map(point), .blue.opacity(0.7), 1.5) }
     if plot.receiver { dot(center, 3, .white) }
     for t in plot.marks {
       let p = point(t.pos)
       let ink: Color = t.faded ? .gray : t.id == options.selected ? .yellow : t.watched ? .pink : .mint
+      for e in t.links {
+        line([CGPoint(x:e[0], y:e[1]), CGPoint(x:e[2], y:e[3])], ink.opacity(e[4]), 1.4)
+      }
       for old in t.trail { dot(point(old), 1.7, .gray) }
       if let end = t.vector { line([p, point(end)], ink, 2) }
       if !t.symbol.isEmpty { line(t.symbol.map(point), ink, 1.7) }
@@ -180,6 +223,7 @@ struct TrafficPanel: View {
           TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             if let plot: Plot = options.read(0, chartSize.width, chartSize.height) {
               Text(plot.summary.isEmpty ? "Waiting for decoder" : plot.summary).font(.caption.monospacedDigit())
+              if !plot.warning.isEmpty { Text(plot.warning).foregroundStyle(.orange) }
               if plot.invalid_limits { Text("Check the altitude limits in Targets").foregroundStyle(.orange) }
             if tab == 0 { map(plot) }
               else if tab == 1 { targets(plot) }
@@ -188,7 +232,9 @@ struct TrafficPanel: View {
           }
         }
       }.padding(.horizontal)
-      .onAppear { options.watch = UserDefaults.standard.stringArray(forKey: "watchIDs") ?? [] }
+      .onChange(of: options.runways) { UserDefaults.standard.set(options.runways, forKey: "runwayReferences") }
+      .onAppear { options.runways = UserDefaults.standard.string(forKey: "runwayReferences") ?? ""
+        options.watch = UserDefaults.standard.stringArray(forKey: "watchIDs") ?? [] }
       .onChange(of: options.watch) { UserDefaults.standard.set(options.watch, forKey: "watchIDs") }
       .onChange(of: places) { UserDefaults.standard.set(places, forKey: "receiverLocations") }
       .navigationTitle(weather ? "Weather reports" : rx.decoder == 8 ? "ACARS reports" : "Radio tracking")
@@ -211,6 +257,7 @@ struct TrafficPanel: View {
         Menu("Display") {
           Toggle("Labels", isOn: $options.labels)
           if plot.air {
+            Toggle("Connect history dots", isOn: $options.connected)
             Menu("Aircraft labels") {
               Toggle("Callsign", isOn: $options.callsign)
               Toggle("Altitude", isOn: $options.altitude)
@@ -250,6 +297,12 @@ struct TrafficPanel: View {
             Button("Watch ID") { options.watch.append(target.id) }.disabled(options.watch.count >= 64)
           }
         }
+        if plot.air {
+          HStack {
+            FlightHistory(points: plot.altitudes, unit: "ft")
+            FlightHistory(points: plot.levels, unit: "dBFS")
+          }
+        }
       }
       if !options.query.isEmpty { Button("Clear filter “\(options.query)”") { options.query = "" } }
     }
@@ -270,6 +323,20 @@ struct TrafficPanel: View {
           TextField("Maximum", text: $options.upper)
           Button("Clear limits") { options.lower = ""; options.upper = "" }
         }.textFieldStyle(.roundedBorder)
+      }
+      if plot.air {
+        DisclosureGroup("Aircraft filters") {
+          Picker("Group", selection: $options.phase) {
+            Text("All").tag(0)
+            Text("Airborne").tag(1)
+            Text("Ground").tag(2)
+          }.pickerStyle(.segmented)
+          HStack {
+            TextField("Category", text: $options.category)
+            TextField("Within NM of receiver", text: $options.within)
+            Toggle("Watched only", isOn: $options.watched_only).fixedSize()
+          }.textFieldStyle(.roundedBorder)
+        }
       }
       DisclosureGroup("Watchlist (\(options.watch.count))") {
         HStack {
@@ -319,6 +386,15 @@ struct TrafficPanel: View {
         }
         Button("Clear position") { options.lat = ""; options.lon = ""; options.pan = [0,0] }
       }
+      if plot.air {
+        Section("Airports and runways") {
+          Text("One per line. Enter a name, latitude and longitude separated by spaces. Add a second pair for the other runway end.")
+            .font(.caption)
+          TextField("FIELD 40.12 -90.34", text: $options.runways, axis: .vertical)
+            .lineLimit(2...5).autocorrectionDisabled()
+            .onChange(of: options.runways) { if options.runways.count > 4096 { options.runways = String(options.runways.prefix(4096)) } }
+        }
+      }
       Section("Saved locations on this iPad") {
         HStack {
           TextField("Location name", text: $location)
@@ -346,7 +422,8 @@ struct TrafficPanel: View {
         Section("Farthest reception by direction") {
           Toggle("Show maximum range arcs on map", isOn: $options.coverage)
           ForEach(sectors.indices, id: \.self) { i in
-            LabeledContent(sectors[i], value: String(format: "%.1f NM", plot.range[i]))
+            let suffix = plot.typical[i].map { String(format: "  median %.1f", $0) } ?? ""
+            LabeledContent(sectors[i], value: String(format: "%.1f NM", plot.range[i]) + suffix)
           }
           Button("Save range CSV") { export(true, range: true) }
           if !note.isEmpty { Text(note).font(.caption) }

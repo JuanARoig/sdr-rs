@@ -347,6 +347,16 @@ mod tests {
 
 // 1090 MHz only. Compare equal 4-second windows after the tuner settles.
 // Sparse traffic cannot start a trial. An inconclusive trial restores Auto.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct AirWindow {
+    pub clean: u64,
+    pub power: Option<f32>,
+    pub fixes: u64,
+    pub aircraft: u64,
+}
+pub(crate) fn keep_gain(old: AirWindow, new: AirWindow, ppm: u64) -> bool {
+    better_air(old.clean, new.clean, ppm) && new.aircraft >= old.aircraft && new.fixes >= old.fixes
+}
 #[derive(Default)]
 pub(crate) struct AirGain {
     samples: u64,
@@ -354,7 +364,8 @@ pub(crate) struct AirGain {
     clean: u64,
     start: u64,
     peak: Option<f32>,
-    trial: Option<u64>,
+    trial: Option<AirWindow>,
+    last_fixes: u64,
     setting: Option<u16>,
     cooldown: u8,
     settling: bool,
@@ -370,8 +381,17 @@ impl AirGain {
         &mut self,
         rate: u32,
         iq: &[rustfft::num_complex::Complex32],
-        (count, db): (u64, Option<f32>),
+        read: AirWindow,
     ) -> Option<Option<f32>> {
+        let AirWindow {
+            clean: count,
+            power: db,
+            fixes,
+            aircraft,
+        } = read;
+        if fixes < self.last_fixes || count < self.clean {
+            *self = Self::default();
+        }
         if count < self.start {
             self.start = count;
             self.samples = 0;
@@ -385,6 +405,7 @@ impl AirGain {
                 self.samples = 0;
                 self.start = count;
                 self.clean = count;
+                self.last_fixes = fixes;
             }
             return None;
         }
@@ -405,6 +426,13 @@ impl AirGain {
         let ppm = self.clipped * 1_000_000 / self.samples;
         let reports = count.saturating_sub(self.start);
         let peak = self.peak.take();
+        let window = AirWindow {
+            clean: reports,
+            fixes: fixes.saturating_sub(self.last_fixes),
+            aircraft,
+            power: peak,
+        };
+        self.last_fixes = fixes;
         self.samples = 0;
         self.clipped = 0;
         self.start = count;
@@ -418,7 +446,7 @@ impl AirGain {
             });
             self.cooldown = 3;
         } else if let Some(before) = self.trial.take() {
-            if !better_air(before, reports, ppm) {
+            if !keep_gain(before, window, ppm) {
                 self.setting = None;
             }
             self.cooldown = 8;
@@ -440,7 +468,7 @@ impl AirGain {
                 None
             };
             if proposed.is_some() {
-                self.trial = Some(reports);
+                self.trial = Some(window);
                 self.setting = proposed;
             }
         }
@@ -452,12 +480,71 @@ impl AirGain {
 fn air_gain_measures_useful_traffic_and_rolls_back() {
     let mut g = AirGain::default();
     let quiet = vec![rustfft::num_complex::Complex32::new(0.02, 0.); 4000];
-    assert_eq!(g.observe(1000, &quiet, (4, Some(-20.))), None);
-    assert_eq!(g.observe(1000, &quiet, (24, Some(-12.))), Some(Some(43.4)));
-    assert_eq!(g.observe(1000, &quiet[..500], (26, None)), None);
-    assert_eq!(g.observe(1000, &quiet, (47, Some(-6.))), Some(None));
+    assert_eq!(
+        g.observe(
+            1000,
+            &quiet,
+            AirWindow {
+                clean: 4,
+                power: Some(-20.),
+                ..Default::default()
+            }
+        ),
+        None
+    );
+    assert_eq!(
+        g.observe(
+            1000,
+            &quiet,
+            AirWindow {
+                clean: 24,
+                power: Some(-12.),
+                ..Default::default()
+            }
+        ),
+        Some(Some(43.4))
+    );
+    assert_eq!(
+        g.observe(
+            1000,
+            &quiet[..500],
+            AirWindow {
+                clean: 26,
+                power: None,
+                ..Default::default()
+            }
+        ),
+        None
+    );
+    assert_eq!(
+        g.observe(
+            1000,
+            &quiet,
+            AirWindow {
+                clean: 47,
+                power: Some(-6.),
+                ..Default::default()
+            }
+        ),
+        Some(None)
+    );
     assert!(better_air(20, 24, 0));
     assert!(!better_air(20, 24, 1000));
     assert!(!better_air(9, 35, 0));
     assert!(!better_air(u64::MAX, u64::MAX, 0));
+}
+
+#[test]
+fn extra_replies_are_not_worth_losing_positions_or_aircraft() {
+    let old = AirWindow {
+        clean: 16,
+        fixes: 4,
+        aircraft: 3,
+        power: None,
+    };
+    let new = AirWindow { clean: 22, ..old };
+    assert!(keep_gain(old, new, 0));
+    assert!(!keep_gain(old, AirWindow { aircraft: 2, ..new }, 0));
+    assert!(!keep_gain(old, AirWindow { fixes: 3, ..new }, 0));
+    assert!(!keep_gain(old, new, 1000));
 }
