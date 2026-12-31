@@ -112,6 +112,8 @@ pub(super) struct Tools {
     pub monitor: crate::reception::Monitor,
     pub jump: Option<(PathBuf, u32)>,
     pub calls: Vec<u32>,
+    pub call_hz: Vec<u64>,
+    pub activity: String,
     pub call_clock: u64,
     marks: Vec<(u32, Option<(bool, u64)>)>,
     pub floor: Option<f32>,
@@ -449,11 +451,15 @@ impl Tools {
         }
         if !self.calls.is_empty() {
             ui.collapsing("Recent transmissions", |ui| {
-                for &ms in &self.calls {
+                for (index, &ms) in self.calls.iter().enumerate() {
+                    let freq = self
+                        .call_hz
+                        .get(index)
+                        .map_or_else(String::new, |hz| format!("{:.6} MHz ", *hz as f64 / 1e6));
                     let stamp = self.call_clock.saturating_sub(u64::from(ms));
                     ui.push_id(stamp, |ui| {
                         if ui
-                            .button(format!("Replay {:.1} s ago", f64::from(ms) / 1000.))
+                            .button(format!("{freq}{:.1} s ago", f64::from(ms) / 1000.))
                             .clicked()
                         {
                             cmd = Some(Control::ReplayAt(stamp));
@@ -1042,7 +1048,88 @@ impl Radio {
             }
         }
     }
+    fn group_controls(&mut self, ui: &mut Ui) {
+        let p = &mut self.prefs;
+        let s = &mut p.settings;
+        ui.checkbox(
+            &mut s.extra.air_voice,
+            "AM speech filter and longer squelch hold",
+        );
+        ui.label("Up to six channels in one capture. AM interrupts FM. Use CH for 8.33 or 25 kHz designators.");
+        ui.horizontal_wrapped(|ui| {
+            for (name, text) in &p.groups {
+                if ui.selectable_label(*name == p.group_name, name).clicked() {
+                    p.group_name = name.clone();
+                    p.group_text = text.clone();
+                }
+            }
+        });
+        ui.add(
+            egui::TextEdit::singleline(&mut p.group_name)
+                .hint_text("Airport or group")
+                .char_limit(48),
+        );
+        ui.add(
+            egui::TextEdit::multiline(&mut p.group_text)
+                .desired_rows(3)
+                .char_limit(2048)
+                .hint_text("118.100 AM Tower\n118.110 CH Arrival\n118.350 AM Ground"),
+        );
+        let center = crate::aviation::midpoint(&p.group_text);
+        let mut enabled = !s.extra.monitor_group.is_empty();
+        if !p.group_text.trim().is_empty()
+            && let Err(e) = &center
+        {
+            ui.label(e.to_string());
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    center.is_ok()
+                        && !p.group_name.trim().is_empty()
+                        && (p.groups.len() < 64 || p.groups.contains_key(&p.group_name)),
+                    Button::new("Save"),
+                )
+                .clicked()
+            {
+                p.groups.insert(p.group_name.clone(), p.group_text.clone());
+            }
+            if ui
+                .add_enabled(p.groups.contains_key(&p.group_name), Button::new("Remove"))
+                .clicked()
+            {
+                p.groups.remove(&p.group_name);
+            }
+            if ui
+                .add_enabled(center.is_ok(), Button::new("Tune midpoint"))
+                .clicked()
+                && let Ok(hz) = &center
+            {
+                s.tuning.center = *hz;
+                s.source.center = *hz;
+                if let Some(v) = s.tuning.vfos.first_mut() {
+                    v.offset = 0;
+                }
+            }
+        });
+        ui.add_enabled_ui(enabled || center.is_ok(), |ui| {
+            ui.checkbox(&mut enabled, "Monitor group instead of first channel");
+        });
+        if !enabled {
+            s.extra.monitor_group.clear();
+        } else {
+            s.extra.monitor_group = p.group_text.clone();
+            ui.add(Slider::new(&mut s.extra.group_gate, -119.0..=0.).text("Gate dBFS"));
+            ui.label("Use a single enabled channel. Automatic squelch overrides the group gate.");
+        }
+    }
     pub(super) fn watch_ui(&mut self, ui: &mut Ui) {
+        ui.collapsing("Airband and channel groups", |ui| {
+            if self.session.is_some() && !self.tools.activity.is_empty() {
+                ui.label(&self.tools.activity);
+            }
+            ui.add_enabled_ui(self.session.is_none(), |ui| self.group_controls(ui));
+        });
         let live = self.tools.field.unlocked()
             && self.session.is_some()
             && !self.stopping

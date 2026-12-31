@@ -3,12 +3,20 @@ import Foundation
 struct LibraryTests {
   static func compareLean(_ lines: String) {
     let now = Date(timeIntervalSince1970: 100)
-    var counts = [0, 0, 0, 0, 0, 0]
+    var counts = [0, 0, 0, 0, 0, 0, 0, 0]
     for row in lines.split(separator: "\n") {
       let v = row.split(separator: " ")
       func n(_ i: Int) -> Int { Int(v[i])! }
       func b(_ i: Int) -> Bool { Bool(String(v[i]))! }
       switch v[0] {
+      case "filterWidth":
+        let w = n(2)
+        let actual = w == 0 ? n(3) : (ChannelWidth.range(n(1)).contains(w) ? w : 0)
+        precondition(actual == n(4), String(row))
+        counts[6] += 1
+      case "filterDrag":
+        precondition(ChannelWidth.resize(n(1), n(2), n(3)) == n(4), String(row))
+        counts[7] += 1
       case "bandEdge":
         let band = BandPlan.Band(start: Double(n(1)), end: Double(n(2)), name: "", type: nil)
         precondition((band.window(150,100) != nil) == b(3), String(row))
@@ -48,8 +56,8 @@ struct LibraryTests {
       default: preconditionFailure("Unexpected Lean case")
       }
     }
-    precondition(counts == [40, 72, 54, TrackMenu.history.count, TrackMenu.predictions.count, 42])
-    print("Matched Lean against 219 Swift map, tuning, recovery and recording cases")
+    precondition(counts == [40, 72, 54, TrackMenu.history.count, TrackMenu.predictions.count, 42, 56, 56])
+    print("Matched Lean against 331 Swift filter, map, tuning, recovery and recording cases")
   }
 
   static func main() throws {
@@ -87,6 +95,48 @@ struct LibraryTests {
     precondition(!DecoderSettings(decoder: 12, gain: -1, dcs: 0).valid)
     let profile = DecoderSettings(decoder: 1, gain: 197, dcs: 0)
     let channel = Preset(name: "ADS-B", hz: 1090000000, mode: 0, settings: profile)
+    var saved = channel
+    saved.bandwidth = 15_000
+    var badWidth = saved
+    badWidth.bandwidth = 50_001
+    let stored = try JSONEncoder().encode([channel, saved, badWidth])
+    precondition(RadioLibrary.presets(stored) == [channel, saved])
+    precondition(ChannelWidth.edge(1, x: 50, left: 50, right: 200) == -1)
+    precondition(ChannelWidth.edge(1, x: 200, left: 50, right: 200) == 1)
+    precondition(ChannelWidth.edge(1, x: 120, left: 50, right: 200) == nil)
+    precondition(ChannelWidth.edge(3, x: 50, left: 50, right: 200) == nil)
+    precondition(ChannelWidth.edge(4, x: 200, left: 50, right: 200) == nil)
+    precondition(ChannelWidth.drag(1, 180000, -1, -10, 1024, 1024000) == 200000)
+    precondition(ChannelWidth.drag(1, 180000, 1, -10, 1024, 1024000) == 160000)
+    precondition(ChannelWidth.drag(3, 2700, 1, 10, 1000, 64000) == 3340)
+    precondition(ChannelWidth.drag(4, 2700, -1, -10, 1000, 64000) == 3340)
+    precondition(ChannelWidth.drag(6, 500, 1, .infinity, 1000, 64000) == 500)
+    precondition(ChannelWidth.drag(2, 10000, 1, 10, 0, 64000) == 10000)
+    // Both WFM edges, release without the final preview frame, and mid-gesture reversals.
+    for side in [-1, 1] {
+      let grip = ChannelWidth.Grip(frequency: 99_900_000, mode: 1, start: 214_000,
+                                   side: side, pixels: 1024, span: 1_024_000)
+      for i in Array(0...62) + Array((0...62).reversed()) {
+        precondition(grip.width(at: -Double(i * side)) == 214_000 - i * 2000)
+      }
+      precondition(grip.width(at: Double(side) * 500) == 250_000)
+      precondition(grip.width(at: -Double(side) * 62) == 90_000)
+      precondition(grip.width(at: 0) == 214_000 && grip.frequency == 99_900_000)
+    }
+    for mode in 0..<8 {
+      let range = ChannelWidth.range(mode)
+      precondition(ChannelWidth.slider(mode, fraction: -1) == range.lowerBound)
+      precondition(ChannelWidth.slider(mode, fraction: 2) == range.upperBound)
+      var previousWidth = range.lowerBound
+      for x in 0...1024 {
+        let current = ChannelWidth.slider(mode, fraction: Double(x) / 1024)
+        precondition(range.contains(current) && current >= previousWidth)
+        previousWidth = current
+      }
+    }
+    for hz in [90_000, 214_000, 90_000, 214_000] {
+      precondition(ChannelWidth.slider(1, fraction: Double(hz-100)/249_900) == hz)
+    }
     var bad = channel
     bad.settings?.decoder = 255
     let profileData = try JSONEncoder().encode([channel, bad])

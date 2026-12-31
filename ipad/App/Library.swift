@@ -65,7 +65,71 @@ enum ReplaySave: Equatable {
   }
 }
 
-// iPad derives the filter width from the mode and the live rate from the decoder.
+// Mode order follows Receiver.modes. The Lean comparisons check these limits against Rust.
+enum ChannelWidth {
+  static func range(_ mode: Int) -> ClosedRange<Int> {
+    switch mode {
+    case 0: return 100...50_000
+    case 1: return 100...250_000
+    case 6: return 50...46_000
+    case 7: return 100...192_000
+    default: return 100...46_000
+    }
+  }
+
+  static func step(_ mode: Int) -> Int {
+    switch mode {
+    case 1, 7: return 1000
+    case 0, 2: return 100
+    default: return 10
+    }
+  }
+
+  static func label(_ value: Int) -> String {
+    if value < 1000 { return "\(value) Hz" }
+    return (Double(value) / 1000).formatted(.number.precision(.fractionLength(0...3))) + " kHz"
+  }
+
+  // An SSB filter has one free edge. Other filters expand around the dial.
+  static func edge(_ mode: Int, x: Double, left: Double, right: Double) -> Int? {
+    let a = abs(x-left), b = abs(x-right)
+    if mode != 3 && a <= 22 && (mode == 4 || a < b) { return -1 }
+    if mode != 4 && b <= 22 { return 1 }
+    return nil
+  }
+
+  // Resolve every event against the original grip, including reversals and clamped drags.
+  struct Grip {
+    let frequency, mode, start, side: Int
+    let pixels: Double
+    let span: Int
+
+    func width(at dx: Double) -> Int {
+      ChannelWidth.drag(mode, start, side, dx, pixels, span)
+    }
+  }
+
+  static func slider(_ mode: Int, fraction: Double) -> Int {
+    let bounds = range(mode), tick = step(mode)
+    let part = fraction.isFinite ? min(1, max(0, fraction)) : 0
+    let hz = Double(bounds.lowerBound) + part * Double(bounds.upperBound - bounds.lowerBound)
+    return min(bounds.upperBound, max(bounds.lowerBound, Int((hz / Double(tick)).rounded()) * tick))
+  }
+
+  static func resize(_ mode: Int, _ start: Int, _ outward: Int) -> Int {
+    let limits = range(mode)
+    let delta = min(limits.upperBound, max(-limits.upperBound, outward))
+    return min(limits.upperBound, max(limits.lowerBound, start + delta * (mode == 3 || mode == 4 ? 1 : 2)))
+  }
+
+  static func drag(_ mode: Int, _ start: Int, _ edge: Int, _ dx: Double, _ width: Double, _ span: Int) -> Int {
+    guard width > 0, span > 0, dx.isFinite else { return start }
+    let hz = min(1, max(-1, dx / width)) * Double(span)
+    let tick = step(mode)
+    let outward = Int((hz / Double(tick)).rounded()) * tick * edge
+    return resize(mode, start, outward)
+  }
+}
 struct DecoderSettings: Codable, Equatable {
   var decoder: UInt8
   var gain: Int
@@ -80,6 +144,7 @@ struct Preset: Codable, Equatable, Identifiable {
   var hz: Int
   var mode: Int
   var settings: DecoderSettings?
+  var bandwidth: Int?
 }
 
 struct USBRecovery {
@@ -151,6 +216,7 @@ enum RadioLibrary {
   static func presets(_ bytes: Data) -> [Preset] {
     ((try? JSONDecoder().decode([Preset].self, from: bytes)) ?? []).filter {
       limits.contains($0.hz) && (0..<8).contains($0.mode) && ($0.settings?.valid ?? true)
+        && ($0.bandwidth == nil || ChannelWidth.range($0.mode).contains($0.bandwidth ?? 0))
     }
   }
   static func drag(_ start: Int, _ delta: Double, _ width: Double, _ span: Int, _ step: Int) -> Int {
@@ -207,7 +273,7 @@ struct Bookmarks: View {
             list.removeAll { $0.hz == rx.hz && $0.mode == rx.mode }
             let options = DecoderSettings(decoder: rx.decoder, gain: rx.gain, dcs: rx.mode == 0 ? rx.dcs : 0)
             list.append(Preset(name: label.isEmpty ? rx.station : label, hz: rx.hz, mode: rx.mode,
-                               settings: includeDecoder ? options : nil))
+                               settings: includeDecoder ? options : nil, bandwidth: rx.bandwidth))
             save(list)
             name = ""
           }
@@ -237,14 +303,18 @@ struct Bookmarks: View {
               rx.decoded = ""
             }
             rx.mode = item.mode
-            rx.tune(item.hz)
+            rx.recallWidth(item.bandwidth)
+            if rx.hz == item.hz { rx.adjust() } else { rx.tune(item.hz) }
             dismiss()
           } label: {
             HStack {
               VStack(alignment: .leading) {
                 Text(item.name)
+                if item.settings == nil, let width = item.bandwidth {
+                  Text(ChannelWidth.label(width)).font(.caption)
+                }
                 if let preset = item.settings {
-                  Text("\(Receiver.decoders[Int(preset.decoder)])   \(preset.rate) S/s   \(Receiver.widths[item.mode]) Hz").font(.caption)
+                  Text("\(Receiver.decoders[Int(preset.decoder)])   \(preset.rate) S/s   \(ChannelWidth.label(item.bandwidth ?? Receiver.widths[item.mode]))").font(.caption)
                   if rx.active { Text("Stop to recall decoder settings").font(.caption) }
                 }
               }

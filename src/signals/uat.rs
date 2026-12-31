@@ -75,6 +75,11 @@ impl Uat {
         Some(t)
     }
 }
+pub(crate) fn vertical(code: u32, down: bool) -> Option<i32> {
+    (1..=511)
+        .contains(&code)
+        .then(|| (code as i32 - 1) * if down { -64 } else { 64 })
+}
 fn decode_downlink(b: &[u8]) -> Option<Track> {
     let ty = b.first()? >> 3;
     if ty > 10 || b.len() < if ty == 0 { 18 } else { 34 } {
@@ -108,7 +113,25 @@ fn decode_downlink(b: &[u8]) -> Option<Track> {
     let state = field(96, 2);
     t.ground = state == 2;
     t.airborne = state < 2;
+    if t.ground {
+        t.speed = field(100, 10).checked_sub(1).map(f64::from);
+        let angle = f64::from(field(112, 9)) * 360. / 512.;
+        if let Some(k) = t.speed {
+            t.motion = format!("{k:.0} kt ground");
+        }
+        match field(110, 2) {
+            1 => t.course = Some(angle),
+            2 => t
+                .motion
+                .push_str(&format!("  {:03}°M heading", angle.round() as u32 % 360)),
+            3 => t
+                .motion
+                .push_str(&format!("  {:03}°T heading", angle.round() as u32 % 360)),
+            _ => {}
+        }
+    }
     if t.airborne {
+        t.vertical = vertical(field(123, 9), field(122, 1) != 0);
         let vel = |start| {
             Some(
                 f64::from(field(start + 1, 10).checked_sub(1)?)
@@ -126,6 +149,10 @@ fn decode_downlink(b: &[u8]) -> Option<Track> {
         }
     }
     if matches!(ty, 1 | 3) {
+        let code = field(136, 16) / (40 * 40);
+        if code < 24 {
+            t.category = super::ads::category(0xa0 + (code / 8) * 16 + code % 8);
+        }
         let mut name = String::new();
         for i in 0..3 {
             let v = field(136 + i * 16, 16);
@@ -182,4 +209,27 @@ fn short_downlink_repair_and_rejection() {
         assert_eq!(t.repaired, errors > 0);
         assert!((t.pos.unwrap().0 - 37.45338).abs() < 0.0001);
     }
+}
+
+#[test]
+fn downward_velocity_and_surface_movement_are_exclusive() {
+    let mut raw = [0u8; 34];
+    raw[0] = 8;
+    raw[17..19].copy_from_slice(&(5u16 * 1600).to_be_bytes());
+    raw[15] = 0x20;
+    raw[16] = 0xb0;
+    let t = decode_downlink(&raw).unwrap();
+    assert_eq!(t.vertical, Some(-640));
+    assert_eq!(t.category, "Heavy");
+    assert!(t.airborne);
+    raw[12] = 0x80;
+    raw[13] = 0x55;
+    raw[14] = 64;
+    let t = decode_downlink(&raw).unwrap();
+    assert!(t.ground && !t.airborne);
+    assert_eq!(t.vertical, None);
+    assert_eq!(t.speed, Some(20.));
+    assert_eq!(t.course, Some(90.));
+    raw[13] = 0;
+    assert!(decode_downlink(&raw).unwrap().speed.is_none());
 }

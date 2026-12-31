@@ -1,3 +1,4 @@
+import Radio.Flight27
 import Radio.Decoders26
 import Radio.Receiver25
 import Radio.Fidelity
@@ -12,11 +13,51 @@ import Radio.History
 import Radio.Delivery
 import Radio.Operation
 import Radio.Bindings
+import Radio.Gestures
 open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 
 open Radio.ReceiverTools
 open Radio.ReceiverState
+open Radio.Flight27
 def main : IO Unit := do
+  for (m,i) in Radio.Bindings.receiverModes.zipIdx do
+    let lo := Radio.Bindings.minBandwidth m
+    let hi := Radio.Bindings.maxBandwidth m
+    let base := Radio.Tables.bandwidth m
+    for w in [0,lo-1,lo,base,hi,hi+1,4294967295] do
+      IO.println s!"filterWidth {i} {w} {base} {(Radio.Gestures.channelWidth m w).getD 0}"
+    for d in ([-1000000,-1000,-1,0,1,1000,1000000] : List Int) do
+      IO.println s!"filterDrag {i} {base} {d} {Radio.Gestures.resized m base d}"
+  for s in ([-125000,-95000,-65000,-40000,-22000] : List Int) do
+    for d in ([-18000,0,2999,3000,3001,12000,22000] : List Int) do
+      for prev in ([-6000,0,1500,14000] : List Int) do
+        for t in [0,250,1000,10000] do
+          let (level, carry) := guardLevel s (s+d) (s+prev) t
+          IO.println s!"gate27 {s} {s+d} {s+prev} {t} {level} {carry}"
+  for k in [117999:137001] do
+    IO.println s!"air27 {k} {((carrier k).getD 0)}"
+  for c in [:2049] do
+    IO.println s!"alt27 {c} {((Radio.Flight27.selected c).getD 99999)}"
+  for c in [:513] do
+    for d in [true,false] do
+      IO.println s!"vv27 {c} {d} {((vertical c d).getD 99999)}"
+  for n in [0,1,6000,6001,6002,18446744073709551615] do
+    for o in [0,1,6000,18446744073709551614] do
+      IO.println s!"trail27 {n} {o} {connected n o}"
+  for live in [:64] do
+    for am in [0,1,2,8,21,42,63] do
+      for held in [0,1,2,4,8,16,32] do
+        IO.println s!"pick27 {live} {am} {held} {pick live am held}"
+  for df in [:32] do
+    for s in [false,true] do
+      for r in [false,true] do
+        for p in [false,true] do
+          IO.println s!"cancel27 {s} {r} {df} {p} {cancel s r df p}"
+  for n in [11,12,14,15,30] do
+    for p in [0,999,1000] do
+      for a in [2,3,4] do
+        for f in [1,2,3] do
+          IO.println s!"keep27 {n} {p} {a} {f} {keep 12 n p 3 a 2 f}"
   for air in [false, true] do
     for now in [300001, 18446744073709551614] do
       let fixes := [none, some (now-300001), some (now-300000), some (now-299999),

@@ -7,6 +7,15 @@ use serde::{Deserialize, Serialize};
 pub struct Options {
     #[arg(skip)]
     pub recorder_name: String,
+    /// Monitor up to six in-band channels. One "MHz AM|CH|NFM|WFM name" per line.
+    #[arg(long,default_value_t=String::new())]
+    pub monitor_group: String,
+    /// Manual group threshold in dBFS when automatic squelch is off.
+    #[arg(long,default_value_t=-55.,allow_negative_numbers=true)]
+    pub group_gate: f32,
+    /// Synchronous AM with adaptive interference rejection and speech hold.
+    #[arg(long)]
+    pub air_voice: bool,
     #[arg(skip)]
     pub decoder_name: String,
     #[arg(skip)]
@@ -156,6 +165,9 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             recorder_name: String::new(),
+            monitor_group: String::new(),
+            group_gate: -55.,
+            air_voice: false,
             decoder_name: String::new(),
             decoder_disabled: false,
             rig_meteor: None,

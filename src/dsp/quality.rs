@@ -370,6 +370,10 @@ impl Stereo {
 // envelope detection during acquisition, a carrier null or loss of lock.
 #[derive(Default)]
 pub(super) struct SyncAm {
+    quadrature: f32,
+    previous: f32,
+    corr: f32,
+    derivative_power: f32,
     phase: f32,
     step: f32,
     mean: C,
@@ -377,9 +381,25 @@ pub(super) struct SyncAm {
     blend: f32,
 }
 impl SyncAm {
+    // Full-carrier AM speech is in phase. A single unwanted side tone
+    // also appears in quadrature. Cancel only a sustained correlation
+    // with the quadrature derivative. No extra delay line or lookahead.
+    pub fn voice(&mut self, x: C, rate: f32) -> f32 {
+        let detected = self.step(x, rate);
+        let delta = self.quadrature - self.previous;
+        self.previous = self.quadrature;
+        let ac = detected - self.mean.re;
+        let factor = 1. / 1024.;
+        self.corr += factor * (ac * delta - self.corr);
+        self.derivative_power += factor * (delta * delta - self.derivative_power);
+        let coeff =
+            (self.corr / (self.derivative_power + self.power * 0.00001 + 1e-15)).clamp(-3., 3.);
+        detected - self.blend * self.blend * delta * coeff
+    }
     pub fn step(&mut self, x: C, rate: f32) -> f32 {
         let env = x.norm();
         let base = x * C::from_polar(1., -self.phase);
+        self.quadrature = base.im - self.mean.im;
         let error = base.arg();
         let a = TAU * 75. / rate;
         self.power += (x.norm_sqr() - self.power) * a;
@@ -408,6 +428,9 @@ pub(super) struct Gate {
     hold: usize,
 }
 impl Gate {
+    pub fn speech_hold(&mut self) {
+        self.hold = LOOKBACK + 5760;
+    }
     pub fn history_empty(&self) -> bool {
         self.history.is_empty()
     }
@@ -618,4 +641,46 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn speech_filter_rejects_a_side_tone_and_preserves_modulation() {
+    let mut sync = SyncAm::default();
+    let mut speech = SyncAm::default();
+    let mut sums = [[0f64; 3]; 2];
+    for n in 0..48000 {
+        let x = n as f32 * TAU / 48000.;
+        let wanted = (x * 1000.).sin();
+        let high = (x * 3200.).sin();
+        let iq = C::new(1. + 0.25 * wanted + 0.10 * high, 0.) + C::from_polar(0.12, x * 2500.);
+        for (row, v) in sums
+            .iter_mut()
+            .zip([sync.step(iq, 48000.), speech.voice(iq, 48000.)])
+        {
+            if n >= 24000 {
+                for (sum, reference) in row.iter_mut().zip([wanted, high, (x * 2500.).cos()]) {
+                    *sum += f64::from(v * reference);
+                }
+            }
+        }
+    }
+    for k in [0, 1] {
+        assert!((sums[1][k] / sums[0][k] - 1.).abs() < 0.02, "{sums:?}");
+    }
+    assert!(sums[1][2].abs() < sums[0][2].abs() * 0.4, "{sums:?}");
+}
+
+#[test]
+fn am_speech_keeps_the_existing_lookback_and_only_extends_the_tail() {
+    let mut gate = Gate::default();
+    assert_eq!(gate.step(C::ONE, false).0, C::ZERO);
+    for _ in 1..LOOKBACK {
+        gate.step(C::ZERO, false);
+    }
+    assert_eq!(gate.step(C::ZERO, true), (C::ONE, true));
+    gate.speech_hold();
+    for _ in 1..LOOKBACK + 5760 {
+        assert!(gate.step(C::ZERO, false).1);
+    }
+    assert!(!gate.step(C::ZERO, false).1);
 }

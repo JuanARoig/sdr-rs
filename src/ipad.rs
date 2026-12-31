@@ -154,11 +154,23 @@ pub(crate) fn iq_history_path(
     ))
 }
 
+fn channel_width(mode: Mode, requested: u32) -> Result<u32> {
+    if requested == 0 {
+        return Ok(mode.bandwidth());
+    }
+    ensure!(
+        (mode.min_bandwidth()..=mode.max_bandwidth()).contains(&requested),
+        "Invalid bandwidth for {mode:?}"
+    );
+    Ok(requested)
+}
+
 fn secondary(
     settings: &mut Settings,
     relative: i32,
     mode: u32,
     level: f32,
+    width: u32,
     rate: u32,
 ) -> Result<()> {
     if mode == u32::MAX {
@@ -176,7 +188,7 @@ fn secondary(
     let channel = Vfo {
         offset,
         mode,
-        bandwidth: mode.bandwidth(),
+        bandwidth: channel_width(mode, width)?,
         volume: level,
         muted: level == 0.,
         ..Vfo::for_mode(mode)
@@ -192,10 +204,10 @@ fn secondary(
 fn network_pair_in_passband() -> Result<()> {
     for kind in [Input::Rtl, Input::Sdrpp, Input::RtlTcp, Input::Demo] {
         let mut s = receiver(99900000, 1, 0.5, -1, kind)?;
-        secondary(&mut s, -245000, 0, 0.15, RATE)?;
+        secondary(&mut s, -245000, 0, 0.15, 0, RATE)?;
         assert_eq!(s.tuning.vfos[1].offset, 0);
         assert_eq!(s.tuning.vfos[1].mode, Mode::NFM);
-        assert!(secondary(&mut s, 500000, 1, 0.1, RATE).is_err());
+        assert!(secondary(&mut s, 500000, 1, 0.1, 0, RATE).is_err());
         assert_eq!(s.tuning.vfos.len(), 2);
     }
     Ok(())
@@ -298,10 +310,12 @@ mod model_comparison {
         let mut signals = 0;
         let mut mobile = 0;
         let mut usb25 = [0; 4];
+        let mut flight = [0usize; 8];
         let mut dec26 = [0; 10];
         let mut field = [0; 7];
         let mut fidelity = [0; 21];
         let mut tracking = [0; 11];
+        let mut widths = [0; 2];
         let mut transitions = [0; 6];
         let (mut rates, mut returns) = (0, 0);
         for row in std::fs::read_to_string(path).unwrap().lines() {
@@ -317,6 +331,93 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "filterWidth" => {
+                    let m = Mode::ALL[n(1) as usize];
+                    assert_eq!(m.bandwidth(), n(3) as u32);
+                    assert_eq!(channel_width(m, n(2) as u32).unwrap_or(0), n(4) as u32);
+                    widths[0] += 1;
+                }
+                "filterDrag" => {
+                    let m = Mode::ALL[n(1) as usize];
+                    let w = n(4) as u32;
+                    assert_eq!(channel_width(m, w).unwrap(), w);
+                    widths[1] += 1;
+                }
+                "gate27" => {
+                    let db = |i: usize| v[i].parse::<f32>().unwrap() / 1000.;
+                    let (level, carry) = crate::scan::guarded_density(db(1), db(2), db(3), db(4));
+                    assert!(
+                        (level - db(5)).abs() < 0.0001 && (carry - db(6)).abs() < 0.0001,
+                        "{row}"
+                    );
+                    flight[7] += 1;
+                }
+                "air27" => {
+                    assert_eq!(
+                        crate::aviation::carrier(n(1) as u32).unwrap_or_default(),
+                        n(2) as u32,
+                        "{row}"
+                    );
+                    flight[0] += 1;
+                }
+                "alt27" => {
+                    assert_eq!(
+                        crate::signals::ads::selected_feet(n(1) as u32).unwrap_or(99999),
+                        n(2) as u32,
+                        "{row}"
+                    );
+                    flight[1] += 1;
+                }
+                "vv27" => {
+                    assert_eq!(
+                        crate::signals::uat::vertical(n(1) as u32, v[2] == "true").unwrap_or(99999),
+                        v[3].parse::<i32>().unwrap(),
+                        "{row}"
+                    );
+                    flight[2] += 1;
+                }
+                "trail27" => {
+                    assert_eq!(crate::traffic::connect(n(1), n(2)), v[3] == "true", "{row}");
+                    flight[3] += 1;
+                }
+                "pick27" => {
+                    assert_eq!(
+                        crate::aviation::choose(n(1) as u8, n(2) as u8, n(3) as u8),
+                        n(4) as u8,
+                        "{row}"
+                    );
+                    flight[4] += 1;
+                }
+                "cancel27" => {
+                    assert_eq!(
+                        crate::signals::ads::cancellable(
+                            v[1] == "true",
+                            v[2] == "true",
+                            n(3) as u8,
+                            v[4] == "true"
+                        ),
+                        v[5] == "true",
+                        "{row}"
+                    );
+                    flight[5] += 1;
+                }
+                "keep27" => {
+                    use crate::mobile::{AirWindow, keep_gain};
+                    let old = AirWindow {
+                        clean: 12,
+                        aircraft: 3,
+                        fixes: 2,
+                        power: None,
+                    };
+                    let new = AirWindow {
+                        clean: n(1),
+                        aircraft: n(3),
+                        fixes: n(4),
+                        power: None,
+                    };
+                    assert_eq!(keep_gain(old, new, n(2)), v[5] == "true", "{row}");
+                    flight[6] += 1;
+                }
                 "credible26" => {
                     assert_eq!(
                         crate::signals::ads::credible(n(1), n(2)),
@@ -1178,6 +1279,7 @@ mod model_comparison {
                 _ => panic!("unknown reference {row}"),
             }
         }
+        assert_eq!(widths, [56, 56]);
         assert_eq!(transitions, [16, 54, 96, 96, 80, 200]);
         println!(
             "matched Lean: {} scanner, capture, replay, WAV, noise and calibration cases",
@@ -1185,6 +1287,11 @@ mod model_comparison {
         );
         assert_eq!(receiver_tools, 356);
         assert_eq!(signals, 271);
+        assert_eq!(flight, [19002, 2049, 1026, 24, 3136, 256, 135, 560]);
+        println!(
+            "matched Lean: {} aircraft and monitoring cases",
+            flight.iter().sum::<usize>()
+        );
         assert_eq!(dec26, [49, 90, 512, 64, 30, 30, 24, 144, 54, 256]);
         println!(
             "matched Lean: {} decoder and replay cases",

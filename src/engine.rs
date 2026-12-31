@@ -236,6 +236,7 @@ pub fn select_frequency(t: &mut Tuning, index: usize, hz: u64, rate: u32, can_tu
     true
 }
 pub enum Control {
+    AircraftView(bool),
     Marker(usize, u32, i32),
     Plugins {
         dsp: Vec<String>,
@@ -345,6 +346,8 @@ pub struct Display {
     pub history_ms: u32,
     pub audio_ms: u64,
     pub calls: Vec<u32>,
+    pub call_hz: Vec<u64>,
+    pub activity: String,
     pub call_clock: u64,
     pub passband: Option<(f32, f32)>,
     pub requested_gain: Option<f32>,
@@ -767,6 +770,8 @@ fn run(
     let mut search_fft = None::<Spectrum>;
     let mut floor = crate::scan::Noise::default();
     let mut calls = crate::monitor::Calls::default();
+    let mut bank = None::<crate::aviation::Bank>;
+    let mut bypassed = false;
     let mut health = Health::default();
     let mut gain_guard = crate::mobile::Gain::default();
     let mut air_gain = crate::mobile::AirGain::default();
@@ -775,6 +780,7 @@ fn run(
     let mut dc = C::ZERO;
     let mut deadline = Instant::now();
     let mut screen = Instant::now();
+    let mut map_visible = false;
     let mut skipped_displays = 0u64;
     let mut changed = true;
     'rx: while report.samples < limit {
@@ -1135,6 +1141,10 @@ fn run(
                     if let Some(src) = receiver.as_mut() {
                         src.action(action)?;
                     }
+                }
+                Control::AircraftView(shown) => {
+                    map_visible = shown;
+                    screen = Instant::now();
                 }
                 Control::Stop => break 'rx,
                 Control::Tune(t) => {
@@ -1694,6 +1704,26 @@ fn run(
                 };
                 v.match_monitor(hz);
             }
+            for v in &mut tuning.vfos {
+                v.air_voice = x.air_voice && v.mode == crate::dsp::Mode::AM;
+            }
+            if !x.monitor_group.trim().is_empty() {
+                ensure!(
+                    tuning.vfos.len() == 1
+                        && !tuning.vfos[0].disabled
+                        && decoders.is_empty()
+                        && scanner.is_none()
+                        && trigger.is_none(),
+                    "Groups require one enabled channel with scanning, decoders and recording triggers off"
+                );
+                bank = Some(crate::aviation::Bank::new(
+                    x,
+                    &tuning.vfos[0],
+                    tuning.center,
+                    rate,
+                    frame_phase,
+                )?);
+            }
             channels.resize_with(tuning.vfos.len(), || None);
             for (slot, cfg) in channels.iter_mut().zip(&tuning.vfos) {
                 if cfg.disabled {
@@ -1849,15 +1879,30 @@ fn run(
                 }
             }
         }
+        // ADS-B and UAT replace the channel's audio with silence. A
+        // single decoder can go straight to its own independent I/Q tap.
+        let aircraft = decoders.len() == 1
+            && decoders[0].1.aircraft()
+            && tuning.vfos.len() == 1
+            && scanner.is_none()
+            && trigger.is_none()
+            && !tuning.vfos[0].auto_squelch
+            && !tuning.vfos[0].raw_rate_lock
+            && tuning.vfos[0].squelch <= -120.;
         fft.feed(iq);
         // One optional Hann spectrum for all noise gates and the range scanner.
-        let measure = tuning.vfos.iter().any(|v| v.auto_squelch && !v.disabled)
-            || scanner.as_ref().is_some_and(|s| s.adaptive());
+        let automatic = tuning.vfos.iter().any(|v| v.auto_squelch && !v.disabled);
+        let measure = automatic || scanner.as_ref().is_some_and(|s| s.adaptive());
         if measure || scanner.as_ref().is_some_and(|s| s.uses_fft()) {
             let spec = search_fft.get_or_insert_with(|| Spectrum::new(4096));
             spec.feed(iq);
             if measure && spec.ready() && floor.due(n, rate) {
                 floor.observe(spec.bins());
+            }
+            if automatic {
+                floor.guard_block(iq, rate);
+            } else {
+                floor.clear_guard();
             }
         } else if search_fft.take().is_some() {
             floor = Default::default();
@@ -1867,6 +1912,7 @@ fn run(
         {
             s.learn(floor.threshold(tuning.vfos[s.index].bandwidth, rate));
         }
+        let block_phase = frame_phase;
         let ticks = frame_phase + n as u64 * AUDIO_RATE as u64;
         let due = (ticks / rate as u64) as usize;
         frame_phase = ticks % rate as u64;
@@ -1937,7 +1983,19 @@ fn run(
             if tuning.vfos[i].auto_squelch {
                 ch.threshold(floor.threshold(tuning.vfos[i].bandwidth, rate));
             }
-            ch.process(iq, &mut scratch);
+            if let Some(b) = &mut bank {
+                b.process(iq, &mut scratch, due, &floor, rate);
+                ch.monitor_level = Some(b.level());
+            } else if aircraft && i == decoders[0].1.index {
+                bypassed = true;
+                scratch.clear();
+                scratch.resize(due, [0.; 2]);
+            } else {
+                if i == 0 && std::mem::take(&mut bypassed) {
+                    *ch = Channel::with_phase(&tuning.vfos[i], rate, block_phase);
+                }
+                ch.process(iq, &mut scratch);
+            }
             ensure!(
                 scratch.len() == due,
                 "Channel audio clock lost synchronization"
@@ -1957,6 +2015,9 @@ fn run(
                         (report.samples + n as u64) * 1000 / u64::from(rate),
                     );
                 }
+            }
+            if aircraft {
+                ch.monitor_level = decoders[0].1.signal_level();
             }
             if let Some(host) = &mut companion {
                 for (target, bridge) in &mut host.bridges {
@@ -2237,19 +2298,27 @@ fn run(
         }
         shift.advance(due);
         if shift.seconds != 0 {
-            calls.observe(
-                tuning
-                    .vfos
-                    .first()
-                    .filter(|v| !v.disabled)
-                    .map(|v| tuning.center.saturating_add_signed(i64::from(v.offset))),
-                channels
-                    .first()
-                    .and_then(Option::as_ref)
-                    .is_some_and(|ch| ch.transmitting()),
-                report.samples * 1000 / u64::from(rate),
-                shift.available(),
-            );
+            if let Some(b) = &bank {
+                calls.group(
+                    b.active,
+                    report.samples * 1000 / u64::from(rate),
+                    shift.available(),
+                );
+            } else {
+                calls.observe(
+                    tuning
+                        .vfos
+                        .first()
+                        .filter(|v| !v.disabled)
+                        .map(|v| tuning.center.saturating_add_signed(i64::from(v.offset))),
+                    channels
+                        .first()
+                        .and_then(Option::as_ref)
+                        .is_some_and(|ch| ch.transmitting()),
+                    report.samples * 1000 / u64::from(rate),
+                    shift.available(),
+                );
+            }
         }
         if Instant::now() >= screen {
             #[cfg(feature = "audio")]
@@ -2268,6 +2337,11 @@ fn run(
                     history_ms: replay.available_ms(rate),
                     audio_ms: shift.available(),
                     call_clock: report.samples * 1000 / u64::from(rate),
+                    call_hz: calls
+                        .labels(report.samples * 1000 / u64::from(rate), shift.available()),
+                    activity: bank
+                        .as_ref()
+                        .map_or_else(String::new, crate::aviation::Bank::activity),
                     calls: calls
                         .offsets(report.samples * 1000 / u64::from(rate), shift.available()),
                     passband: tuning.vfos.first().map(|v| v.limits()),
@@ -2388,6 +2462,11 @@ fn run(
                 skipped_displays = skipped_displays.saturating_add(1);
             }
             let period = Duration::from_secs_f64(1. / settings.fft_fps as f64);
+            let period = if aircraft && map_visible {
+                period.max(Duration::from_millis(160))
+            } else {
+                period
+            };
             screen += period;
             if screen < Instant::now() {
                 screen = Instant::now() + period;

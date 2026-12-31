@@ -10,6 +10,8 @@ USB reception requires an M-series iPad running iPadOS 26 or later and a compati
 2. Attach the antenna and plug the SDR into the iPad with a USB-C adapter.
 3. Open sdr-rs, select **RTL-SDR USB** and **WFM**, then tap **Start**. The default frequency is 99.9 MHz.
 
+Tap **Bandwidth** to set the filter width in Hz or reset it for the current mode. Drag either edge of the shaded filter on the upper graph. For USB or LSB, drag the outer edge. Bookmarks save the width with the station.
+
 Tap the frequency to enter MHz. Tap the spectrum to tune, drag horizontally to change frequency in steps or pinch to zoom. Drag the divider to change the waterfall height. Use **Bookmarks** to name and recall a frequency and mode.
 
 Tap **Audio** or **I/Q** to start a WAV recording. Under **Instant replay**, select 15 to 60 seconds. Turn on **Keep I/Q** to save raw samples too. Tap **Save recent audio** or **Save recent I/Q**. A confirmation appears above the controls. Stop reception and open **Recordings** to play, share or delete a file. The same recordings appear in Files under On My iPad > sdr-rs.
@@ -60,6 +62,8 @@ Run `bash ipad/check.sh` to check the C transport with a mock driver and build u
 For our development build, the provisioning profile required a vendor-only USB entitlement for Realtek (0x0bda). The driver still matched only products 0x2832 and 0x2838. The distribution configuration lists both product IDs explicitly.
 
 ## Tests
+
+On an 11-inch M4 iPad Pro, v0.27.0 played KISS99.9 clearly through the bundled driver with a Nooelec NESDR SMArt v5. Automatic squelch stayed closed on three quiet airband channels for 92 seconds through three gain changes. An AM test signal opened it.
 
 On an 11-inch M4 iPad Pro, v0.26.0 played KISS99.9 clearly through the bundled driver with a Nooelec NESDR SMArt v5 at 1.024 MS/s. RDS identified the station. At 1090 MHz, the iPad received ADS-B and Mode S reports at 2 and 2.4 MS/s. The map showed two tracked aircraft, one with a recent position. We switched rates without reconnecting the receiver.
 

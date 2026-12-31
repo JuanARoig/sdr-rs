@@ -12,7 +12,7 @@ pub const SECTORS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 #[cfg(any(feature = "gui", test))]
 pub const SORT: [&str; 5] = ["Callsign", "Altitude", "Speed", "Distance", "Last heard"];
 type Point = [f64; 2];
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct View {
     pub ring: usize,
@@ -32,6 +32,12 @@ pub struct View {
     pub trend: bool,
     pub follow: bool,
     pub coverage: bool,
+    pub connected: bool,
+    pub phase: u8,
+    pub watched_only: bool,
+    pub category: String,
+    pub within: String,
+    pub runways: String,
     pub lower: String,
     pub upper: String,
     pub watch: Vec<String>,
@@ -58,6 +64,12 @@ impl Default for View {
             trend: true,
             follow: false,
             coverage: false,
+            connected: false,
+            phase: 0,
+            watched_only: false,
+            category: String::new(),
+            within: String::new(),
+            runways: String::new(),
             lower: String::new(),
             upper: String::new(),
             watch: vec![],
@@ -121,14 +133,26 @@ pub struct Mark {
     pub label: String,
     pub corner: Option<Point>,
     pub trail: Vec<Point>,
+    pub links: Vec<[f64; 5]>,
     pub direction: Option<f64>,
     pub symbol: Vec<Point>,
     pub vector: Option<Point>,
     pub faded: bool,
     pub watched: bool,
 }
+#[derive(Serialize)]
+pub struct Runway {
+    pub label: String,
+    pub start: Point,
+    pub end: Point,
+}
 #[derive(Default, Serialize)]
 pub struct Scene {
+    pub altitudes: Vec<Point>,
+    pub levels: Vec<Point>,
+    pub typical: [Option<f64>; 8],
+    pub fields: Vec<Runway>,
+    pub warning: String,
     pub rows: Vec<Row>,
     pub marks: Vec<Mark>,
     pub origin: Point,
@@ -144,7 +168,153 @@ pub struct Scene {
     pub invalid_limits: bool,
 }
 #[derive(Default)]
+struct Geometry {
+    anchor: Option<Position>,
+    cached: std::collections::HashMap<(u64, u64), Position>,
+}
+impl Geometry {
+    fn offset(&mut self, anchor: Position, p: Position) -> Position {
+        if self.anchor != Some(anchor) || self.cached.len() >= 4096 {
+            self.anchor = Some(anchor);
+            self.cached.clear();
+        }
+        *self
+            .cached
+            .entry((p.0.to_bits(), p.1.to_bits()))
+            .or_insert_with(|| course(anchor, p))
+    }
+}
+struct Cached {
+    view: View,
+    w: f64,
+    h: f64,
+    scene: std::sync::Arc<Scene>,
+}
+#[derive(Default)]
+struct History {
+    seen: bool,
+    label: std::cell::RefCell<Option<Label>>,
+
+    altitude: VecDeque<(u64, f64)>,
+    level: VecDeque<(u64, f64)>,
+}
+// A position or received-power update need not rebuild the data block.
+// Label placement still checks all aircraft and prediction lines.
+struct Label {
+    name: String,
+    state: (Option<i32>, Option<i32>, Option<f64>, bool),
+    fields: (bool, bool, bool, bool),
+    text: String,
+}
+impl History {
+    fn label_for(&self, t: &Track, v: &View) -> String {
+        let state = (t.feet, t.vertical, t.speed, t.ground);
+        let fields = (v.callsign, v.altitude, v.speed, v.trend);
+        let mut cached = self.label.borrow_mut();
+        if let Some(c) = cached.as_ref()
+            && c.name == t.name
+            && c.state == state
+            && c.fields == fields
+        {
+            return c.text.clone();
+        }
+        let mut label = if t.name.is_empty() {
+            t.id.clone()
+        } else {
+            t.name.clone()
+        };
+        let alt = t
+            .feet
+            .map(|ft| format!("{:03}", (ft as f64 / 100.).round() as i32))
+            .unwrap_or_else(|| "---".into());
+        let trend = match t.vertical {
+            Some(n) if n > 0 => "+",
+            Some(n) if n < 0 => "-",
+            _ => " ",
+        };
+        let speed = t
+            .speed
+            .map(|k| format!("{k:03.0}"))
+            .unwrap_or_else(|| "---".into());
+        if !v.callsign {
+            label.clear();
+        }
+        let mut row = String::new();
+        if v.altitude {
+            row += if t.ground { "GND" } else { &alt };
+        }
+        if v.trend {
+            row += trend;
+        }
+        if v.speed {
+            row.push(' ');
+            row += &speed;
+        }
+        if !row.trim().is_empty() {
+            if !label.is_empty() {
+                label.push('\n');
+            }
+            label.push_str(row.trim());
+        }
+        *cached = Some(Label {
+            name: t.name.clone(),
+            state,
+            fields,
+            text: label.clone(),
+        });
+        label
+    }
+}
+fn sample(history: &mut VecDeque<(u64, f64)>, stamp: u64, value: f64) {
+    if !value.is_finite() {
+        return;
+    }
+    if let Some(old) = history.back_mut() {
+        if stamp <= old.0 {
+            return;
+        }
+        if stamp / 1000 == old.0 / 1000 {
+            *old = (stamp, value);
+            return;
+        }
+    }
+    if history.len() >= 60 {
+        history.pop_front();
+    }
+    history.push_back((stamp, value));
+}
+pub(crate) fn connect(newer: u64, older: u64) -> bool {
+    newer > older && newer - older <= 6000
+}
+fn runway(line: &str) -> Option<(&str, Position, Position)> {
+    let mut words = line.split_whitespace();
+    let name = words.next()?;
+    if name.len() > 14
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-/.".contains(&b))
+    {
+        return None;
+    }
+    let mut point = || {
+        let a = words.next()?.parse::<f64>().ok()?;
+        let b = words.next()?.parse::<f64>().ok()?;
+        (a.abs() <= 90. && b.abs() <= 180.).then_some((a, b))
+    };
+    let a = point()?;
+    let b = if line.split_whitespace().count() == 3 {
+        a
+    } else {
+        point()?
+    };
+    (words.next().is_none() && course(a, b).0 <= 5.).then_some((name, a, b))
+}
+#[derive(Default)]
 pub struct Board {
+    cache: std::cell::RefCell<VecDeque<Cached>>,
+    geometry: std::cell::RefCell<Geometry>,
+    history_air: BTreeMap<String, History>,
+    distances: [VecDeque<f64>; 8],
     data: Option<Box<Batch>>,
     anchor: Option<Position>,
     estimate: Option<Position>,
@@ -333,6 +503,28 @@ impl Board {
                 ..Default::default()
             }
         }
+        self.cache.get_mut().clear();
+        if matches!(b.kind, Kind::Adsb | Kind::Uat) {
+            // Mark each touched entry in the same pass as the history update.
+            for t in &b.tracks {
+                let series = if let Some(old) = self.history_air.get_mut(&t.id) {
+                    old
+                } else {
+                    self.history_air.entry(t.id.clone()).or_default()
+                };
+                series.seen = true;
+                if let Some(ft) = t.feet
+                    && !t.ground
+                {
+                    sample(&mut series.altitude, t.alt_time, ft as f64);
+                }
+                if let Some(db) = t.db {
+                    sample(&mut series.level, t.at, db as f64);
+                }
+            }
+            self.history_air
+                .retain(|_, series| std::mem::take(&mut series.seen));
+        }
         self.recent.push_back((b.now, b.valid));
         while self.recent.len() > 2 && self.recent[1].0 + 5000 <= b.now {
             self.recent.pop_front();
@@ -362,6 +554,11 @@ impl Board {
                     let (dist, bearing) = course(home, p);
                     let i = sector(bearing.round() as u32);
                     self.sectors[i] = self.sectors[i].max(dist);
+                    let window = &mut self.distances[i];
+                    if window.len() >= 128 {
+                        window.pop_front();
+                    }
+                    window.push_back(dist);
                 }
             }
         }
@@ -415,10 +612,12 @@ impl Board {
             if let Some(b) = &mut self.data {
                 Self::resolve_ground(b, station);
             }
-            self.sectors = [0.; 8];
+            self.reset_range();
         }
     }
     pub fn reset_range(&mut self) {
+        self.cache.get_mut().clear();
+        self.distances = Default::default();
         self.sectors = [0.; 8];
     }
     pub fn reports(&self, query: &str) -> Vec<&Report> {
@@ -446,6 +645,24 @@ impl Board {
             s += &format!("{},\"{guard}{value}\"\r\n", r.utc);
         }
         s.into_bytes()
+    }
+    // Compact and expanded windows can be visible at the same time.
+    pub fn cached(&self, v: &View, w: f64, h: f64) -> std::sync::Arc<Scene> {
+        let mut cache = self.cache.borrow_mut();
+        if let Some(c) = cache.iter().find(|c| c.w == w && c.h == h && c.view == *v) {
+            return c.scene.clone();
+        }
+        let scene = std::sync::Arc::new(self.scene(v, w, h));
+        if cache.len() >= 2 {
+            cache.pop_front();
+        }
+        cache.push_back(Cached {
+            view: v.clone(),
+            w,
+            h,
+            scene: scene.clone(),
+        });
+        scene
     }
     pub fn scene(&self, v: &View, w: f64, h: f64) -> Scene {
         let mut out = Scene::default();
@@ -507,16 +724,49 @@ impl Board {
         }
         if self.station == home {
             out.range = self.sectors;
+            for (val, history) in out.typical.iter_mut().zip(&self.distances) {
+                if history.len() >= 5 {
+                    let mut values = history.iter().copied().collect::<Vec<_>>();
+                    values.sort_unstable_by(f64::total_cmp);
+                    let i = values.len() / 2;
+                    *val = Some((values[i] + values[(values.len() - 1) / 2]) * 0.5);
+                }
+            }
         }
         let scale = w.min(h).max(1.) / (2. * v.radius());
         out.spacing = v.radius() / 3. * scale;
         let limits = v.limits();
         out.invalid_limits = out.air && limits.is_none();
         let q = v.query.trim().to_ascii_lowercase();
+        let within = v
+            .within
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && *n > 0.);
+        let limit = out.air && !v.within.trim().is_empty();
+        if limit && (within.is_none() || home.is_none()) {
+            out.warning = "Enter a receiver position and positive distance in NM".into();
+        }
+        let category = v.category.trim().to_ascii_lowercase();
+        let mut geom = self.geometry.borrow_mut();
+        let mut bearing = |p: Position| geom.offset(anchor.unwrap_or(p), p);
         let mut tracks: Vec<_> = b
             .tracks
             .iter()
             .filter(|t| !out.air || limits.is_some_and(|(l, h)| in_band(t.feet, l, h)))
+            .filter(|t| {
+                !out.air
+                    || ((!v.watched_only || v.watched(t))
+                        && (v.phase == 0
+                            || (v.phase == 1 && t.airborne)
+                            || (v.phase == 2 && t.ground))
+                        && (category.is_empty()
+                            || t.category.to_ascii_lowercase().contains(&category))
+                        && (!limit
+                            || home.is_some()
+                                && within.zip(t.pos).is_some_and(|(d, p)| bearing(p).0 <= d)))
+            })
             .filter(|t| q.is_empty() || t.text().to_ascii_lowercase().contains(&q))
             .collect();
         let mut origin = [w / 2. + v.pan[0] * scale, h / 2. + v.pan[1] * scale];
@@ -549,10 +799,33 @@ impl Board {
                 }
             }
         }
-        let project = |p: Position| {
-            let (r, a) = course(anchor.unwrap_or(p), p);
+        let mut project = |p: Position| {
+            let (r, a) = bearing(p);
             add(origin, polar(r * scale, a))
         };
+        if out.air && anchor.is_some() {
+            for (i, line) in v
+                .runways
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .enumerate()
+            {
+                if i >= 32 {
+                    out.warning = "Up to 32 airport references".into();
+                    break;
+                }
+                if let Some((name, a, b)) = runway(line) {
+                    out.fields.push(Runway {
+                        label: name.into(),
+                        start: project(a),
+                        end: project(b),
+                    });
+                } else {
+                    out.warning = format!("Check airport reference {}", i + 1);
+                }
+            }
+        }
         let name = |t: &&Track| {
             if t.name.is_empty() || b.kind == Kind::Aprs {
                 t.id.clone()
@@ -561,23 +834,53 @@ impl Board {
             }
         };
         let distance = |t: &&Track| home.zip(t.pos).map(|(a, p)| course(a, p).0);
-        tracks.sort_by(|a, c| {
-            let ord = match v.sort {
-                0 => name(a).cmp(&name(c)),
-                1 => c.feet.cmp(&a.feet),
-                2 => c
-                    .speed
-                    .partial_cmp(&a.speed)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                3 => distance(a)
-                    .unwrap_or(f64::INFINITY)
-                    .total_cmp(&distance(c).unwrap_or(f64::INFINITY)),
-                _ => c.at.cmp(&a.at),
-            };
-            if v.reverse { ord.reverse() } else { ord }
-        });
+        if v.sort == 3 {
+            tracks.sort_by_cached_key(|t| distance(t).unwrap_or(f64::INFINITY).to_bits());
+            if v.reverse {
+                tracks.reverse();
+            }
+        } else {
+            tracks.sort_by(|a, c| {
+                let ord = match v.sort {
+                    0 => {
+                        fn key(t: &Track, aprs: bool) -> &str {
+                            if t.name.is_empty() || aprs {
+                                &t.id
+                            } else {
+                                &t.name
+                            }
+                        }
+                        key(a, b.kind == Kind::Aprs).cmp(key(c, b.kind == Kind::Aprs))
+                    }
+                    1 => c.feet.cmp(&a.feet),
+                    2 => c
+                        .speed
+                        .partial_cmp(&a.speed)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                    _ => c.at.cmp(&a.at),
+                };
+                if v.reverse { ord.reverse() } else { ord }
+            });
+        }
         let mut occupied = vec![];
+        for field in &out.fields {
+            let [x, y] = field.start;
+            occupied.push([x - 3., y - 13., x + field.label.len() as f64 * 7., y + 3.]);
+        }
         for t in &tracks {
+            if t.id == v.selected
+                && let Some(series) = self.history_air.get(&t.id)
+            {
+                let points = |values: &VecDeque<(u64, f64)>| {
+                    values
+                        .iter()
+                        .filter(|(stamp, _)| fresh(b.now, *stamp, 60000))
+                        .map(|(stamp, n)| [(b.now - stamp) as f64 / 1000., *n])
+                        .collect()
+                };
+                out.altitudes = points(&series.altitude);
+                out.levels = points(&series.level);
+            }
             let range = home.zip(t.pos).map(|(a, p)| course(a, p));
             let age = (b.now - t.at) / 1000;
             let fix = if t.pos.is_some() {
@@ -598,7 +901,7 @@ impl Board {
                 distance: range.map(|r| r.0),
                 bearing: range.map(|r| r.1),
                 detail: format!("{}{}   Heard {age} s ago{fix}", t.text(), range_label),
-                point: t.pos.map(project),
+                point: t.pos.map(&mut project),
             });
             if let Some(p) = t.pos {
                 let [x, y] = project(p);
@@ -620,49 +923,35 @@ impl Board {
                 .zip(t.speed)
                 .filter(|_| v.minutes > 0 && (!v.selected_only || selected))
                 .map(|(a, k)| add(pos, polar(vector_nm(k, v.minutes) * scale, a)));
-            let mut label = name(&t);
-            if out.air {
-                let alt = t
-                    .feet
-                    .map(|ft| format!("{:03}", (ft as f64 / 100.).round() as i32))
-                    .unwrap_or_else(|| "---".into());
-                let trend = match t.vertical {
-                    Some(n) if n > 0 => "+",
-                    Some(n) if n < 0 => "-",
-                    _ => " ",
-                };
-                let speed = t
-                    .speed
-                    .map(|k| format!("{k:03.0}"))
-                    .unwrap_or_else(|| "---".into());
-                if !v.callsign {
-                    label.clear();
-                }
-                let mut row = String::new();
-                if v.altitude {
-                    row += if t.ground { "GND" } else { &alt };
-                }
-                if v.trend {
-                    row += trend;
-                }
-                if v.speed {
-                    row.push(' ');
-                    row += &speed;
-                }
-                if !row.trim().is_empty() {
-                    if !label.is_empty() {
-                        label.push('\n');
-                    }
-                    label.push_str(row.trim());
-                }
-            }
+            let label = if out.air
+                && let Some(series) = self.history_air.get(&t.id)
+            {
+                series.label_for(t, v)
+            } else {
+                name(&t)
+            };
+            let mut links = Vec::new();
+            let mut previous = (t.fix, pos);
             let trail = t
                 .trail
                 .iter()
                 .rev()
                 .filter(|(time, _)| fresh(b.now, *time, if out.air { 90000 } else { 900000 }))
                 .take(v.trail.min(24) as usize)
-                .map(|(_, p)| project(*p))
+                .map(|(stamp, p)| {
+                    let point = project(*p);
+                    if v.connected && out.air && connect(previous.0, *stamp) {
+                        links.push([
+                            previous.1[0],
+                            previous.1[1],
+                            point[0],
+                            point[1],
+                            1. - (b.now - stamp) as f64 / 90000.,
+                        ]);
+                    }
+                    previous = (*stamp, point);
+                    point
+                })
                 .collect();
             out.marks.push(Mark {
                 id: t.id.clone(),
@@ -671,6 +960,7 @@ impl Board {
                 watched: v.watched(t),
                 corner: None,
                 trail,
+                links,
                 direction,
                 symbol: symbol(pos, direction, t.category),
                 vector,
@@ -877,6 +1167,106 @@ mod tests {
             fix: 1000,
             ..Default::default()
         }
+    }
+    #[test]
+    fn incremental_label_refreshes_on_altitude_name_and_preferences() {
+        let mut v = View::default();
+        let series = History::default();
+        let mut t = flight("ID", (0., 0.));
+        let a = series.label_for(&t, &v);
+        assert!(a.contains("ID") && a.contains("348"));
+        t.pos = Some((10., 20.));
+        t.db = Some(-17.);
+        assert_eq!(a, series.label_for(&t, &v));
+        t.feet = Some(12000);
+        t.name = "AAL123".into();
+        let b = series.label_for(&t, &v);
+        assert!(b.contains("120") && b.contains("AAL123"));
+        v.altitude = false;
+        assert!(!series.label_for(&t, &v).contains("120"));
+    }
+    #[test]
+    fn cached_history_filters_reference_points_and_medians() {
+        let mut b = Board::default();
+        let mut v = View {
+            lat: "0".into(),
+            lon: "0".into(),
+            runways: "TEST 0 0 0.01 0\nBAD 90 0 0 0".into(),
+            phase: 1,
+            within: "20".into(),
+            category: "HEAVY".into(),
+            watch: vec!["F1".into()],
+            watched_only: true,
+            selected: "F1".into(),
+            ..Default::default()
+        };
+        b.locate(v.location());
+        for i in 1..=70 {
+            let mut t = flight("F1", (0., if i == 1 { 1. } else { 0.1 }));
+            t.fix = i * 1000;
+            t.at = t.fix;
+            t.alt_time = t.at;
+            t.airborne = true;
+            t.category = "Heavy";
+            t.db = Some(-21.);
+            b.ingest(batch(t.at, vec![t]));
+        }
+        let frame = b.cached(&v, 600., 600.);
+        assert_eq!(frame.rows.len(), 1);
+        assert_eq!(frame.fields.len(), 1);
+        assert_eq!(frame.altitudes.len(), 60);
+        assert_eq!(frame.levels.len(), 60);
+        assert!((frame.typical[2].unwrap() - 6.).abs() < 0.05);
+        assert!(std::sync::Arc::ptr_eq(&frame, &b.cached(&v, 600., 600.)));
+        v.phase = 2;
+        assert!(b.cached(&v, 600., 600.).rows.is_empty());
+        v.phase = 1;
+        v.within = "5".into();
+        assert!(b.cached(&v, 600., 600.).rows.is_empty());
+        v.within = "20".into();
+        v.watch.clear();
+        assert!(b.cached(&v, 600., 600.).rows.is_empty());
+        b.ingest(batch(72000, vec![]));
+        assert!(b.history_air.is_empty());
+        assert!(connect(6000, 0) && !connect(6001, 0) && !connect(0, 1));
+        assert!(runway("BAD NaN 0").is_none());
+    }
+    #[test]
+    #[ignore = "local map throughput benchmark"]
+    fn repeated_dense_map_frames() {
+        let mut b = Board::default();
+        let v = View {
+            lat: "0".into(),
+            lon: "0".into(),
+            ..Default::default()
+        };
+        b.ingest(batch(
+            1000,
+            (0..100)
+                .map(|i| {
+                    flight(
+                        &format!("ID{i}"),
+                        ((i % 10) as f64 / 12., (i / 10) as f64 / 12.),
+                    )
+                })
+                .collect(),
+        ));
+        let now = std::time::Instant::now();
+        for _ in 0..200 {
+            std::hint::black_box(b.scene(&v, 1000., 800.));
+        }
+        let old = now.elapsed();
+        let now = std::time::Instant::now();
+        for i in 0..200 {
+            if i % 4 == 0 {
+                b.cache.get_mut().clear();
+            }
+            std::hint::black_box(b.cached(&v, 1000., 800.));
+        }
+        eprintln!(
+            "200 static views, 100 targets: full {old:?}, reuse on 3/4 views {:?}",
+            now.elapsed()
+        );
     }
     #[test]
     fn category_icons_and_measured_sectors() {

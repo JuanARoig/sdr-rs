@@ -10,13 +10,17 @@ pub(super) struct Air {
     filled: usize,
     rate: u32,
     time: u64,
+    floor: f32,
+    overlap: usize,
+    next_fit: u64,
+    pub recovered: u64,
     pub rejected: u64,
     pub corrected: u64,
     pub unsupported: u64,
     pub jumps: u64,
     pairs: VecDeque<Pair>,
     fixes: VecDeque<(u32, u64, Position)>,
-    known: VecDeque<(u32, u64)>,
+    known: std::collections::BTreeMap<u32, u64>,
 }
 impl Default for Air {
     fn default() -> Self {
@@ -26,7 +30,7 @@ impl Default for Air {
 pub(crate) fn repair_allowed(df: u8, tc: u8, known: bool, weak: bool) -> bool {
     df == 17 && matches!(tc, 1..=4 | 19) && known && weak
 }
-fn category(code: u32) -> &'static str {
+pub(super) fn category(code: u32) -> &'static str {
     match code {
         0xa1 => "Light",
         0xa2 => "Small",
@@ -77,17 +81,61 @@ fn local((y, x): (u32, u32), odd: bool, home: Position) -> Option<Position> {
     let lon = decode(home.1, x, zones(lat) - i32::from(odd));
     (lat.abs() <= 90.).then_some((lat, (lon + 180.).rem_euclid(360.) - 180.))
 }
+// Byte-at-a-time Mode S parity. The table is built at compile time.
 pub(crate) fn crc(data: &[u8]) -> u32 {
-    let mut r = 0u32;
-    for &byte in data {
-        r ^= u32::from(byte) << 16;
-        for _ in 0..8 {
-            r = (r << 1) ^ if r & 0x800000 != 0 { 0x1fff409 } else { 0 };
+    const REMAINDER: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < 256 {
+            let mut r = (i as u32) << 16;
+            let mut k = 0;
+            while k < 8 {
+                r = (r << 1) ^ if r & 0x800000 != 0 { 0x1fff409 } else { 0 };
+                k += 1;
+            }
+            table[i] = r;
+            i += 1;
         }
-    }
-    r
+        table
+    };
+    data.iter().fold(0u32, |r, &byte| {
+        ((r << 8) & 0xffffff) ^ REMAINDER[((r >> 16) as u8 ^ byte) as usize]
+    })
 }
 
+// Decode the 100-foot, reflected Gray-code altitude. The ordering of
+// D2,D4,A1..A4,B1..B4 and C1..C4 differs from the order on the wire.
+fn altitude(ac: u32) -> Option<i32> {
+    if ac & 0x40 != 0 {
+        return None;
+    } // Metric or reserved
+    if ac & 0x10 != 0 {
+        return Some((((ac >> 2) & 0x7e0) | ((ac >> 1) & 16) | (ac & 15)) as i32 * 25 - 1000);
+    }
+    let gray = |order: &[u32]| {
+        let mut v = 0;
+        let mut bit = 0;
+        for &shift in order {
+            bit ^= ((ac >> shift) & 1) as i32;
+            v = 2 * v + bit;
+        }
+        v
+    };
+    let coarse = gray(&[2, 0, 11, 9, 7, 5, 3, 1]);
+    let fine = match gray(&[12, 10, 8]) {
+        7 => 5,
+        n @ 1..=4 => n,
+        _ => return None,
+    };
+    let hundreds = if coarse % 2 == 1 { 6 - fine } else { fine };
+    Some(500 * coarse + 100 * hundreds - 1300)
+}
+pub(crate) fn cancellable(strict: bool, repaired: bool, df: u8, strong: bool) -> bool {
+    !strict && !repaired && df == 17 && strong
+}
+pub(crate) fn selected_feet(code: u32) -> Option<u32> {
+    (1..=2047).contains(&code).then(|| (code - 1) * 32)
+}
 fn zones(lat: f64) -> i32 {
     if lat.abs() >= 87. {
         return if lat.abs() == 87. { 2 } else { 1 };
@@ -140,6 +188,107 @@ fn global(e: (u32, u32), o: (u32, u32), odd: bool) -> Option<Position> {
         if x >= 180. { x - 360. } else { x },
     ))
 }
+// A sample straddling two PPM symbols contains energy from both.
+// Fit the four preamble pulses, then retain just the two cheapest paths
+// (previous bit 0/1). Match amplitudes, not power, under receiver noise.
+// All timing values are tenths of a sample. No resampling or heap buffer.
+#[cold]
+fn sequence(q: &[f32], step: i32, floor: f32) -> Option<([u8; 14], i32)> {
+    let weight =
+        |start: i32, j: i32| ((start + step).min(j + 10) - start.max(j)).max(0) as f32 * 0.1;
+    let mut phase = 0;
+    let mut best = 0.;
+    let mut energy = 0.;
+    for offset in -6..=6 {
+        let (mut dot, mut norm) = (0., 0.);
+        for (j, &y) in q.iter().take(14).enumerate() {
+            let mut w = 0.;
+            for k in [0, 2, 7, 9] {
+                w += weight(k * step + offset, j as i32 * 10);
+            }
+            dot += w * (y - floor);
+            norm += w * w;
+        }
+        if dot > 0. && dot * dot > best * norm {
+            best = dot * dot / norm;
+            energy = dot / norm;
+            phase = offset;
+        }
+    }
+    if energy <= floor * 3. {
+        return None;
+    }
+    let expected: [f32; 11] = std::array::from_fn(|i| (floor + energy * (i as f32 * 0.1)).sqrt());
+    let mut cost = [f32::INFINITY, 0.];
+    let mut trace = [[0u8; 2]; 112];
+    for (i, row) in trace.iter_mut().enumerate() {
+        let start = (16 + i as i32 * 2) * step + phase;
+        // Adjacent bit cells share at most one sample. Compute the two
+        // branch costs together and take just one square root per sample.
+        let mut branches = [cost; 2];
+        for k in start / 10..(start + 2 * step) / 10 {
+            let Some(&y) = q.get(k as usize) else {
+                continue;
+            };
+            let value = y.sqrt();
+            let j = k * 10;
+            let overlap = |left: i32| ((left + step).min(j + 10) - left.max(j)).max(0) as usize;
+            let carry = overlap(start - step);
+            for (bit, pair) in branches.iter_mut().enumerate() {
+                let w = overlap(start + (1 - bit as i32) * step);
+                let a = value - expected[w + carry];
+                let b = value - expected[w];
+                pair[0] += a * a;
+                pair[1] += b * b;
+            }
+        }
+        let mut next = [0.; 2];
+        for (bit, pair) in branches.iter().enumerate() {
+            row[bit] = u8::from(pair[1] < pair[0]);
+            next[bit] = pair[row[bit] as usize];
+        }
+        cost = next;
+    }
+    let mut bit = usize::from(cost[1] < cost[0]);
+    let mut m = [0u8; 14];
+    for (i, row) in trace.iter().enumerate().rev() {
+        m[i / 8] |= (bit as u8) << (7 - i % 8);
+        bit = row[bit] as usize;
+    }
+    (m[0] >> 3 == 17 && crc(&m) == 0).then_some((m, phase))
+}
+// A 2.4 MS/s half-bit spans 12 tenths of a sample. The weights
+// repeat after ten cells (five bits). Keep products in their original
+// order so equal-power decisions and the weak-bit rule do not change.
+#[derive(Clone, Copy)]
+struct Bin {
+    at: usize,
+    weights: [f32; 3],
+}
+const fn grid(phase: i32) -> [Bin; 10] {
+    let mut cells = [Bin {
+        at: 0,
+        weights: [0.; 3],
+    }; 10];
+    let mut i = 0;
+    while i < 10 {
+        let x = ((16 + i as i32) * 12 + phase) as usize;
+        let w = x % 10;
+        let b = w + 2;
+        cells[i] = Bin {
+            at: x / 10,
+            weights: [
+                (10 - w) as f32,
+                if b > 10 { 10. } else { b as f32 },
+                b.saturating_sub(10) as f32,
+            ],
+        };
+        i += 1;
+    }
+    cells
+}
+const FAST_PHASES: [i32; 5] = [0, 3, -3, 5, -5];
+const GRIDS: [[Bin; 10]; 5] = [grid(0), grid(3), grid(-3), grid(5), grid(-5)];
 impl Air {
     pub fn new(rate: u32) -> Self {
         Self {
@@ -148,26 +297,61 @@ impl Air {
             filled: 0,
             rate,
             time: 0,
+            floor: 0.,
+            overlap: 0,
+            next_fit: 0,
+            recovered: 0,
             rejected: 0,
             corrected: 0,
             unsupported: 0,
             jumps: 0,
             pairs: VecDeque::new(),
             fixes: VecDeque::new(),
-            known: VecDeque::new(),
+            known: Default::default(),
         }
     }
     fn known(&self, id: u32) -> bool {
         self.known
-            .iter()
-            .any(|&(a, t)| a == id && self.time - t <= u64::from(self.rate) * 30)
+            .get(&id)
+            .is_some_and(|&at| self.time - at <= u64::from(self.rate) * 30)
     }
     fn remember(&mut self, id: u32) {
-        self.known.retain(|&(a, _)| a != id);
-        if self.known.len() >= 256 {
-            self.known.pop_front();
+        if let Some(at) = self.known.get_mut(&id) {
+            *at = self.time;
+            return;
         }
-        self.known.push_back((id, self.time));
+        if self.known.len() >= 256
+            && let Some((&oldest, _)) = self.known.iter().min_by_key(|&(_, &t)| t)
+        {
+            self.known.remove(&oldest);
+        }
+        self.known.insert(id, self.time);
+    }
+    // Cancel one strong frame in the part of the window which would
+    // otherwise be discarded. Never subtract from the next full window.
+    fn cancel(&mut self, m: &[u8; 14], peak: f32, noise: f32, phase: i32) {
+        let n = if self.rate == 2_400_000 { 288 } else { 240 };
+        let step = (n / 24) as i32;
+        let mut power = [0f32; 288];
+        for i in 0..112 {
+            let cell = 16 + 2 * i + usize::from(bits(m, i, 1) == 0);
+            let start = cell as i32 * step + phase;
+            for j in (start / 10)..=(start + step - 1) / 10 {
+                if j < n as i32 {
+                    let part = (start + step).min(10 * j + 10) - start.max(10 * j);
+                    power[j as usize] += (peak - noise) * part as f32 * 0.1;
+                }
+            }
+        }
+        for (i, &v) in power[..n].iter().enumerate() {
+            let j = (self.head + i) % n;
+            let residual = (self.ring[j] - v).max(0.);
+            self.ring[j] = residual;
+            self.ring[j + n] = residual;
+        }
+        // Ignore the original preamble and never chain cancellations.
+        self.filled = n - 16;
+        self.overlap = n - 16;
     }
     pub fn push(&mut self, p: f32) -> Option<Track> {
         self.time += 1;
@@ -175,12 +359,26 @@ impl Air {
         let n = if fast { 288 } else { 240 };
         self.ring[self.head] = p;
         self.ring[self.head + n] = p;
-        self.head = (self.head + 1) % n;
+        self.head += 1;
+        if self.head == n {
+            self.head = 0;
+        }
+        // Estimate noise from a clipped, decimated power envelope so
+        // strong replies have little influence on the weak-signal path.
+        if self.time & 31 == 1 && p.is_finite() {
+            if self.floor <= 0. {
+                self.floor = p;
+            } else {
+                self.floor += (p.min(self.floor * 5.) - self.floor) * (1. / 128.);
+            }
+        }
         self.filled += 1;
         if self.filled < n {
             return None;
         }
         self.filled -= 1;
+        let collision = self.overlap != 0;
+        self.overlap = self.overlap.saturating_sub(1);
         let q = &self.ring[self.head..self.head + n];
         // Scale the threshold to the local quiet intervals. Keep the original
         // exact-phase path for very clean 2 MHz captures.
@@ -204,28 +402,45 @@ impl Air {
         let peak = (a + b + c + d) * 0.25;
         let low = a.min(b).min(c).min(d);
         let legacy = !fast && low > q[1].max(q[3]).max(q[6]).max(q[8]).max(q[10]) && low * 4. > gap;
+        let noise = gap * (1. / 7.);
+        let marginal = !legacy
+            && self.floor > 0.
+            && peak > self.floor * 3.8
+            && peak > noise * 1.8
+            && low >= peak * 0.18
+            && low > noise * 0.64;
         if peak <= 1e-12
             || (!legacy
+                && !marginal
                 && (peak * 2.45 <= gap
                     || low < 0.25 * peak
                     || (!fast && a + b + c + d <= 1.5 * (q[1] + q[3] + q[8] + q[10]))))
         {
             return None;
         }
+        let strict = collision
+            || (!legacy
+                && (peak * 2.45 <= gap
+                    || low < 0.25 * peak
+                    || (!fast && peak * 4. <= 1.5 * (q[1] + q[3] + q[8] + q[10]))));
+        let mut alignment = 0;
         let mut suspect = None;
         let mut accepted = None;
         let mut candidate = false;
         // Integrate over half-bit bins, in tenths of a sample. Try nearby
         // alignments only after a plausible preamble. No RF interpolation buffer.
         let step = if fast { 12 } else { 10 };
-        let phases: &[i32] = if fast {
-            &[0, 3, -3, 5, -5]
-        } else {
-            &[0, -4, 4]
-        };
-        for &phase in phases {
+        let phases: &[i32] = if fast { &FAST_PHASES } else { &[0, -4, 4] };
+        for (idx, &phase) in phases.iter().enumerate() {
+            let grid = &GRIDS[idx];
             let cell = |i: usize| {
-                if !fast && phase == 0 {
+                if fast {
+                    let c = grid[(i - 16) % 10];
+                    let j = c.at + 12 * ((i - 16) / 10);
+                    let [a, b, d] = c.weights;
+                    return a * q[j] + b * q[(j + 1).min(287)] + d * q[(j + 2).min(287)];
+                }
+                if phase == 0 {
                     return q[i];
                 }
                 let x = (i as i32 * step + phase) as usize;
@@ -251,7 +466,8 @@ impl Air {
                         17 | 18 | 20 | 21 => 112,
                         _ => 0,
                     };
-                    if size == 0 {
+                    if size == 0 || (strict && df != 17) {
+                        size = 0;
                         break;
                     }
                 }
@@ -282,16 +498,39 @@ impl Air {
             }
             candidate = true;
             if parity == 0 {
+                alignment = phase;
                 accepted = Some((m, size, id, false));
                 break;
             }
             // Never repair identity, status, altitude or position. A single
             // uncertain callsign/velocity bit on an established address only.
             let weak_bit = weak.0 < 0.15;
-            if repair_allowed(df, m[4] >> 3, weak_bit && self.known(id), weak_bit) {
+            if !strict && repair_allowed(df, m[4] >> 3, weak_bit && self.known(id), weak_bit) {
                 m[weak.1 / 8] ^= 1 << (7 - weak.1 % 8);
                 if crc(&m) == 0 {
                     suspect = Some((m, size, id, true))
+                }
+            }
+        }
+        // Limit expensive rescoring on noise and do not replace a
+        // validated result. Only exact extended squitters are eligible.
+        if accepted.is_none()
+            && suspect.is_none()
+            && !collision
+            && self.time >= self.next_fit
+            && peak > noise * 3.
+            && peak > self.floor * 4.
+            && low > noise
+            && candidate
+            && q[16 * step as usize / 10].max(q[16 * step as usize / 10 + usize::from(fast)])
+                > noise
+        {
+            self.next_fit = self.time + 100;
+            if let Some((m, offset)) = sequence(q, step, self.floor.min(noise)) {
+                let id = bits(&m, 8, 24);
+                if id != 0 && id != 0xffffff {
+                    alignment = offset;
+                    accepted = Some((m, 112, id, false));
                 }
             }
         }
@@ -305,6 +544,9 @@ impl Air {
             n - (16 + size * 2) * n / 240
         };
         let df = m[0] >> 3;
+        if cancellable(strict, repaired, df, peak > noise.max(self.floor) * 12.) {
+            self.cancel(&m, peak, noise, alignment);
+        }
         if !repaired && matches!(df, 17 | 11) {
             self.remember(id);
         }
@@ -320,12 +562,23 @@ impl Air {
             let mut t = Track::new(format!("{id:06X}"));
             t.source = "Mode S";
             let ac = bits(&m, 19, 13);
-            if matches!(df, 4 | 20) && ac & 0x50 == 0x10 {
-                let ft = (((ac >> 2) & 0x7e0) | ((ac >> 1) & 16) | (ac & 15)) as i32 * 25 - 1000;
+            if matches!(df, 4 | 20)
+                && let Some(ft) = altitude(ac)
+            {
                 t.feet = Some(ft);
                 t.alt = format!("{ft} ft");
             } else if matches!(df, 5 | 21) && ac != 0 {
                 t.status = format!("Squawk {:04}", squawk(ac));
+            }
+            // Comm-B BDS 2,0 carries its own register number. Require a
+            // known address and legal callsign characters before using it.
+            if matches!(df, 20 | 21) && m[4] == 0x20 {
+                let name: String = (0..8)
+                    .map(|i| super::letter(bits(&m, 40 + 6 * i, 6)))
+                    .collect();
+                if (0..8).all(|i| matches!(bits(&m,40+6*i,6),1..=26|32|48..=57)) {
+                    t.name = name.trim().into();
+                }
             }
             Some(t)
         };
@@ -333,6 +586,7 @@ impl Air {
             self.unsupported += 1;
             return None;
         };
+        self.recovered += u64::from(collision);
         t.db = Some(10. * peak.log10());
         t.repaired = repaired;
         self.corrected += u64::from(repaired);
@@ -348,6 +602,7 @@ impl Air {
                 5..=8 => 52,
                 9..=18 | 20..=22 => 39,
                 19 => 40,
+                29 => 39,
                 28 | 31 => 87,
                 _ => 0,
             };
@@ -364,6 +619,30 @@ impl Air {
         });
         t.source = source;
         match tc {
+            29 if f(37, 2) == 1 => {
+                let mut info = Vec::new();
+                if let Some(ft) = selected_feet(f(41, 11)) {
+                    info.push(format!(
+                        "Selected {ft} ft ({})",
+                        if f(40, 1) == 1 { "FMS" } else { "MCP" }
+                    ));
+                }
+                if f(78, 1) == 1 {
+                    for (index, label) in [
+                        (79, "Autopilot"),
+                        (80, "VNAV"),
+                        (81, "Altitude hold"),
+                        (83, "Approach"),
+                        (85, "LNAV"),
+                    ] {
+                        if f(index, 1) == 1 {
+                            info.push(label.to_string());
+                        }
+                    }
+                }
+                // An empty but valid update clears the previous modes.
+                t.intent = Some(info.join("  "));
+            }
             31 if f(37, 3) <= 1 && matches!(f(72, 3), 1 | 2) => {
                 let nac = f(76, 4);
                 let sil = f(82, 2);
@@ -437,12 +716,9 @@ impl Air {
                 if f(32, 5) >= 20 {
                     t.feet = Some((alt as f64 / 0.3048).round() as i32);
                     t.alt = format!("{alt} m GNSS")
-                } else if alt & 16 != 0 {
-                    t.feet = Some((((alt >> 1) & 0x7f0) | (alt & 15)) as i32 * 25 - 1000);
-                    t.alt = format!(
-                        "{} ft",
-                        (((alt >> 1) & 0x7f0) | (alt & 15)) as i32 * 25 - 1000
-                    )
+                } else if let Some(ft) = altitude((alt & 0xfc0) << 1 | (alt & 63)) {
+                    t.feet = Some(ft);
+                    t.alt = format!("{ft} ft");
                 }
                 let odd = f(53, 1) != 0;
                 let coord = (f(54, 17), f(71, 17));
@@ -679,6 +955,97 @@ mod tests {
         assert_eq!(a.jumps, 1);
     }
     #[test]
+    fn overlap_recovers_a_second_verified_aircraft_only() {
+        for corrupt in [false, true] {
+            let mut a = Air::default();
+            for _ in 0..1024 {
+                a.push(0.001);
+            }
+            let mut power = [0.001f32; 360];
+            for (offset, amplitude, frame) in [
+                (0, 1., "8D4840D6202CC371C32CE0576098"),
+                (
+                    64,
+                    0.24,
+                    if corrupt {
+                        "8D485020994409940838175B284E"
+                    } else {
+                        "8D485020994409940838175B284F"
+                    },
+                ),
+            ] {
+                let b = (0..28)
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&frame[i..i + 2], 16).unwrap())
+                    .collect::<Vec<_>>();
+                for i in 0..240 {
+                    if if i < 16 {
+                        [0, 2, 7, 9].contains(&i)
+                    } else {
+                        bits(&b, (i - 16) / 2, 1) == 1 - i as u32 % 2
+                    } {
+                        power[offset + i] += amplitude;
+                    }
+                }
+            }
+            let ids = power
+                .into_iter()
+                .filter_map(|p| a.push(p))
+                .map(|t| t.id)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids,
+                if corrupt {
+                    vec!["4840D6"]
+                } else {
+                    vec!["4840D6", "485020"]
+                }
+            );
+            assert_eq!(a.recovered, u64::from(!corrupt));
+        }
+    }
+    #[test]
+    fn target_state_comm_b_and_gillham() {
+        let mut a = Air::default();
+        let mut raw = TEST;
+        raw[4..].fill(0);
+        let mut put = |first: usize, n: usize, v: u32| {
+            for i in 0..n {
+                raw[(first + i) / 8] |= (((v >> (n - i - 1)) & 1) as u8) << (7 - (first + i) % 8);
+            }
+        };
+        put(32, 5, 29);
+        put(37, 2, 1);
+        put(40, 1, 1);
+        put(41, 11, 1001);
+        for pos in [79, 80, 81, 83, 85] {
+            put(pos, 1, 1);
+        }
+        assert_eq!(
+            a.report(&raw).unwrap().intent.as_deref(),
+            Some("Selected 32000 ft (FMS)")
+        );
+        raw[9] |= 2;
+        let t = a.report(&raw).unwrap();
+        assert!(
+            t.intent
+                .unwrap()
+                .contains("Autopilot  VNAV  Altitude hold  Approach  LNAV")
+        );
+        assert_eq!(selected_feet(0), None);
+        assert_eq!(altitude(0x100), Some(-1200));
+        assert_eq!(altitude(0x102), Some(-300));
+        assert_eq!(altitude(0x40), None);
+        assert_eq!(altitude(0), None);
+        assert!(waveform(&mut a, TEST, 0, None, 0).is_some());
+        let mut reply = TEST;
+        reply[..5].copy_from_slice(&[20 << 3, 0, 1, 2, 0x20]);
+        let t = waveform(&mut a, reply, 0x4840d6, None, 0).unwrap();
+        assert_eq!(t.name, "KLM1023");
+        assert_eq!(t.feet, Some(-300));
+        assert!(waveform(&mut Air::default(), reply, 0x4840d6, None, 0).is_none());
+    }
+    #[test]
     fn published_mode_s_frames() {
         let mut a = Air::default();
         assert!(send(&mut a, "8D40621D58C382D690C8AC2863A6").is_none());
@@ -731,4 +1098,47 @@ fn aircraft_status_and_ground_vectors() {
     assert!(t.ground && t.pos.is_none());
     assert_eq!(ground_fix((0, 0, false), (0.12, 0.1)), Some((0., 0.)));
     assert_eq!(ground_fix((0, 0, true), (0., 0.)), Some((0., 0.)));
+}
+
+#[test]
+fn mode_s_cache_renews_without_extending_other_addresses() {
+    let mut a = Air::default();
+    for i in 1..=256 {
+        a.time += 1;
+        a.remember(i);
+    }
+    a.time += 1;
+    a.remember(1);
+    a.remember(257);
+    assert!(!a.known(2) && a.known(1) && a.known(257));
+    assert_eq!(a.known.len(), 256);
+    a.time += 60000001;
+    assert!(!a.known(1));
+    for byte in 0..=255u8 {
+        let mut r = u32::from(byte) << 16;
+        for _ in 0..8 {
+            r = (r << 1) ^ if r & 0x800000 != 0 { 0x1fff409 } else { 0 };
+        }
+        assert_eq!(crc(&[byte]), r);
+    }
+}
+
+#[test]
+fn polyphase_cells_cover_the_same_samples_for_all_112_bits() {
+    for (phase, grid) in FAST_PHASES.into_iter().zip(GRIDS) {
+        for i in 0..224 {
+            let c = grid[i % 10];
+            let x = ((i + 16) as i32 * 12 + phase) as usize;
+            let j = c.at + 12 * (i / 10);
+            assert!(j < 288);
+            assert_eq!(j, x / 10);
+            for (tap, w) in c.weights.iter().enumerate() {
+                let start = (j + tap) * 10;
+                assert_eq!(
+                    *w,
+                    (x + 12).min(start + 10).saturating_sub(x.max(start)) as f32
+                );
+            }
+        }
+    }
 }

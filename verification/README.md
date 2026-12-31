@@ -1,5 +1,7 @@
 # Lean verification of sdr-rs
 
+[Flight27](Radio/Flight27.lean) checks aviation channel mapping, selected altitude, UAT climb and descent rates, gain decisions, overlap recovery, sampling indices, trail gaps, AM priority over FM and automatic squelch. The squelch proofs cover the threshold margin after a broadband rise, bounded release and recovery at steady levels. Rust checks 26,188 cases against Lean, including 560 squelch cases. Signal tests cover the FFT estimate, noise bursts and AM onset. Compiler checks cover the spectrum transform before median selection, noise scaling before threshold adjustment, group bandwidth, channel selection, AM filtering and map cache updates. Signal recovery, audio quality and processing speed are tested separately with [recordings and synthetic signals](../docs/v0.27.0.md#compare-two-builds).
+
 [Decoders26](Radio/Decoders26.lean) checks bounds for aircraft positions, gain trials, ADS-B correction, UAT blocks, ACARS messages and SSTV images. It also covers SAME header voting, RDS timing, VOR identifiers, Meteor passbands and transmission selection. It bounds the recent position count by the number of targets and excludes missing, expired and future fixes. Rust checks 1,253 cases against Lean. Another 18 checks on compiler output cover frame handling, sample rates, image writes, RDS recovery and replay selection across desktop, Android and iPad. Use I/Q replay to test signal recovery and the audio tests to check delay.
 
 [Receiver25](Radio/Receiver25.lean) covers the playback buffer limit, replay timing, iPad sample rates, repeated I/Q and history bounds. Rust checks 240 cases against Lean. The iPad compiler checks include testing for repeated samples before decoding.
@@ -79,7 +81,9 @@ GitHub Actions runs the full proof check before building any platform. The check
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) generates 33,655 cases. [Rust](../src/ipad.rs) checks 33,490 and [Swift](../ipad/Tests/LibraryTests.swift) checks 219, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
+[Gestures.lean](Radio/Gestures.lean) checks the iPad filter limits, default widths and edge adjustments. Swift and Rust check 112 shared cases across all eight modes.
+
+[Vectors.lean](Vectors.lean) generates 61,210 cases. [Rust](../src/ipad.rs) checks 61,045 and [Swift](../ipad/Tests/LibraryTests.swift) checks 331, including the 112 filter cases and 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
 
 ### Regenerate the compiler data
 

@@ -302,12 +302,15 @@ pub(crate) struct Calls {
     start: Option<u64>,
     last: u64,
     done: VecDeque<(u64, u64)>,
+    frequencies: VecDeque<u64>,
+    grouped: bool,
     dial: Option<u64>,
 }
 impl Calls {
     pub(crate) fn observe(&mut self, dial: Option<u64>, open: bool, now: u64, available: u64) {
         if self.dial != dial || available == 0 {
             self.done.clear();
+            self.frequencies.clear();
             self.start = None;
             self.dial = dial;
         }
@@ -320,21 +323,46 @@ impl Calls {
             .is_some_and(|&(start, _)| now.saturating_sub(start) > available)
         {
             self.done.pop_front();
+            self.frequencies.pop_front();
         }
         if open {
             self.start.get_or_insert(now);
             self.last = now;
-        } else if now.saturating_sub(self.last) >= 250
-            && let Some(start) = self.start.take()
+        } else if now.saturating_sub(self.last) >= 250 {
+            self.finish(now, available);
+        }
+    }
+    fn finish(&mut self, now: u64, available: u64) {
+        if let Some(start) = self.start.take()
             && self.last.saturating_sub(start) >= 60
         {
             if self.done.len() == 32 {
                 self.done.pop_front();
+                self.frequencies.pop_front();
             }
             if now.saturating_sub(start) <= available {
                 self.done.push_back((start, self.last));
+                self.frequencies.push_back(self.dial.unwrap_or_default());
             }
         }
+    }
+    pub(crate) fn group(&mut self, hz: Option<u64>, now: u64, available: u64) {
+        self.grouped = true;
+        if let Some(freq) = hz
+            && self.dial != hz
+        {
+            self.finish(now, available);
+            self.dial = Some(freq);
+        }
+        self.observe(self.dial, hz.is_some(), now, available);
+    }
+    pub(crate) fn labels(&self, now: u64, available: u64) -> Vec<u64> {
+        self.done
+            .iter()
+            .zip(&self.frequencies)
+            .rev()
+            .filter_map(|(&(s, e), &f)| retained(s, s, e, now, available).then_some(f))
+            .collect()
     }
     pub(crate) fn offsets(&self, now: u64, available: u64) -> Vec<u32> {
         self.done
@@ -355,8 +383,23 @@ impl Calls {
             .iter()
             .find(|&&(start, end)| retained(stamp, start, end, now, available))?;
         let age = now.checked_sub(start)?;
-        let rewind = call_delay(age, available)?;
-        Some((rewind as u32, rewind - now.saturating_sub(end) + 100))
+        let mut rewind = call_delay(age, available)?;
+        let mut tail = 100;
+        if self.grouped {
+            if let Some(&(_, prev)) = self.done.iter().rev().find(|&&(_, e)| e < start) {
+                rewind = rewind.min(now - prev);
+            }
+            if let Some(next) = self
+                .done
+                .iter()
+                .find(|&&(s, _)| s > end)
+                .map(|t| t.0)
+                .or(self.start)
+            {
+                tail = tail.min(next.saturating_sub(end));
+            }
+        }
+        Some((rewind as u32, rewind - now.saturating_sub(end) + tail))
     }
 }
 
@@ -397,4 +440,26 @@ fn transmission_selection_tracks_start_instead_of_index() {
     assert_eq!(calls.select(1000, 2800, 2000), Some((1900, 550)));
     assert_eq!(calls.select(1000, 3100, 2000), None);
     assert_eq!(calls.select(1001, 2600, 2000), None);
+}
+
+#[test]
+fn group_replay_marks_frequency_switches_without_joining_calls() {
+    let mut c = Calls::default();
+    for n in 1..=60 {
+        c.group(
+            match n {
+                1..=15 => Some(118100000),
+                16..=30 => Some(118300000),
+                _ => None,
+            },
+            10 * n,
+            10 * n,
+        );
+    }
+    assert_eq!(c.offsets(600, 600), [440, 590]);
+    assert_eq!(c.labels(600, 600), [118300000, 118100000]);
+    assert_eq!(c.labels(600, 500), [118300000]);
+    assert_eq!(c.select(10, 600, 600), Some((600, 160)));
+    assert_eq!(c.select(160, 600, 600), Some((450, 250)));
+    assert_eq!(c.latest(1200, 500), None);
 }
