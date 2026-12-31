@@ -13,6 +13,30 @@ struct SDRApp: App {
 final class Receiver: ObservableObject {
   static let modes = ["NFM", "WFM", "AM", "USB", "LSB", "DSB", "CW", "RAW"]
   static let widths = [12500, 180000, 10000, 2700, 2700, 5400, 500, 40000]
+  @Published private var primaryWidths = Receiver.widths
+  @Published private var secondWidths = Receiver.widths
+  var bandwidth: Int {
+    decoder == 0 && !scanning ? primaryWidths[mode] : Self.widths[mode]
+  }
+  var secondaryBandwidth: Int { secondWidths[secondaryMode] }
+  var canResize: Bool {
+    !locked && !reconnecting && !scanning && decoder == 0 && (state == 0 || state == 2)
+  }
+
+  func recallWidth(_ value: Int?) {
+    primaryWidths[mode] = value ?? Self.widths[mode]
+  }
+
+  func setWidth(_ value: Int, secondChannel: Bool = false) {
+    guard canResize, ChannelWidth.range(secondChannel ? secondaryMode : mode).contains(value) else { return }
+    let old = secondChannel ? secondaryBandwidth : bandwidth
+    guard value != old else { return }
+    if secondChannel { secondWidths[secondaryMode] = value } else { primaryWidths[mode] = value }
+    if active && !sdr_adjust(dial, false) {
+      if secondChannel { secondWidths[secondaryMode] = old } else { primaryWidths[mode] = old }
+    }
+  }
+
   @Published var mode = 1
   @Published var source = 0
   @Published var address = ""
@@ -116,7 +140,9 @@ final class Receiver: ObservableObject {
   var dial: Dial {
     Dial(hz: UInt32(hz), mode: UInt32(mode), replay_center: UInt32(center), volume: muted ? 0 : Float(volume), gain: Int32(gain),
          relative: Int32(secondaryOffset), secondary_mode: second ? UInt32(secondaryMode) : UInt32.max,
-         secondary_level: muted ? 0 : Float(secondaryVolume), automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder, dcs: dcs,
+         secondary_level: muted ? 0 : Float(secondaryVolume),
+         bandwidth: UInt32(bandwidth), secondary_bandwidth: UInt32(secondaryBandwidth),
+         automatic: automatic, hysteresis: hysteresis, soft: soft, decoder: decoder, dcs: dcs,
          sync_am: synchronousAM, notch: notch, afc: afc, reduction: UInt8(reduction),
          auto_nr: autoReduction)
   }
@@ -331,12 +357,108 @@ final class Receiver: ObservableObject {
   }
 }
 
+private struct WidthControl: View {
+  let mode: Int
+  let width: Int
+  let apply: (Int) -> Void
+  @State private var presented = false
+  @State private var typed = ""
+  @State private var preview: Int?
+  @FocusState private var entering: Bool
+  private var limits: ClosedRange<Int> { ChannelWidth.range(mode) }
+
+  private var valid: Int? {
+    guard let v = Int(typed), limits.contains(v) else { return nil }
+    return v
+  }
+
+  private func commit(_ value: Int) {
+    entering = false
+    let bounded = min(limits.upperBound, max(limits.lowerBound, value))
+    apply(bounded)
+    typed = String(bounded)
+    preview = nil
+  }
+
+  // Use the finger position even on a fast drag. Only the release changes the DSP filter.
+  private var slider: some View {
+    GeometryReader { frame in
+      let length = max(1, frame.size.width - 30)
+      let fraction = Double((preview ?? width) - limits.lowerBound) / Double(limits.upperBound - limits.lowerBound)
+      ZStack(alignment: .leading) {
+        Capsule().fill(.secondary.opacity(0.3)).frame(height: 6)
+        Capsule().fill(.tint).frame(width: length * fraction + 15, height: 6)
+        Circle().fill(.white).frame(width: 30, height: 30).shadow(color: .black.opacity(0.3), radius: 2)
+          .offset(x: length * fraction)
+      }
+      .frame(height: 44)
+      .contentShape(Rectangle())
+      .gesture(DragGesture(minimumDistance: 0)
+        .onChanged { value in
+          let hz = ChannelWidth.slider(mode, fraction: (value.location.x - 15) / length)
+          preview = hz
+          typed = String(hz)
+        }
+        .onEnded { value in
+          commit(ChannelWidth.slider(mode, fraction: (value.location.x - 15) / length))
+        })
+    }
+    .frame(height: 44)
+    .accessibilityRepresentation {
+      Slider(value: Binding(get: { Double(width) }, set: { commit(Int($0.rounded())) }),
+             in: Double(limits.lowerBound)...Double(limits.upperBound))
+      .accessibilityLabel("Filter bandwidth")
+      .accessibilityValue(ChannelWidth.label(preview ?? width))
+    }
+  }
+
+  var body: some View {
+    Button("Bandwidth \(ChannelWidth.label(width))") {
+      typed = String(width)
+      preview = nil
+      presented = true
+    }
+    .monospacedDigit().fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+    .popover(isPresented: $presented) {
+      VStack(alignment: .leading, spacing: 14) {
+        HStack {
+          Text("\(Receiver.modes[mode]) bandwidth").font(.headline)
+          Spacer()
+          Button("Done") {
+            if let value = valid { commit(value); presented = false }
+          }.buttonStyle(.borderedProminent).disabled(valid == nil)
+        }
+        HStack {
+          TextField("Bandwidth in Hz", text: $typed).textFieldStyle(.roundedBorder)
+            .keyboardType(.numbersAndPunctuation).monospacedDigit()
+            .focused($entering).submitLabel(.done)
+            .onSubmit { if let value = valid { commit(value) } }
+          Text("Hz")
+        }
+        if valid == nil {
+          Text("Enter \(limits.lowerBound) to \(limits.upperBound) Hz").font(.caption)
+        }
+        slider
+        HStack {
+          Stepper(ChannelWidth.label(preview ?? width), onIncrement: { commit(width + ChannelWidth.step(mode)) },
+                  onDecrement: { commit(width - ChannelWidth.step(mode)) })
+        }
+        Button("Reset to \(ChannelWidth.label(Receiver.widths[mode]))") { commit(Receiver.widths[mode]) }
+      }
+      .padding().frame(width: 320)
+      .presentationCompactAdaptation(.popover)
+      .onChange(of: width) { typed = String(width) }
+    }
+  }
+}
+
 struct ReceiverView: View {
   @StateObject private var rx = Receiver()
   @Environment(\.scenePhase) private var phase
   @State private var edit = false
   @State private var input = ""
   @State private var step = 100000
+  @State private var graphWidth: Int?
   @State private var showHelp = false
   @State private var showTraffic = false
   @State private var showBand = false
@@ -374,8 +496,8 @@ struct ReceiverView: View {
         .textFieldStyle(.roundedBorder).disabled(rx.active)
     }
     ViewThatFits {
-      HStack { tuning; Spacer(); stepChoice }
-      VStack { tuning; stepChoice }
+      HStack { tuning; Spacer(); widthChoice; stepChoice }
+      VStack { tuning; HStack { widthChoice; Spacer(); stepChoice } }
     }
     modes.disabled(rx.scanning)
     if let previous = rx.previous {
@@ -385,7 +507,8 @@ struct ReceiverView: View {
   }
 
   private var spectrum: some View {
-    Spectrum(trace: rx.trace, hz: rx.hz, mode: rx.mode, bandwidth: Receiver.widths[rx.mode],
+    Spectrum(trace: rx.trace, hz: rx.hz, mode: rx.mode, bandwidth: rx.bandwidth,
+      resize: rx.canResize ? { rx.setWidth($0) } : nil, draft: $graphWidth,
       step: step, rate: rx.sampleRate, second: rx.second ? rx.secondaryOffset : nil,
       capture: rx.active ? rx.center : Int(sdr_capture_center(UInt32(rx.hz))),
       replay: rewindWaterfall && history > 0 && rx.state == 2 ? listenAgain : nil
@@ -823,6 +946,9 @@ struct ReceiverView: View {
         Picker("Channel 2 mode", selection: $rx.secondaryMode) {
           ForEach(Receiver.modes.indices, id: \.self) { i in Text(Receiver.modes[i]).tag(i) }
         }.pickerStyle(.segmented)
+        WidthControl(mode: rx.secondaryMode, width: rx.secondaryBandwidth) {
+          rx.setWidth($0, secondChannel: true)
+        }.disabled(!rx.canResize)
         Stepper("Offset \(rx.secondaryOffset) Hz", value: $rx.secondaryOffset, in: -650000...150000, step: step)
         Slider(value: Binding(get: { Double(rx.secondaryOffset) }, set: { rx.secondaryOffset = Int($0) }),
                in: -650000...150000, step: 1000)
@@ -858,11 +984,18 @@ struct ReceiverView: View {
     }.buttonStyle(.bordered).disabled(!rx.tunable)
   }
 
+  @ViewBuilder private var widthChoice: some View {
+    if rx.decoder == 0 {
+      WidthControl(mode: rx.mode, width: graphWidth ?? rx.bandwidth) { rx.setWidth($0) }
+        .disabled(!rx.canResize)
+    }
+  }
+
   private var stepChoice: some View {
     Picker("Step", selection: $step) {
       ForEach([100, 1000, 5000, 12500, 25000, 50000, 100000, 200000, 1_000_000], id: \.self) {
         value in
-        Text(value == 100 ? "100 Hz" : "\(Double(value)/1000,format:.number) kHz").tag(value)
+        Text("Step \(ChannelWidth.label(value))").tag(value)
       }
     }.disabled(!rx.tunable)
   }

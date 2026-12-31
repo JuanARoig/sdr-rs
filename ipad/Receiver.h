@@ -9,6 +9,7 @@ typedef struct {
     int32_t gain, relative;
     uint32_t secondary_mode;
     float secondary_level;
+    uint32_t bandwidth, secondary_bandwidth; // Hz. Zero uses the mode default.
     bool automatic, hysteresis, soft;
     uint8_t decoder;
     int16_t dcs;

@@ -124,11 +124,23 @@ pub(crate) fn iq_history_path(
     ))
 }
 
+fn channel_width(mode: Mode, requested: u32) -> Result<u32> {
+    if requested == 0 {
+        return Ok(mode.bandwidth());
+    }
+    ensure!(
+        (mode.min_bandwidth()..=mode.max_bandwidth()).contains(&requested),
+        "Invalid bandwidth for {mode:?}"
+    );
+    Ok(requested)
+}
+
 fn secondary(
     settings: &mut Settings,
     relative: i32,
     mode: u32,
     level: f32,
+    width: u32,
     rate: u32,
 ) -> Result<()> {
     if mode == u32::MAX {
@@ -146,7 +158,7 @@ fn secondary(
     let channel = Vfo {
         offset,
         mode,
-        bandwidth: mode.bandwidth(),
+        bandwidth: channel_width(mode, width)?,
         volume: level,
         muted: level == 0.,
         ..Vfo::for_mode(mode)
@@ -162,10 +174,10 @@ fn secondary(
 fn network_pair_in_passband() -> Result<()> {
     for kind in [Input::Rtl, Input::Sdrpp, Input::RtlTcp, Input::Demo] {
         let mut s = receiver(99900000, 1, 0.5, -1, kind)?;
-        secondary(&mut s, -245000, 0, 0.15, RATE)?;
+        secondary(&mut s, -245000, 0, 0.15, 0, RATE)?;
         assert_eq!(s.tuning.vfos[1].offset, 0);
         assert_eq!(s.tuning.vfos[1].mode, Mode::NFM);
-        assert!(secondary(&mut s, 500000, 1, 0.1, RATE).is_err());
+        assert!(secondary(&mut s, 500000, 1, 0.1, 0, RATE).is_err());
         assert_eq!(s.tuning.vfos.len(), 2);
     }
     Ok(())
@@ -270,6 +282,7 @@ mod model_comparison {
         let mut field = [0; 7];
         let mut fidelity = [0; 21];
         let mut tracking = [0; 11];
+        let mut widths = [0; 2];
         let mut transitions = [0; 6];
         let (mut rates, mut returns) = (0, 0);
         for row in std::fs::read_to_string(path).unwrap().lines() {
@@ -285,6 +298,18 @@ mod model_comparison {
                 receiver_tools += 1;
             }
             match v[0] {
+                "filterWidth" => {
+                    let m = Mode::ALL[n(1) as usize];
+                    assert_eq!(m.bandwidth(), n(3) as u32);
+                    assert_eq!(channel_width(m, n(2) as u32).unwrap_or(0), n(4) as u32);
+                    widths[0] += 1;
+                }
+                "filterDrag" => {
+                    let m = Mode::ALL[n(1) as usize];
+                    let w = n(4) as u32;
+                    assert_eq!(channel_width(m, w).unwrap(), w);
+                    widths[1] += 1;
+                }
                 "audioPair" => {
                     use crate::dsp::{adaptive, broadcast};
                     let delay = if n(1) == 0 {
@@ -1019,6 +1044,7 @@ mod model_comparison {
                 _ => panic!("unknown reference {row}"),
             }
         }
+        assert_eq!(widths, [56, 56]);
         assert_eq!(transitions, [16, 54, 96, 96, 80, 200]);
         println!(
             "matched Lean: {} scanner, capture, replay, WAV, noise and calibration cases",

@@ -10,11 +10,20 @@ import Radio.History
 import Radio.Delivery
 import Radio.Operation
 import Radio.Bindings
+import Radio.Gestures
 open Radio.Tables Radio.Tuning Radio.Operation Radio.Ipad
 
 open Radio.ReceiverTools
 open Radio.ReceiverState
 def main : IO Unit := do
+  for (m,i) in Radio.Bindings.receiverModes.zipIdx do
+    let lo := Radio.Bindings.minBandwidth m
+    let hi := Radio.Bindings.maxBandwidth m
+    let base := Radio.Tables.bandwidth m
+    for w in [0,lo-1,lo,base,hi,hi+1,4294967295] do
+      IO.println s!"filterWidth {i} {w} {base} {(Radio.Gestures.channelWidth m w).getD 0}"
+    for d in ([-1000000,-1000,-1,0,1,1000,1000000] : List Int) do
+      IO.println s!"filterDrag {i} {base} {d} {Radio.Gestures.resized m base d}"
   for (mode,ratio) in [(0,5),(1,3),(2,3),(3,0)] do
     for n in [0,1,2,3,4,5,255] do
       for p in [0,1,2,3,4,5,6,9,10,11] do

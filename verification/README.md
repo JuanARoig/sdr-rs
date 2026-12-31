@@ -73,7 +73,9 @@ GitHub Actions runs the full proof check before building any platform. The check
 bash verification/compare.sh
 ```
 
-[Vectors.lean](Vectors.lean) generates 33,417 cases. [Rust](../src/ipad.rs) checks 33,252 and [Swift](../ipad/Tests/LibraryTests.swift) checks 219, including 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
+[Gestures.lean](Radio/Gestures.lean) checks the iPad filter limits, default widths and edge adjustments. Swift and Rust check 112 shared cases across all eight modes.
+
+[Vectors.lean](Vectors.lean) generates 33,529 cases. [Rust](../src/ipad.rs) checks 33,364 and [Swift](../ipad/Tests/LibraryTests.swift) checks 331, including the 112 filter cases and 54 shared I/Q cases. The script runs Swift locally when available. GitHub Actions passes the same cases to the required iPad build. The comparisons check specific examples. They do not prove that the implementations match Lean on every input.
 
 ### Regenerate the compiler data
 

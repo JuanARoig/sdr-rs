@@ -56,6 +56,8 @@ pub struct Dial {
     relative: i32,
     secondary_mode: u32,
     secondary_level: f32,
+    bandwidth: u32,
+    secondary_bandwidth: u32,
     automatic: bool,
     hysteresis: bool,
     soft: bool,
@@ -71,6 +73,11 @@ pub struct Dial {
 impl Dial {
     fn settings(&self, input: Input, rate: u32) -> Result<crate::engine::Settings> {
         let mut s = receiver(self.hz, self.mode, self.volume, self.gain, input)?;
+        // Validate the requested filter before checking either edge of a recording.
+        let primary = &mut s.tuning.vfos[0];
+        if self.decoder == 0 {
+            primary.bandwidth = super::channel_width(primary.mode, self.bandwidth)?;
+        }
         if input == Input::Wav {
             super::restore_capture(&mut s, self.replay_center, self.hz, rate)?;
         }
@@ -113,6 +120,7 @@ impl Dial {
             self.relative,
             self.secondary_mode,
             self.secondary_level,
+            self.secondary_bandwidth,
             rate,
         )?;
         if let Some(second) = s.tuning.vfos.get_mut(1) {
@@ -554,32 +562,82 @@ unsafe extern "C" fn sdr_poll(out: *mut Readout) -> bool {
     })
 }
 
+#[cfg(test)]
+fn test_dial(volume: f32) -> Dial {
+    Dial {
+        hz: 99_900_000,
+        mode: 1,
+        replay_center: 99_655_000,
+        volume,
+        gain: -1,
+        relative: 0,
+        secondary_mode: u32::MAX,
+        secondary_level: 0.,
+        bandwidth: 0,
+        secondary_bandwidth: 0,
+        automatic: false,
+        hysteresis: false,
+        soft: false,
+        decoder: 0,
+        dcs: 0,
+        sync_am: false,
+        notch: false,
+        afc: false,
+        reduction: 0,
+        auto_nr: false,
+    }
+}
+
+#[test]
+fn ipad_channel_widths_keep_the_dial_and_respect_capture_edges() {
+    let mut d = test_dial(0.4);
+    let base = d.settings(Input::Rtl, super::RATE).unwrap();
+    for (i, mode) in Mode::ALL.iter().enumerate() {
+        d.mode = i as u32;
+        for width in [0, mode.min_bandwidth(), mode.max_bandwidth()] {
+            d.bandwidth = width;
+            let s = d.settings(Input::Rtl, super::RATE).unwrap();
+            let v = &s.tuning.vfos[0];
+            assert_eq!(
+                v.bandwidth,
+                if width == 0 { mode.bandwidth() } else { width }
+            );
+            assert_eq!(s.tuning.center, base.tuning.center);
+            assert_eq!(v.offset, base.tuning.vfos[0].offset);
+        }
+        for width in [mode.min_bandwidth() - 1, mode.max_bandwidth() + 1, u32::MAX] {
+            d.bandwidth = width;
+            assert!(d.settings(Input::Rtl, super::RATE).is_err());
+        }
+    }
+    d.mode = 1;
+    d.bandwidth = 150_000;
+    d.secondary_mode = 2;
+    d.secondary_bandwidth = 6000;
+    d.relative = -245000;
+    let pair = d.settings(Input::Rtl, super::RATE).unwrap();
+    assert_eq!(pair.tuning.vfos[0].bandwidth, 150_000);
+    assert_eq!(pair.tuning.vfos[1].bandwidth, 6000);
+    d.secondary_bandwidth = 46_001;
+    assert!(d.settings(Input::Rtl, super::RATE).is_err());
+    d.secondary_mode = u32::MAX;
+    d.replay_center = d.hz - 430_000;
+    assert!(d.settings(Input::Wav, super::RATE).is_ok());
+    d.bandwidth = 180_000;
+    assert!(d.settings(Input::Wav, super::RATE).is_err());
+    d.decoder = 1;
+    d.mode = 0;
+    assert_eq!(
+        d.settings(Input::Rtl, 2_000_000).unwrap().tuning.vfos[0].bandwidth,
+        Mode::NFM.bandwidth()
+    );
+}
+
 #[test]
 fn ipad_controls_rewind_and_scan_a_running_demo() {
     use std::time::{Duration, Instant};
-    fn dial(volume: f32) -> Dial {
-        Dial {
-            hz: 99_900_000,
-            mode: 1,
-            replay_center: 99_655_000,
-            volume,
-            gain: -1,
-            relative: 0,
-            secondary_mode: u32::MAX,
-            secondary_level: 0.,
-            automatic: false,
-            hysteresis: false,
-            soft: false,
-            decoder: 0,
-            dcs: 0,
-            sync_am: false,
-            notch: false,
-            afc: false,
-            reduction: 0,
-            auto_nr: false,
-        }
-    }
-    let mut automatic = dial(0.5);
+
+    let mut automatic = test_dial(0.5);
     automatic.auto_nr = true;
     automatic.reduction = 35;
     let configured = automatic.settings(Input::Demo, super::RATE).unwrap();
@@ -629,7 +687,7 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
     // SAFETY: Readout contains only integers, floats, booleans and arrays.
     let mut out: Readout = unsafe { std::mem::zeroed() };
     // SAFETY: Demo has no file argument.
-    assert!(unsafe { sdr_begin(1, dial(0.4), false, std::ptr::null()) });
+    assert!(unsafe { sdr_begin(1, test_dial(0.4), false, std::ptr::null()) });
     until(&mut out, |r| r.state == 2);
     assert!(sdr_history(15, true));
     until(&mut out, |r| r.available >= 200);
@@ -645,8 +703,8 @@ fn ipad_controls_rewind_and_scan_a_running_demo() {
     assert!(!sdr_scan(99900000, 99800000, 1, -40., false));
     assert!(sdr_scan(99800000, 99900000, 100000, 0., false));
     until(&mut out, |r| r.scanning && r.scan_hz == 99800000);
-    assert!(!sdr_adjust(dial(f32::NAN), false));
-    assert!(sdr_adjust(dial(0.), false));
+    assert!(!sdr_adjust(test_dial(f32::NAN), false));
+    assert!(sdr_adjust(test_dial(0.), false));
     assert!(sdr_scan(0, 0, 1, 0., false));
     until(&mut out, |r| r.scanning && r.scan_hz == 99900000);
     assert!(sdr_scan(0, 0, 0, 0., false));
@@ -680,6 +738,8 @@ fn saved_scan_replays_the_actual_offset_even_after_adjustment() -> Result<()> {
         relative: 0,
         secondary_mode: u32::MAX,
         secondary_level: 0.,
+        bandwidth: 0,
+        secondary_bandwidth: 0,
         automatic: false,
         hysteresis: false,
         soft: false,
@@ -811,6 +871,8 @@ fn aircraft_rate_is_opt_in() {
         relative: 0,
         secondary_mode: u32::MAX,
         secondary_level: 0.,
+        bandwidth: 0,
+        secondary_bandwidth: 0,
         automatic: false,
         hysteresis: false,
         soft: false,
